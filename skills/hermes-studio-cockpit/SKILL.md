@@ -79,8 +79,8 @@ the CLI and the panel share one engine, so status and behavior cannot drift.
 "$HERMES_STUDIO_COCKPIT_BIN" workflow node show <instanceId> <nodeId>
 "$HERMES_STUDIO_COCKPIT_BIN" workflow node chat <instanceId> <nodeId> <text|stdin>
 "$HERMES_STUDIO_COCKPIT_BIN" workflow node transcript <instanceId> [--tail N]
-"$HERMES_STUDIO_COCKPIT_BIN" workflow node approve <instanceId> <nodeId> [--comment <text>]
-"$HERMES_STUDIO_COCKPIT_BIN" workflow node reject <instanceId> <nodeId> [--reason <text>] [--mode rerun|terminate]
+"$HERMES_STUDIO_COCKPIT_BIN" workflow node approve <instanceId> <nodeId> [--comment <text>] [--decision-id <id>]
+"$HERMES_STUDIO_COCKPIT_BIN" workflow node reject <instanceId> <nodeId> [--reason <text>] [--mode rerun|terminate] [--decision-id <id>]
 ```
 
 Rules that matter when you drive a workflow:
@@ -96,8 +96,10 @@ Rules that matter when you drive a workflow:
    `node approve` or `node reject`; `instance continue` is refused with `gate_bypass` so an approval
    can never be skipped. `--mode rerun` (reject default) feeds the reason back into that node and
    re-runs it in the same instance; `--mode terminate` ends the whole instance as `rejected`.
-4. **`decisionId` replay is idempotent.** The CLI generates one per approve/reject; a retried call
-   with the same id returns the previous result instead of deciding twice.
+4. **Idempotency needs your own `--decision-id`.** The CLI generates a fresh key per approve/reject
+   and echoes it in the response. If a call times out and you are not sure it landed, retry with
+   that same `--decision-id` — the server returns the previous result instead of deciding twice.
+   A retry with a newly generated key on an already-decided node answers `not_awaiting_gate`.
 5. **`node chat` is append-only.** It adds to the node's `chat[]` but never changes `output` (which
    stays the last agent text). Use `node transcript` for the raw shared-session replay.
 6. **Statuses come from the server's `labels`**, not a local copy — the web panel imports the same

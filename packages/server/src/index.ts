@@ -1022,8 +1022,16 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           else if (message.includes("找不到模板")) code = "def_not_found";
           else if (message.includes("模板没有节点")) code = "def_no_nodes";
           else if (message.includes("内置模板不能删除")) code = "builtin_def";
+          else if (message.includes("实例已结束")) code = "instance_ended";
+          else if (message.includes("实例正在推进")) code = "instance_busy";
+          else if (message.includes("节点正在运行")) code = "node_running";
+          else if (message.includes("节点还没有运行会话")) code = "no_session";
           const notFound = ["instance_not_found", "node_not_found", "def_not_found"].includes(code);
           return send(res, notFound ? 404 : 409, { error: code, message });
+        };
+        /** Malformed JSON is a 400 client error, never a 409 workflow_error from the catch-all. */
+        const readWfJson = async () => {
+          try { return await readJson(req); } catch { return null; }
         };
         /** 与浏览器 workflow-start 完全一致的 cwd 解析（index.ts 的 WS 命令处理器）。 */
         const wfCwd = (raw: unknown): string => {
@@ -1047,9 +1055,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
               command: `hermes-studio workflow instance start ${id} --input <text>`,
               fields: [
                 { flag: "<defId>", field: "defId", required: true, kind: "positional", value: def.id, note: "模板 id" },
-                { flag: "--input", field: "input", required: true, kind: "text | @file | stdin", note: "发起时的人工输入（一句 prompt）" },
+                { flag: "--input", field: "input", required: true, kind: "text | @file | stdin", note: "发起时的人工输入（一句 prompt）；@文件名 读文件，@ 但不是文件名时按字面文本，缺省读 stdin" },
                 { flag: "--cwd", field: "cwd", required: false, kind: "path", default: wfCwd(""), note: "工作目录，留空用服务进程的主工作区" },
-                { flag: "--backend", field: "backend", required: false, kind: "id", default: def.backend || "mock", note: "节点默认后端（节点可各自覆盖）" },
+                { flag: "--backend", field: "backend", required: false, kind: "id", default: "hermes", note: "与网页发起面板一致（defaultBackend=hermes）；节点默认后端，显式传入可覆盖。模板自带的 backend 只在网页/CLI 都没指定时才生效" },
                 { flag: "--model", field: "setup[] model", required: false, kind: "id", note: "实例共用会话的模型" },
                 { flag: "--mode", field: "setup[] mode", required: false, kind: "id", note: "权限模式" },
                 { flag: "--config id=value", field: "setup[] config", required: false, kind: "repeat", note: "思考深度等 config option，可重复" },
@@ -1075,13 +1083,16 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             return send(res, 200, { def, launch });
           }
           if (p === "/api/cockpit/workflow/defs" && req.method === "POST") {
-            const body = await readJson(req);
+            const body = await readWfJson();
+            if (!body) return send(res, 400, { error: "bad_request", message: "malformed JSON body" });
             const def = body.def as WorkflowDefView;
             if (!def || typeof def !== "object" || !Array.isArray(def.nodes) || !Array.isArray(def.edges)) {
               return send(res, 400, { error: "bad_def", message: "def must be an object with nodes[] and edges[]" });
             }
-            workflow.saveDef(def);
-            return send(res, 200, { def });
+            // saveDef may rename a builtin id to a fresh custom_<uuid>; echo the id that really
+            // exists, otherwise the caller would keep using a defId it cannot show or delete.
+            const safeId = workflow.saveDef(def);
+            return send(res, 200, { def: { ...def, id: safeId }, id: safeId });
           }
           m = p.match(/^\/api\/cockpit\/workflow\/defs\/([^/]+)$/);
           if (m && req.method === "DELETE") {
@@ -1099,7 +1110,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             return send(res, 200, { instances, labels: wfLabels });
           }
           if (p === "/api/cockpit/workflow/instances" && req.method === "POST") {
-            const b = await readJson(req);
+            const b = await readWfJson();
+            if (!b) return send(res, 400, { error: "bad_request", message: "malformed JSON body" });
             const defId = String(b.defId ?? "");
             if (!defId) return send(res, 400, { error: "bad_request", message: "defId is required" });
             const created = workflow.start(
@@ -1125,8 +1137,15 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           m = p.match(/^\/api\/cockpit\/workflow\/instances\/([^/]+)\/transcript$/);
           if (m && req.method === "GET") {
             const id = decodeURIComponent(m[1]);
+            // `start` returns before the engine creates the shared session. An instance that exists
+            // but has no session yet is NOT missing — report an empty replay, not a 404.
+            const inst = workflow.getInstance(id);
+            if (!inst) return send(res, 404, { error: "instance_not_found", message: `找不到实例：${m[1]}` });
             const sid = workflow.getSessionId(id);
-            if (!sid) return send(res, 404, { error: "instance_not_found", message: `找不到实例：${m[1]}` });
+            if (!sid) {
+              return send(res, 200, { sessionId: null, messages: [], hasOlder: false, no_session: true,
+                note: "instance exists but its shared session has not been created yet — `start` returns early" });
+            }
             const rawTail = Number(url.searchParams.get("tail") ?? "2000");
             const tail = store.messagesTail(sid, Number.isFinite(rawTail) && rawTail > 0 ? Math.min(rawTail, 5000) : 2000);
             return send(res, 200, { sessionId: sid, messages: tail.messages, hasOlder: tail.hasOlder });
@@ -1146,7 +1165,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           if (m && req.method === "POST") {
             const id = decodeURIComponent(m[1]);
             const nodeId = decodeURIComponent(m[2]);
-            const b = await readJson(req);
+            const b = await readWfJson();
+            if (!b) return send(res, 400, { error: "bad_request", message: "malformed JSON body" });
             if (m[3] === "chat") {
               const text = String(b.text ?? "");
               if (!text.trim()) return send(res, 400, { error: "bad_request", message: "text is required" });
@@ -1164,7 +1184,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             const mode = decision === "reject" ? (b.mode === "terminate" ? "terminate" : "rerun") : undefined;
             const decisionId = String(b.decisionId ?? "") || `cli_${randomUUID()}`;
             const instance = workflow.decide(id, nodeId, decision, decisionId, mode, String(b.comment ?? ""));
-            return send(res, 200, { instance });
+            return send(res, 200, { instance, decisionId });
           }
           return send(res, 404, { error: "not_found", message: `unknown workflow route: ${req.method} ${p}` });
         } catch (e) {

@@ -157,5 +157,43 @@ fs.writeFileSync(inputFile, "CLI E2E 从文件读入");
 const i5 = ok(["workflow", "instance", "start", "builtin.quickstart", "--input", `@${inputFile}`, "--backend", "mock"]).instance;
 check("start --input @file", i5.initialInput === "CLI E2E 从文件读入");
 
+// --- review fixes: idempotency / defaults / parsing -----------------------------
+console.log("\n[review fixes]");
+
+const i6 = start("cli-e2e-decision-id");
+await waitStatus(i6.id, (i) => i.status === "awaiting_gate", "decision-id gate");
+const DEC = "e2e-fixed-decision-id";
+const d1 = ok(["workflow", "node", "approve", i6.id, "n2", "--decision-id", DEC]);
+check("approve echoes decisionId", d1.decisionId === DEC && node(d1.instance, "n2").gate?.decisionId === DEC);
+const d2 = ok(["workflow", "node", "approve", i6.id, "n2", "--decision-id", DEC]);
+check("same --decision-id replay is idempotent", d2.decisionId === DEC && d2.instance.status === d1.instance.status);
+check("fresh id on decided node => not_awaiting_gate", errCode(["workflow", "node", "approve", i6.id, "n2", "--decision-id", "a-new-one"]) === "not_awaiting_gate");
+
+const dup = ok(["workflow", "template", "create", "副本", "--id", "builtin.quickstart", "--backend", "mock",
+  "--nodes", `@${nodesFile}`, "--edges", `@${edgesFile}`]);
+check("create with builtin id echoes the REAL saved id", dup.id.startsWith("custom_") && dup.def.id === dup.id);
+check("echoed id is showable", ok(["workflow", "template", "show", dup.id]).def.id === dup.id);
+ok(["workflow", "template", "delete", dup.id]);
+
+const i7 = ok(["workflow", "instance", "start", "builtin.quickstart", "--input", "@team 请审查", "--backend", "mock"]).instance;
+check("@ without a matching file is literal text", i7.initialInput === "@team 请审查");
+const i8 = ok(["workflow", "instance", "start", "builtin.quickstart", "--input", "backend default check"]).instance;
+check("backend defaults to hermes like the web panel", i8.backend === "hermes");
+
+const i9 = start("cli-e2e-flag-guard");
+await waitStatus(i9.id, (i) => i.status === "awaiting_gate", "flag guard gate");
+check("flag-as-value refused", errCode(["workflow", "node", "approve", i9.id, "n2", "--comment", "--reason"]) === "bad_request");
+check("duplicate single-value flag refused", errCode(["workflow", "instance", "start", "builtin.quickstart", "--input", "x", "--model", "m1", "--model", "m2"]) === "bad_request");
+check("chat on cancelled instance => instance_ended", errCode(["workflow", "node", "chat", i4.id, "n1", "hello"]) === "instance_ended");
+const i10 = start("cli-e2e-transcript-early");
+check("early transcript is never instance_not_found", cli(["workflow", "node", "transcript", i10.id]).json?.success === true);
+
+const machineToken = fs.readFileSync(path.join(process.env.HERMES_STUDIO_DATA, "auth.token"), "utf8").trim();
+const badRes = await fetch(`${BASE}/api/cockpit/workflow/instances`, {
+  method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${machineToken}` }, body: "{not json",
+});
+const badBody = await badRes.json().catch(() => ({}));
+check("malformed JSON => 400 bad_request", badRes.status === 400 && badBody.error === "bad_request");
+
 console.log(`\n== RESULT: ${pass} passed, ${fail} failed ==`);
 if (fail) process.exit(1);

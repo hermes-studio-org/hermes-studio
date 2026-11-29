@@ -291,17 +291,23 @@ async function deleteAt(pathname) {
   return b;
 }
 
-/** Resolve a text-ish argument: `@file` reads a file, a bare value is itself, and an absent value
- *  reads stdin. Used by `--input` and node `chat` so a long prompt never has to sit in argv. */
+/** Resolve a text-ish argument: `@file` reads a file when that file exists; an `@` prefix that does
+ *  NOT name a file is literal text (@mentions in prompts are common). A bare value is itself, and an
+ *  absent value (or `-`) reads stdin. Used by `--input` and node `chat` so a long prompt never has to
+ *  sit in argv. */
 async function resolveText(value) {
   let raw = value;
   if (raw === undefined || raw === "-") raw = await readStdin();
-  else if (raw.startsWith("@")) {
-    const file = raw.slice(1);
-    if (!existsSync(file)) fail("bad_request", `no such file: ${file}`);
-    raw = readFileSync(file, "utf8");
+  else if (raw.startsWith("@") && existsSync(raw.slice(1))) {
+    raw = readFileSync(raw.slice(1), "utf8");
   }
   return String(raw ?? "").trim();
+}
+
+/** Set a single-value flag once: a repeat is an error, never a silent last-wins. */
+function setOnce(flags, key, value, flag) {
+  if (key in flags) fail("bad_request", `${flag} given more than once`);
+  flags[key] = value;
 }
 
 /** Resolve a JSON-ish argument for `--nodes` / `--edges` / `--attachment`: inline JSON or @file. */
@@ -860,8 +866,8 @@ workflow instance cancel <instanceId>
 workflow node show <instanceId> <nodeId>
 workflow node chat <instanceId> <nodeId> <text|stdin>
 workflow node transcript <instanceId> [--tail N]
-workflow node approve <instanceId> <nodeId> [--comment <text>]
-workflow node reject <instanceId> <nodeId> [--reason <text>] [--mode rerun|terminate]
+workflow node approve <instanceId> <nodeId> [--comment <text>] [--decision-id <id>]
+workflow node reject <instanceId> <nodeId> [--reason <text>] [--mode rerun|terminate] [--decision-id <id>]
 
 Every command prints one JSON document on stdout: { success, data, meta }. Human text goes to
 stderr. Errors are { success:false, error:{code,message} } with a non-zero exit; the code is stable
@@ -902,8 +908,8 @@ the full contract, and \`workflow template params <defId>\` before \`instance st
         const a = args[i];
         if (!VALUE.has(a)) usage(`unexpected argument "${a}"`);
         const v = args[++i];
-        if (v === undefined) usage(`${a} needs a value`);
-        flags[a.slice(2)] = v;
+        if (v === undefined || v.startsWith("--")) usage(`${a} needs a value`);
+        setOnce(flags, a.slice(2), v, a);
       }
       const def = {
         id: flags.id ?? `custom_${randomUUID()}`,
@@ -954,10 +960,15 @@ the full contract, and \`workflow template params <defId>\` before \`instance st
       for (let i = 1; i < args.length; i++) {
         const a = args[i];
         if (!VALUE.has(a)) usage(`unexpected argument "${a}" (flags come after the defId)`);
-        if (a === "--config") { flags.config.push(splitKeyValue(args[++i], "--config")); continue; }
+        if (a === "--config") {
+          const v = args[++i];
+          if (v === undefined || v.startsWith("--")) usage("--config needs a value (id=value)");
+          flags.config.push(splitKeyValue(v, "--config"));
+          continue;
+        }
         if (a === "--attachment") {
           const v = args[++i];
-          if (v === undefined) usage("--attachment needs a value");
+          if (v === undefined || v.startsWith("--")) usage("--attachment needs a value");
           flags.attachment.push(resolveJson(v, "--attachment"));
           continue;
         }
@@ -965,13 +976,13 @@ the full contract, and \`workflow template params <defId>\` before \`instance st
           // `--input` may be followed by text, @file, or nothing (stdin). A following token that
           // is a flag means "read stdin", NOT "the flag is the input" (same guard as session stop).
           const next = args[i + 1];
-          if (next !== undefined && !next.startsWith("--")) { flags.input = next; i++; }
-          else flags.input = undefined;
+          if (next !== undefined && !next.startsWith("--")) { setOnce(flags, "input", next, a); i++; }
+          else setOnce(flags, "input", undefined, a);
           continue;
         }
         const v = args[++i];
-        if (v === undefined) usage(`${a} needs a value`);
-        flags[a.slice(2)] = v;
+        if (v === undefined || v.startsWith("--")) usage(`${a} needs a value`);
+        setOnce(flags, a.slice(2), v, a);
       }
       const input = await resolveText(flags.input);
       if (!input) usage("--input is empty: pass the text, @file, or pipe it on stdin");
@@ -979,9 +990,11 @@ the full contract, and \`workflow template params <defId>\` before \`instance st
       if (flags.model) setup.push({ kind: "model", value: flags.model });
       if (flags.mode) setup.push({ kind: "mode", value: flags.mode });
       for (const c of flags.config) setup.push({ kind: "config", id: c.id, value: c.value });
-      const body = { defId, input, setup, attachments: flags.attachment };
+      // The web panel's launch Composer is mounted with defaultBackend="hermes" and always forwards
+      // its chosen backend to workflow-start. Mirror that here so the two paths create the same kind
+      // of instance; an explicit --backend still wins.
+      const body = { defId, input, setup, attachments: flags.attachment, backend: flags.backend ?? "hermes" };
       if (flags.cwd) body.cwd = flags.cwd;
-      if (flags.backend) body.backend = flags.backend;
       const data = await postJSON(`${W}/instances`, body);
       out({
         success: true,
@@ -1080,19 +1093,21 @@ the full contract, and \`workflow template params <defId>\` before \`instance st
       const data = await call(`${W}/instances/${q(id)}/transcript${qs ? `?${qs}` : ""}`);
       out({ success: true, data, meta: { ...WORKFLOW_META(data), note: `${(data.messages ?? []).length} message(s); hasOlder=${data.hasOlder}` } });
     } else if (verb === "approve" || verb === "reject") {
-      const VALUE = new Set(verb === "approve" ? ["--comment"] : ["--reason", "--mode"]);
+      const VALUE = new Set(verb === "approve" ? ["--comment", "--decision-id"] : ["--reason", "--mode", "--decision-id"]);
       const flags = {};
       for (let i = 2; i < args.length; i++) {
         const a = args[i];
         if (!VALUE.has(a)) usage(`unexpected argument "${a}" (workflow node ${verb} <instanceId> <nodeId> …)`);
         const v = args[++i];
-        if (v === undefined) usage(`${a} needs a value`);
-        flags[a.slice(2)] = v;
+        if (v === undefined || v.startsWith("--")) usage(`${a} needs a value`);
+        setOnce(flags, a.slice(2), v, a);
       }
       if (verb === "reject" && flags.mode && !["rerun", "terminate"].includes(flags.mode)) {
         usage(`--mode wants rerun|terminate, got "${flags.mode}"`);
       }
-      const decisionId = `cli_${randomUUID()}`;
+      // A caller that must be able to retry safely after a timeout passes --decision-id; the
+      // value is echoed in the response so it can be recorded and replayed verbatim.
+      const decisionId = flags["decision-id"] ?? `cli_${randomUUID()}`;
       const body = {
         decision: verb,
         decisionId,
@@ -1102,9 +1117,9 @@ the full contract, and \`workflow template params <defId>\` before \`instance st
       const data = await postJSON(`${W}/instances/${q(id)}/nodes/${q(nodeId)}/decide`, body);
       out({
         success: true,
-        data,
+        data: { ...data, decisionId },
         meta: WORKFLOW_META(data, verb === "approve"
-          ? "node passed; the instance continues automatically; re-running this command with the same decisionId is idempotent"
+          ? "node passed; the instance continues automatically. Retry with the SAME --decision-id to get an idempotent answer; a new id on an already-decided node answers not_awaiting_gate"
           : (flags.mode === "terminate" ? "instance rejected and ended; all pending nodes skipped" : "reason fed back into this node; it re-runs within the same instance")),
       });
     } else usage(`unknown node verb: ${verb}`);
