@@ -54,10 +54,11 @@ channel** (memory recall/save hints in the message stream), per-process skill ro
 skills made visible and switchable** (a repo's `.agents/skills` shows up as a `project_skills`
 option instead of being skipped in silence), **background-job completion wake-ups** (a finished
 background process comes back as a turn of its own), an **ACP session that writes its own log files** (`agent.log`/`errors.log`, so a
-cockpit-side failure is diagnosable afterwards), and a **DeepSeek web backend** (search +
+cockpit-side failure is diagnosable afterwards), **surface_v1 injection** (dispatch, completion and live-call boundaries travel on the
+ACP `api_content` sidecar, keeping the operator's words as the only text in a turn and operator metadata out of durable transcripts), and a **DeepSeek web backend** (search +
 extract on the model key) — come from the fork's integration build instead. That is a five-line install:
 [§ Which Hermes to run](docs/installation.md#which-hermes-to-run) — currently the tag
-`studio/v0.23.0/merge-20261124-1432`, on Hermes `v0.23.0`.
+`studio/v0.23.0/merge-20261129-2141`, on Hermes `v0.23.0`.
 
 **Already running a build from before 0.23? Do these two steps, or the cockpit comes up with every session failing.** Hermes 0.23 moved the agent into the home's gateway, which moves both the service definition and the ownership of the home's sessions:
 

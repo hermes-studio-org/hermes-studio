@@ -48,10 +48,12 @@ web bundle、配套 APK —— 然后直接退出，不启动任何东西）。
 **项目 skill 可见可设**（仓库的 `.agents/skills` 会以 `project_skills` 选项出现，而不是被无声跳过）、
 **后台任务完成唤醒**（后台进程跑完会自己开一个回合回来），
 **ACP 会话自己写日志**（`agent.log`/`errors.log`，驾驶舱里出的问题事后可查），
+**surface_v1 注入**（派活、完成回推、通话边界走 ACP 的 `api_content` 旁路，回合正文只留操作者原话、
+持久 transcript 不留操作者元信息），
 以及 **DeepSeek 的 web 后端**（搜索 + 正文抓取，共用模型 key）—— 来自 fork 的集成构建（tag）。
 装法就五行：
 [§ 该跑哪份 Hermes](docs/installation.zh-CN.md#该跑哪份-hermes) —— 当前是 tag
-`studio/v0.23.0/merge-20261124-1432`，基座 Hermes `v0.23.0`。
+`studio/v0.23.0/merge-20261129-2141`，基座 Hermes `v0.23.0`。
 
 **已经在跑 0.23 之前的构建？先做这两步，否则驾驶舱起来时所有会话都是坏的。** Hermes 0.23 把 agent 搬进了 home 的
 gateway，随之搬家的是「服务定义」和「这个 home 里会话的归属」：

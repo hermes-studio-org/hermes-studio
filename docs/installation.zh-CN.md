@@ -40,7 +40,9 @@ brew install node                 # 或者 https://nodejs.org/en/download
 （驾驶舱会告诉 agent 这个仓库有哪些项目 skill、你信任哪个层级，并能把信任层级写回配置 —— 信号走
 同一条 status 通道；裸装 Hermes 遇到没信任的项目 skill 是悄悄跳过、不吭声的），以及 **DeepSeek 的 web 后端**
 （`search` + `extract` 都复用
-`DEEPSEEK_API_KEY` —— DeepSeek 没有单独的搜索密钥）。它们在 fork
+`DEEPSEEK_API_KEY` —— DeepSeek 没有单独的搜索密钥），以及 **surface_v1 注入**（派活、完成回推、通话边界都作为
+`_meta.hermesStudio` 注记走 ACP 的 `api_content` 旁路，回合正文只留操作者原话；被拒和完成的回合不会把操作者
+元信息写进持久 transcript）。它们在 fork
 [`LiangYang666/hermes-agent`](https://github.com/LiangYang666/hermes-agent) 的 ACP 分支上，
 按基座版本各有一个**集成构建的 tag**，自成命名空间：
 
@@ -52,7 +54,7 @@ studio/<hermes 内部版本>/merge-<YYYYMMDD-HHMM>
 tag。`studio/` 这个前缀也把它和上游自己的 tag（`v0.23.0`、`v0.23.0+canary.*`）分开；最后一段是时间戳，
 可排序，所以「最新」就是一次 `sort -V`。
 
-**当前集成构建：`studio/v0.23.0/merge-20261124-1432`** —— fork 上最新的那个 tag，基座 Hermes
+**当前集成构建：`studio/v0.23.0/merge-20261129-2141`** —— fork 上最新的那个 tag，基座 Hermes
 `v0.23.0`。这行只为一眼看个大概，不是权威：下面的 `TAG=$(…)` 每次都会自己解析出最新，觉得这行过期就
 以它为准。
 

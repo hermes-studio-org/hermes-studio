@@ -46,7 +46,9 @@ can see, trust and edit** (the cockpit reports which project skills a repo has a
 trust, and writes the trust level back to config — it rides the same status channel; a released
 Hermes silently skips untrusted project skills without saying so), and a
 **DeepSeek web backend** (`search` + `extract` on top of `DEEPSEEK_API_KEY` — DeepSeek has no separate
-search key).
+search key), and **surface_v1 injection** (dispatch, completion and live-call boundaries ride on the
+ACP `api_content` sidecar as `_meta.hermesStudio` notes, so the operator's own words stay the only
+text in a turn and rejected/completion turns leave no operator metadata in the durable transcript).
 They live on the ACP branches of the fork
 [`LiangYang666/hermes-agent`](https://github.com/LiangYang666/hermes-agent), and reach the cockpit
 through one **tag per integration build**, in a namespace of its own:
@@ -60,7 +62,7 @@ ref and gets rebuilt, while a tag never moves — so pin the tag. The `studio/` 
 ours apart from upstream's own tags (`v0.23.0`, `v0.23.0+canary.*`), and the timestamp in the
 last segment sorts, so "newest" is a `sort -V`.
 
-**Current integration build: `studio/v0.23.0/merge-20261124-1432`** — the newest tag on the fork,
+**Current integration build: `studio/v0.23.0/merge-20261129-2141`** — the newest tag on the fork,
 built on Hermes `v0.23.0`. This line is for orientation only, not the source of truth: the
 `TAG=$(…)` step below resolves the newest one on every run, so read it there if this sentence
 ever looks stale.
