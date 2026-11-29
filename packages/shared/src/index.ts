@@ -504,6 +504,12 @@ export type ServerEvent =
    *  only for an operator-typed prompt — nothing was submitted, so the words go back to the queue. */
   | { t: "session-blocked"; sessionId: string; code: "lost_turn"; message: string;
       pid?: string; rejectedPrompt?: string }
+  /** #123: a lost turn was recovered AUTOMATICALLY — no dialog, no stall. `mode:"resend"` means the
+   *  operator typed a message and the cockpit discarded the lost turn and sent theirs (the page runs
+   *  the same discard/resume/drain as the dialog did); `mode:"settle"` is a cross-session dispatch,
+   *  settled with a not-delivered receipt and NOT resent. The page only logs a non-interrupting notice. */
+  | { t: "session-auto-recover"; sessionId: string; mode: "resend" | "settle"; message: string;
+      pid?: string }
   /** Issue #70 step 1: the live speed meter. 1Hz while a turn is streaming, and ONLY while the
    *  operator's 「显示流式速度」 switch is on — otherwise the timer never starts and no frame is
    *  ever sent.

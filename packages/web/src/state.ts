@@ -2410,6 +2410,17 @@ export class Cockpit {
         v.loaded = true;
         break;
       }
+      // #123: the server recovered a lost turn automatically — no dialog, no stall. resend = the
+      // operator's message was re-sent by the server (never re-queue it here, that would duplicate);
+      // settle = a dispatch was closed with a not-delivered receipt. Only a non-interrupting notice.
+      case "session-auto-recover": {
+        if (e.pid) this.#forgetSent(e.pid);
+        const v = this.#view(e.sessionId);
+        v.msgs.push({ key: `rec-${Date.now()}-${v.msgs.length}`, kind: "meta", text: e.message });
+        v.lastAt = Date.now();
+        this.bump();
+        break;
+      }
       // #122: the PROMPT path now reaches the same dialog as resume/restart. No transcript row is
       // written here (a red "Internal error" bubble was the symptom); the operator's refused words
       // are filed back into the queue, held there by drainQueue until the discard button is used.

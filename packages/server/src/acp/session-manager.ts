@@ -316,6 +316,12 @@ export class SessionUnavailable extends Error {
   /** `busy_turn` only (#107): that running turn can be interrupted on purpose, and stop is the way in.
    *  The wait above is the polite answer; this is the button for someone who does not want to wait. */
   readonly takeoverAvailable: boolean;
+  /** #123: the server already discarded the lost turn and is asking the caller to re-send (resend
+   *  mode) or just report the failed delivery (settle mode). The dialog fallback must NOT open for it. */
+  readonly autoRecovered: boolean;
+  /** #123: this is the resend's own refusal — the one automatic retry is spent, so the caller must
+   *  stop and fall through to the #122 dialog instead of resending again. */
+  readonly retried: boolean;
 
   constructor(
     code: SessionUnavailable["code"],
@@ -325,6 +331,8 @@ export class SessionUnavailable extends Error {
       rowHome?: string | null;
       retryAfterMs?: number | null;
       takeoverAvailable?: boolean;
+      autoRecovered?: boolean;
+      retried?: boolean;
     } = {},
   ) {
     super(message);
@@ -334,6 +342,8 @@ export class SessionUnavailable extends Error {
     this.rowHome = homes.rowHome ?? null;
     this.retryAfterMs = homes.retryAfterMs ?? null;
     this.takeoverAvailable = homes.takeoverAvailable === true;
+    this.autoRecovered = homes.autoRecovered === true;
+    this.retried = homes.retried === true;
   }
 }
 
@@ -2484,6 +2494,21 @@ export class SessionManager {
       surface?: StudioSurfaceMeta;
       /** Text to keep in Studio's own transcript when the ACP text is intentionally empty. */
       localText?: string;
+      /**
+       * #123: on a lost turn (the previous turn was lost in a restart), recover automatically instead
+       * of asking the operator to click Discard. Editor / REST prompts use `mode:"resend"`
+       * (discard the lost turn, then send this message once); a cross-session dispatch — including
+       * `send --interrupt` — uses `mode:"settle"` (discard + a not-delivered receipt to the waiter,
+       * never silently resend).
+       * Defaults to off so callers opt in; `attempt` bounds the resend to one try.
+       */
+      autoRecover?: { mode: "resend" | "settle"; attempt?: number };
+      /**
+       * #123 internal: this is the resend of a lost turn. Its `user` row, `turn-start`, auto-title and
+       * edge were already recorded by the first delivery — only the ACP submit needs retrying, so skip
+       * those side effects to avoid logging the operator's words twice.
+       */
+      skipLog?: boolean;
     } = {},
   ): Promise<TurnOutcome> {
     const s = this.#need(sessionId);
@@ -2577,32 +2602,37 @@ export class SessionManager {
     // moment the card lit up. Only the queue-wait above is excluded (that is other turns' time).
     const turnStartedAt = Date.now();
     let outcome: TurnOutcome = { stopReason: null };
-    this.#emit({ t: "turn-start", sessionId, trace: this.#turnTrace(s), ...(opts.pid ? { pid: opts.pid } : {}) });
-    const msg = this.#store.appendMessage({
-      sessionId,
-      kind: "user",
-      payload: {
-        text: opts.localText ?? text,
-        attachments: summarize(attachments),
-        ...(opts.origin ? { origin: { sessionId: opts.origin.sessionId, title: opts.origin.title ?? null } } : {}),
-      },
-      createdAt: Date.now(),
-    });
-    this.#touch(s, msg.createdAt);
-    // 关系图的数据源（会话拓扑面板）：只有真正的跨会话投递才记边，完成回推不算 —— 见
-    // `originKind` 的说明。写在这里而不是 append 里，是因为 prompt() 是唯一知道「这是投递」的地方。
-    if (opts.origin?.sessionId && opts.originKind) {
-      try { this.#store.recordEdge(opts.origin.sessionId, sessionId, opts.originKind, msg.createdAt); }
-      catch (e) { console.error(`[hermes-studio] recordEdge failed: ${String((e as Error)?.message ?? e)}`); }
+    if (!opts.skipLog) {
+      // #123: on a resend these were already recorded by the first delivery (which was refused only
+      // at the ACP submit). Re-recording them would show the operator's words twice and emit a second
+      // turn-start; skip the whole logging block so only the ACP submit is retried.
+      this.#emit({ t: "turn-start", sessionId, trace: this.#turnTrace(s), ...(opts.pid ? { pid: opts.pid } : {}) });
+      const msg = this.#store.appendMessage({
+        sessionId,
+        kind: "user",
+        payload: {
+          text: opts.localText ?? text,
+          attachments: summarize(attachments),
+          ...(opts.origin ? { origin: { sessionId: opts.origin.sessionId, title: opts.origin.title ?? null } } : {}),
+        },
+        createdAt: Date.now(),
+      });
+      this.#touch(s, msg.createdAt);
+      // 关系图的数据源（会话拓扑面板）：只有真正的跨会话投递才记边，完成回推不算 —— 见
+      // `originKind` 的说明。写在这里而不是 append 里，是因为 prompt() 是唯一知道「这是投递」的地方。
+      if (opts.origin?.sessionId && opts.originKind) {
+        try { this.#store.recordEdge(opts.origin.sessionId, sessionId, opts.originKind, msg.createdAt); }
+        catch (e) { console.error(`[hermes-studio] recordEdge failed: ${String((e as Error)?.message ?? e)}`); }
+      }
+      this.#emit({ t: "message", message: msg });
+      // A brand-new slot is called "<backend> @ <dir>" until something better exists, and the
+      // moment the operator asks something that placeholder is plainly wrong. Name it now,
+      // from the prompt itself: instant, offline, no model call in our layer (AionUi derives
+      // its auto title the same way). The AGENT may have its own opinion — Hermes generates a
+      // title in the turn prologue and announces it via `session_info_update` a little later,
+      // and that one wins, because it can be right about a conversation we never parse.
+      this.#autoTitleFrom(s, text);
     }
-    this.#emit({ t: "message", message: msg });
-    // A brand-new slot is called "<backend> @ <dir>" until something better exists, and the
-    // moment the operator asks something that placeholder is plainly wrong. Name it now,
-    // from the prompt itself: instant, offline, no model call in our layer (AionUi derives
-    // its auto title the same way). The AGENT may have its own opinion — Hermes generates a
-    // title in the turn prologue and announces it via `session_info_update` a little later,
-    // and that one wins, because it can be right about a conversation we never parse.
-    this.#autoTitleFrom(s, text);
     try {
       const res = await s.conn.prompt({
         sessionId: s.info.acpSessionId,
@@ -2645,27 +2675,63 @@ export class SessionManager {
       const why = errMessage(err);
       const lost = isLostTurn(err);
       if (lost) {
-        // The raw ACP text is `"Internal error — {"details":"unknown_execution"}"`. The modal
-        // already explains the decision; show the operator that sentence instead of the protocol
-        // title and JSON that issue #122 was about. The stable `code` carries the machine meaning.
-        const human = "上一轮在重启时丢了，agent 正在等一个「丢弃」决定；这一句没有送进去。";
+        const attempt = opts.autoRecover?.attempt ?? 0;
+        const mode = opts.autoRecover?.mode;
         // #122 review F5: we THROW below, so `outcome` is never returned on this path — do not
         // write a dead value here. The failure is carried to the waiter by #settleTurnReplies and
         // to the page by the session-blocked frame.
         this.#finalizePlan(sessionId, "failed");
         this.#touch(s);
-        // #122 review F2: use "send" so the receipt says "没送进去" — the words went NOWHERE and are
-        // back in the operator's queue waiting for the discard decision. A "turn" receipt would say
-        // "消息送到了，别重发", the exact opposite of what happened.
-        this.#settleTurnReplies(sessionId, mine, { failed: human, failureKind: "send", durationMs: failedMs });
+        // #123 review n2: two different outcomes need two different sentences. Only a COMPLETED
+        // auto-discard may say "已自动丢弃并继续"; a failed discard / spent retry falls through to the
+        // #122 dialog and must keep the original "waiting for your Discard decision" wording — saying
+        // "already continued" there would be a lie (the words went nowhere).
+        const recoveredText = "上一轮在重启时丢了，已自动丢弃并继续。";
+        const blockedText = "上一轮在重启时丢了，agent 正在等一个「丢弃」决定；这一句没有送进去。";
+        // #123: sending IS the intent to drop the lost turn. When a caller opts in, discard it here —
+        // no dialog, no permanent stall. The waiter gets a "没送进去" receipt; a cross-session dispatch
+        // (`settle`) stops there, while an editor / REST prompt (`resend`) is re-sent ONCE by the
+        // caller (see runPrompt) — never from inside this catch, where `finally` has not cleared busy
+        // yet and a recursive prompt would race it. A failed discard falls back to the #122 dialog.
+        let discarded = false;
+        if (mode && attempt < 1) {
+          // #123 review N2: the receipt wording must match the page notice. A `settle` dispatch is NOT
+          // re-sent, so telling its waiter "已自动丢弃并继续" would promise a delivery that never happens.
+          const settleReceipt = "上一轮在重启时丢了，已自动丢弃；这一句没有送进去，请重发。";
+          this.#settleTurnReplies(sessionId, mine, { failed: mode === "settle" ? settleReceipt : recoveredText, failureKind: "send", durationMs: failedMs });
+          try {
+            await this.discardLostTurn(sessionId);
+            discarded = true;
+          } catch (e) {
+            console.warn(`[hermes-studio] session ${sessionId}: auto-discard of lost turn failed — falling back to the discard dialog: ${String((e as Error)?.message ?? e)}`);
+          }
+        }
+        if (discarded) {
+          // #123 review n2: `resend` really does continue (the caller re-sends once); `settle` does NOT —
+          // the words were dropped with a not-delivered receipt. Say so, don't promise a "continue".
+          const notice = mode === "settle"
+            ? "上一轮在重启时丢了，已自动丢弃；这一句没有送进去，请重发。"
+            : recoveredText;
+          this.#emit({
+            t: "session-auto-recover", sessionId, mode: mode!, message: notice,
+            ...(opts.pid ? { pid: opts.pid } : {}),
+          });
+          // Signal the caller: `retried` tells it not to resend a second time. The caller owns the
+          // resend so this method's `finally` runs first (clearing busy) before the next turn starts.
+          throw new SessionUnavailable("lost_turn", recoveredText, { autoRecovered: true, retried: false });
+        }
+        // No opt-in / discard failed / the one resend also lost its turn: the #122 dialog is the last
+        // resort — the operator's sentence goes back to the queue, never into a red bubble.
+        this.#settleTurnReplies(sessionId, mine, { failed: blockedText, failureKind: "send", durationMs: failedMs });
         this.#emit({
-          t: "session-blocked", sessionId, code: "lost_turn", message: human,
+          t: "session-blocked", sessionId, code: "lost_turn", message: blockedText,
           ...(opts.pid ? { pid: opts.pid } : {}),
-          // Nothing was submitted, so the operator's sentence is still theirs — hand it back for
-          // the queue. A cross-session dispatch has no owner here; its words stay in its own log.
           ...(opts.origin ? {} : { rejectedPrompt: text }),
         });
-        throw new SessionUnavailable("lost_turn", human);
+        // #123 review n1: carry the real `retried` state so a future caller keying off the flag sees
+        // the spent budget instead of a permanent false. `attempt>=1` means this is the retry's own
+        // refusal (or a discard that could not run on the retry) — never auto-resend again.
+        throw new SessionUnavailable("lost_turn", blockedText, { retried: attempt >= 1 });
       }
       this.#finalizePlan(sessionId, "failed");
       this.#touch(s);
