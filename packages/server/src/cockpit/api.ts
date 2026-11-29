@@ -18,6 +18,9 @@
  * thin: every decision about WHAT may be seen lives here, so there is one answer, not three.
  */
 import type { PlanSnapshot, SessionInfo, StoredMessage } from "../../../shared/src/index.js";
+import {
+  NODE_STATUS_LABEL, INSTANCE_STATUS_LABEL, JUDGE_VERDICT_LABEL,
+} from "../../../shared/src/index.js";
 
 /** Version of the shapes this file produces. Bumped when a field changes MEANING; additive fields
  *  do not bump it (a reader that does not know a field must not break — same rule the ACP plan v2
@@ -133,6 +136,24 @@ export function capabilities(sendEnabled: boolean): Record<string, unknown> {
       { name: "session delete", args: ["<id>"], returns: "OPERATOR ONLY (reads <data>/auth.token; an agent identity is refused with agents_may_not_delete). Same call as DELETE /api/sessions/:id: a LIVE session answers {closed:true} — process stopped, transcript KEPT; a COLD one answers {purged:true} — the transcript is really gone. The asymmetry is deliberate: deleting history is not something an agent may do, and 'executed' is not the same as 'purged'" },
       { name: "session archive", args: ["<id>"], returns: "OPERATOR ONLY. Hides the session from the rail; archiving a LIVE session also stops its process" },
       { name: "session unarchive", args: ["<id>"], returns: "OPERATOR ONLY. Puts an archived session back in the rail" },
+
+      // ---- Agent工作流（0.31.0）----
+      { name: "workflow template list", args: ["--table"], returns: "list workflow templates (id/name/nodes count/human gates count/builtin). --table prints a human table INSTEAD of JSON" },
+      { name: "workflow template show", args: ["<defId>"], returns: "one template's full definition: name/description/backend/nodes(id,kind,title,prompt,output,verify,maxTurns,backend,model)/edges/builtin" },
+      { name: "workflow template params", args: ["<defId>"], returns: "everything needed to START this template: the eight launch fields (defId/input/cwd/backend/model/mode/config/attachment) with required/default, setup_kinds, attachment_kinds, available backends, node list, edges, gate_decision command shapes, and the status labels. Call this before `instance start` instead of reading source" },
+      { name: "workflow template create", args: ["<name>", "--nodes <json|@file>", "--edges <json|@file>", "[--description <text>]", "[--backend <id>]", "[--id <id>]"], returns: "create a template with its nodes/edges JSON. A builtin id is auto-copied to a new custom_<uuid> def — builtins cannot be overwritten" },
+      { name: "workflow template delete", args: ["<defId>"], returns: "delete a NON-builtin template; builtin answers builtin_def" },
+      { name: "workflow instance list", args: ["--status <s>", "--limit N", "--table"], returns: "list instances newest-first (id/title/defName/status/initialInput/cwd/backend/order/cursor/nodes[]/createdAt/updatedAt). --status filters by one status; status labels are in data.labels" },
+      { name: "workflow instance start", args: ["<defId>", "--input <text|@file|stdin>", "[--cwd <path>]", "[--backend <id>]", "[--model <id>]", "[--mode <id>]", "[--config id=value]…", "[--attachment <json|@file>]…"], returns: "start a NEW instance and answer IMMEDIATELY with its row (id included) — the engine drives it asynchronously. All launch options are applied to the ONE shared agent session. Run `template params <defId>` first to see what this template accepts. --input with no value reads stdin; @file reads a file" },
+      { name: "workflow instance show", args: ["<instanceId>", "[--node <nodeId>]"], returns: "one instance: status/cursor/order + per-node status/output/input/gate/judge/sessionId/timestamps. With --node, prints just that node's full detail" },
+      { name: "workflow instance watch", args: ["<instanceId>", "[--interval <ms>]", "[--timeout <ms>]"], returns: "poll `show` every 900ms (default) until the instance reaches a terminal status (completed/rejected/failed/cancelled) or awaiting_gate; prints each status transition and says which node needs a decision. On timeout: non-zero exit + the last snapshot" },
+      { name: "workflow instance continue", args: ["<instanceId>"], returns: "manually resume a stopped/failed instance from the first not-done node — does NOT create a new instance. Refused with gate_bypass when an approval is outstanding, already_running while running, already_completed when done" },
+      { name: "workflow instance cancel", args: ["<instanceId>"], returns: "stop an instance: pending/running/awaiting-gate nodes become skipped, status becomes cancelled, shared session closed. Idempotent on terminal instances" },
+      { name: "workflow node show", args: ["<instanceId>", "<nodeId>"], returns: "one node: status/kind/title/input/output/sessionId/gate(outcome,mode,comment,decisionId)/judge(verdict,reason,evidence,attempt)/error/startedAt/finishedAt/chat[]" },
+      { name: "workflow node chat", args: ["<instanceId>", "<nodeId>", "<text|stdin>"], returns: "continue the shared agent session at this node. Only appends to the node's chat[] — it never changes output (which stays the last agent text)" },
+      { name: "workflow node transcript", args: ["<instanceId>", "[--tail N]"], returns: "raw StoredMessage[] replay of the instance's shared session (default 2000 tail, max 5000), with sessionId and hasOlder" },
+      { name: "workflow node approve", args: ["<instanceId>", "<nodeId>", "[--comment <text>]"], returns: "pass an awaiting_gate node: node becomes done, instance goes back to running and advances. A decisionId is generated automatically — replaying the same id is idempotent" },
+      { name: "workflow node reject", args: ["<instanceId>", "<nodeId>", "[--reason <text>]", "[--mode rerun|terminate]"], returns: "reject an awaiting_gate node. --mode rerun (default) feeds the reason back into this node and re-runs it; --mode terminate skips all pending nodes and rejects the whole instance (reason optional). A decisionId is generated automatically" },
     ],
     truncation: {
       messages: `each message's text is cut to ${MESSAGE_CHARS} characters; a cut one ends with … and reports truncated:true`,
@@ -165,6 +186,35 @@ export function capabilities(sendEnabled: boolean): Record<string, unknown> {
         ? "ENABLED (same switch as send): `session wake <id>` starts a cold row, or `session send <id> --wake` wakes then delivers (answer carries delivered_after_wake). Rows carry `wakeable` — a cold, non-archived session. Wake sparingly: each one costs a process."
         : "DISABLED: 驾驶舱互发消息 is off; wake answers code:sends_disabled (wake+send are one intent).",
       cold_targets: "`session send` to a cold session answers code:target_cold — that is NOT a refusal of the conversation, only of the implicit process. Check `wakeable` on the row.",
+    },
+    workflow: {
+      bin: "hermes-studio workflow <template|instance|node> <verb> — Agent工作流, one noun deeper than session",
+      why_cockpit_routes: "/api/cockpit/workflow/* wraps the SAME WorkflowEngine the browser's WS commands use — the web panel keeps its WS path, the CLI uses REST, and both read the same shared view types. No second state machine.",
+      auth: "same as other cockpit verbs: agent cockpit token or operator machine token, loopback-only",
+      labels: {
+        instance: INSTANCE_STATUS_LABEL,
+        node: NODE_STATUS_LABEL,
+        judge: JUDGE_VERDICT_LABEL,
+      },
+      lifecycle: {
+        terminal: ["completed", "rejected", "failed", "cancelled"],
+        awaiting_gate: "a human decision is outstanding — `node approve` / `node reject` resolve it; `instance continue` is REFUSED with gate_bypass so an approval can never be skipped",
+        failed: "a stopped/interrupted instance (including one recovered after a server restart) — `instance continue` resumes from the first not-done node WITHOUT creating a new instance",
+        cancel: "terminal; idempotent. reject+terminate also ends in a terminal state (rejected) and closes the shared session",
+        start_returns_early: "`instance start` answers as soon as the row is created; the engine drives nodes asynchronously. Poll with `instance show` / `instance watch`",
+      },
+      error_codes: {
+        not_found: ["instance_not_found", "node_not_found", "def_not_found"],
+        conflict: ["not_awaiting_gate", "gate_bypass", "already_running", "already_completed", "builtin_def"],
+        malformed: ["bad_request", "bad_def"],
+        other: "workflow_error — the raw engine message is in `message`",
+      },
+      discipline: [
+        "call `template params <defId>` before `instance start` — it is the machine-readable contract for that template",
+        "a running instance is a SNAPSHOT: `show` is point-in-time, `watch` follows to a terminal state or an approval gate",
+        "decisionId replay is idempotent — the CLI generates one per approve/reject, safe to retry",
+        "node chat appends to chat[] only; output is the last agent text and is never overwritten by chat",
+      ],
     },
     discipline: [
       "read before you assert: call `context` instead of trusting your memory of another session",

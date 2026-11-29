@@ -48,6 +48,7 @@
     "hermes-studio": "node bin/hermes-studio.mjs",
     "prepack": "npm run build -w @hermes-studio/web",
     "package-smoke": "node scripts/qa/package-install.mjs",
+    "workflow-cli-e2e": "node scripts/qa/workflow-cli-e2e.mjs",
     "smoke": "node scripts/smoke.mjs",
     "backend-smoke": "node scripts/backend-registry-smoke.mjs",
     "auth-smoke": "node scripts/auth-smoke.mjs",

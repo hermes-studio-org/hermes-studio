@@ -45,6 +45,11 @@ Options
   -v, --version      print the version
 
 Commands (client side — they need the identity the cockpit gives an agent it spawns)
+  hermes-studio workflow template list|show|params|create|delete
+  hermes-studio workflow instance list|start|show|watch|continue|cancel
+  hermes-studio workflow node show|chat|transcript|approve|reject
+                                   Agent工作流: templates, instances, DAG nodes, human gates.
+                                   Run \`hermes-studio workflow\` for the full command list.
   hermes-studio session list                 who you are + every session in scope
   hermes-studio session show <id>            one session in detail + any approval it waits on
   hermes-studio session messages <id> [--tail N]
@@ -85,9 +90,10 @@ function fail(message) {
 // keeps holding no product logic. Top-level await keeps the dispatch from indenting the whole launcher
 // into an `else` block.
 //
-// `session` is the noun the five session-scoped verbs hang off; `capabilities` and `skill` sit at the
-// top level because they describe the CLI itself, not a session.
-const CLIENT_NOUNS = new Set(["session", "capabilities", "skill"]);
+// `session` is the noun the session-scoped verbs hang off; `workflow` is the Agent工作流 noun
+// (template / instance / node); `capabilities` and `skill` sit at the top level because they
+// describe the CLI itself, not a session.
+const CLIENT_NOUNS = new Set(["session", "workflow", "capabilities", "skill"]);
 if (CLIENT_NOUNS.has(process.argv[2])) {
   const child = spawn(process.execPath, [path.join(PKG_ROOT, "bin/cli.mjs"), ...process.argv.slice(2)], {
     stdio: "inherit",

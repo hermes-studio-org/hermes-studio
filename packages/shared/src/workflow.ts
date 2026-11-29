@@ -173,3 +173,19 @@ export interface WorkflowChatMessage {
   /** tool 输出详情。 */
   detail?: string;
 }
+
+/** 状态文案的唯一来源 —— 网页 WorkflowPanel 与 CLI（经服务端 capabilities/params 下发）共用。
+ *  0.31.0 前这三张表只活在 WorkflowPanel.tsx 里，CLI 若自己抄一份必然漂移。
+ *  交集里的 Record<string,string> 是给网页用的：它的 status 来自 React Flow 的宽松 data，
+ *  索引表达式是普通 string，不能因为收紧成枚举就编译不过。 */
+export const NODE_STATUS_LABEL: Record<NodeRunStatus, string> & Record<string, string> = {
+  pending: "待运行", running: "运行中", done: "已完成", awaiting_gate: "待放行",
+  failed: "失败", skipped: "已跳过",
+};
+export const INSTANCE_STATUS_LABEL: Record<InstanceStatus, string> & Record<string, string> = {
+  running: "运行中", awaiting_gate: "等待人工放行", completed: "已完成",
+  rejected: "已驳回结束", failed: "失败", cancelled: "已取消",
+};
+export const JUDGE_VERDICT_LABEL: Record<JudgeVerdict, string> & Record<string, string> = {
+  done: "完成", blocked: "需人工介入", continue: "继续完善", wait: "等待外部条件",
+};

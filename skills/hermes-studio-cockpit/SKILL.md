@@ -1,9 +1,9 @@
 ---
 name: hermes-studio-cockpit
-description: "Use when you need to see other sessions in the Hermes Studio cockpit — their state, transcript, or plan — or to hand a message to one of them. Runs as a CLI; read this before your first call."
+description: "Use when you need to see other sessions in the Hermes Studio cockpit — their state, transcript, or plan — or to hand a message to one of them, or to drive Agent工作流 (templates, instances, DAG nodes, human gates). Runs as a CLI; read this before your first call."
 author: Hermes Studio
 license: MIT
-version: 1.0.0
+version: 1.1.0
 platforms: [macos, linux]
 metadata:
   hermes:
@@ -57,6 +57,55 @@ commands that are *not* about a session sit at the top level.
 
 `session list` is the cheap one: one call, one row per session, enough to answer "what is the
 operator working on besides me". Reach for `messages` only when a specific session matters.
+
+### Agent工作流（template / instance / node）
+
+A second noun tree — the same CLI, one level deeper. Every parameter maps one-to-one to the web panel;
+the CLI and the panel share one engine, so status and behavior cannot drift.
+
+```bash
+"$HERMES_STUDIO_COCKPIT_BIN" workflow template list [--table]
+"$HERMES_STUDIO_COCKPIT_BIN" workflow template params <defId>      # what this template needs to start
+"$HERMES_STUDIO_COCKPIT_BIN" workflow template create <name> --nodes <json|@file> --edges <json|@file> [--description <text>] [--backend <id>] [--id <id>]
+"$HERMES_STUDIO_COCKPIT_BIN" workflow template delete <defId>
+
+"$HERMES_STUDIO_COCKPIT_BIN" workflow instance list [--status <s>] [--limit N] [--table]
+"$HERMES_STUDIO_COCKPIT_BIN" workflow instance start <defId> --input <text|@file|stdin> [--cwd <path>] [--backend <id>] [--model <id>] [--mode <id>] [--config id=value]… [--attachment <json|@file>]…
+"$HERMES_STUDIO_COCKPIT_BIN" workflow instance show <instanceId> [--node <nodeId>]
+"$HERMES_STUDIO_COCKPIT_BIN" workflow instance watch <instanceId> [--interval <ms>] [--timeout <ms>]
+"$HERMES_STUDIO_COCKPIT_BIN" workflow instance continue <instanceId>   # resume a failed/stopped instance in place
+"$HERMES_STUDIO_COCKPIT_BIN" workflow instance cancel <instanceId>     # stop it (terminal, idempotent)
+
+"$HERMES_STUDIO_COCKPIT_BIN" workflow node show <instanceId> <nodeId>
+"$HERMES_STUDIO_COCKPIT_BIN" workflow node chat <instanceId> <nodeId> <text|stdin>
+"$HERMES_STUDIO_COCKPIT_BIN" workflow node transcript <instanceId> [--tail N]
+"$HERMES_STUDIO_COCKPIT_BIN" workflow node approve <instanceId> <nodeId> [--comment <text>]
+"$HERMES_STUDIO_COCKPIT_BIN" workflow node reject <instanceId> <nodeId> [--reason <text>] [--mode rerun|terminate]
+```
+
+Rules that matter when you drive a workflow:
+
+1. **Call `template params <defId>` before `instance start`.** It is the machine-readable launch
+   contract for that template — the eight fields (`defId/input/cwd/backend/model/mode/config/attachment`)
+   with defaults, the node list, available backends, and the exact approve/reject command shapes.
+   It replaces reading source or guessing a flag.
+2. **`start` returns early.** The engine drives nodes asynchronously; the answer carries the new
+   `id` immediately. Use `instance show` (a point-in-time snapshot) or `instance watch` (polls to a
+   terminal state or an approval gate) — never assume the returned row is final.
+3. **An approval gate is a hard stop.** When the instance is `awaiting_gate`, resolve it with
+   `node approve` or `node reject`; `instance continue` is refused with `gate_bypass` so an approval
+   can never be skipped. `--mode rerun` (reject default) feeds the reason back into that node and
+   re-runs it in the same instance; `--mode terminate` ends the whole instance as `rejected`.
+4. **`decisionId` replay is idempotent.** The CLI generates one per approve/reject; a retried call
+   with the same id returns the previous result instead of deciding twice.
+5. **`node chat` is append-only.** It adds to the node's `chat[]` but never changes `output` (which
+   stays the last agent text). Use `node transcript` for the raw shared-session replay.
+6. **Statuses come from the server's `labels`**, not a local copy — the web panel imports the same
+   shared maps. `--table` renders those labels; JSON keeps the raw enum in `data.*.status`.
+
+The operator can run all of these from a shell exactly as a session inside one can — same cockpit
+credential, same JSON-on-stdout contract, same stable error codes (`instance_not_found`,
+`not_awaiting_gate`, `gate_bypass`, `already_running`, `already_completed`, `builtin_def`, …).
 
 The operator can run these exact commands from a shell: point `HERMES_STUDIO_DATA` (and `HERMES_STUDIO_PORT`) at
 the cockpit and the CLI authenticates with `<data>/auth.token`, the machine credential scripts already
