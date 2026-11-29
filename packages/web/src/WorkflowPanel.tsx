@@ -16,6 +16,11 @@ import type {
   GateRejectMode, PromptAttachment, WorkflowDefView, WorkflowEdgeDef,
   WorkflowInstanceView, WorkflowNodeDef, WorkflowNodeRunView,
 } from "../../shared/src/index.js";
+import {
+  NODE_STATUS_LABEL as statusLabel,
+  INSTANCE_STATUS_LABEL as instanceLabel,
+  JUDGE_VERDICT_LABEL as judgeVerdictLabel,
+} from "../../shared/src/index.js";
 import { cockpit, type MsgView } from "./state";
 import { dictation, useDictation, useVoicePrefs, type VoicePrefs } from "./voice";
 import { DictLevel } from "./DictLevel";
@@ -58,17 +63,7 @@ export type TranscriptRenderer = (p: {
 const uid = (prefix: string): string => `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 const fmtTime = (n?: number): string => (n ? new Date(n).toLocaleTimeString() : "—");
 
-const statusLabel: Record<string, string> = {
-  pending: "待运行", running: "运行中", done: "已完成", awaiting_gate: "待放行",
-  failed: "失败", skipped: "已跳过",
-};
-const instanceLabel: Record<string, string> = {
-  running: "运行中", awaiting_gate: "等待人工放行", completed: "已完成",
-  rejected: "已驳回结束", failed: "失败", cancelled: "已取消",
-};
-const judgeVerdictLabel: Record<string, string> = {
-  done: "完成", blocked: "需人工介入", continue: "继续完善", wait: "等待外部条件",
-};
+// 状态文案已外移到 shared（0.31.0），与 CLI 共用一份；本文件不再本地定义。
 
 // ---------- React Flow 自定义节点 ----------
 type WfNodeData = { def: WorkflowNodeDef; status?: string };

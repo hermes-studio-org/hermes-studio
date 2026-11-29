@@ -25,6 +25,7 @@ import "../packages/shared/src/env-alias.mjs"; // env-alias: mirror legacy AGENT
  * `sends_disabled`, …) that a model can branch on.
  */
 import { existsSync, readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -101,6 +102,9 @@ another one
                                        (the slot goes cold, the transcript stays)
 
   hermes-studio capabilities                the contract: commands, fields, truncation, scope, send state
+  hermes-studio workflow <template|instance|node> <verb>   Agent工作流: templates, instances, DAG nodes,
+                                       human gates (approve/reject), continue/cancel, status & watch.
+                                       Run \`workflow\` with no group for the full command list.
   hermes-studio skill [--path]              this CLI's manual, as shipped in the package
 
 Operator mode: run outside a session with HERMES_STUDIO_DATA (data dir) and HERMES_STUDIO_PORT (or
@@ -259,6 +263,116 @@ async function readStdin() {
   for await (const c of process.stdin) chunks.push(c);
   return Buffer.concat(chunks).toString("utf8").trim();
 }
+
+/** POST JSON to a cockpit route. Same error contract as `call`: the stable code is `error`, the
+ *  human explanation is `message`, and the body is never mistaken for success on a non-2xx. */
+async function postJSON(pathname, body) {
+  let res;
+  try {
+    res = await fetch(`${EP}${pathname}`, { method: "POST", headers: headers(true), body: JSON.stringify(body) });
+  } catch (e) {
+    fail("unreachable", `the cockpit did not answer: ${e?.message ?? e}`);
+  }
+  const b = await res.json().catch(() => null);
+  if (!res.ok) fail(String(b?.error ?? `http_${res.status}`), String(b?.message ?? b?.error ?? `the cockpit answered HTTP ${res.status}`));
+  return b;
+}
+
+/** DELETE a cockpit route. */
+async function deleteAt(pathname) {
+  let res;
+  try {
+    res = await fetch(`${EP}${pathname}`, { method: "DELETE", headers: headers() });
+  } catch (e) {
+    fail("unreachable", `the cockpit did not answer: ${e?.message ?? e}`);
+  }
+  const b = await res.json().catch(() => null);
+  if (!res.ok) fail(String(b?.error ?? `http_${res.status}`), String(b?.message ?? b?.error ?? `the cockpit answered HTTP ${res.status}`));
+  return b;
+}
+
+/** Resolve a text-ish argument: `@file` reads a file when that file exists; an `@` prefix that does
+ *  NOT name a file is literal text (@mentions in prompts are common). A bare value is itself, and an
+ *  absent value (or `-`) reads stdin. Used by `--input` and node `chat` so a long prompt never has to
+ *  sit in argv. */
+async function resolveText(value) {
+  let raw = value;
+  if (raw === undefined || raw === "-") raw = await readStdin();
+  else if (raw.startsWith("@") && existsSync(raw.slice(1))) {
+    raw = readFileSync(raw.slice(1), "utf8");
+  }
+  return String(raw ?? "").trim();
+}
+
+/** Set a single-value flag once: a repeat is an error, never a silent last-wins. */
+function setOnce(flags, key, value, flag) {
+  if (key in flags) fail("bad_request", `${flag} given more than once`);
+  flags[key] = value;
+}
+
+/** Resolve a JSON-ish argument for `--nodes` / `--edges` / `--attachment`: inline JSON or @file. */
+function resolveJson(value, label) {
+  if (value === undefined) fail("bad_request", `${label} needs inline JSON or @file`);
+  let raw = value;
+  if (raw.startsWith("@")) {
+    if (!existsSync(raw.slice(1))) fail("bad_request", `no such file: ${raw.slice(1)}`);
+    raw = readFileSync(raw.slice(1), "utf8");
+  }
+  try {
+    return JSON.parse(raw);
+  } catch (e) {
+    fail("bad_request", `${label} is not valid JSON: ${e?.message ?? e}`);
+  }
+}
+
+/** Parse `id=value` for --config. */
+function splitKeyValue(value, label) {
+  const i = String(value).indexOf("=");
+  if (i <= 0) fail("bad_request", `${label} wants id=value, got "${value}"`);
+  return { id: value.slice(0, i), value: value.slice(i + 1) };
+}
+
+/** Human table for workflow lists. Labels come from the server (shared source) — never a local copy. */
+function renderWorkflowTable(data, kind) {
+  const labels = data?.labels ?? {};
+  const now = Date.now();
+  const ageLocal = (ms) => {
+    const s = Math.max(0, Math.round(ms / 1000));
+    if (s < 60) return `${s}s`;
+    if (s < 3600) return `${Math.round(s / 60)}m`;
+    if (s < 86400) return `${Math.round(s / 3600)}h`;
+    return `${Math.round(s / 86400)}d`;
+  };
+  const lines = [];
+  if (kind === "template") {
+    lines.push(`${(data?.defs ?? []).length} template(s)`);
+    lines.push("");
+    for (const d of data?.defs ?? []) {
+      const gates = (d.nodes ?? []).filter((n) => n.kind === "human").length;
+      lines.push(`${d.id}  ${String(d.name).slice(0, 40)}  ${(d.nodes ?? []).length} nodes · ${gates} gates${d.builtin ? " · builtin" : ""}`);
+    }
+  } else {
+    const il = labels.instance ?? {};
+    lines.push(`${(data?.instances ?? []).length} instance(s)${data?.meta?.applied ? "  filters: " + JSON.stringify(data.meta.applied) : ""}`);
+    lines.push("");
+    for (const i of data?.instances ?? []) {
+      const status = il[i.status] ?? i.status;
+      const gates = (i.nodes ?? []).filter((n) => n.status === "awaiting_gate");
+      const flag = gates.length ? `  ⏸ gate: ${gates.map((n) => n.nodeId).join(",")}` : "";
+      lines.push(`${ageLocal(now - (i.updatedAt ?? i.createdAt ?? now)).padStart(4)}  ${String(status).padEnd(8)} ${i.id}  ${String(i.title).slice(0, 36)}${flag}`);
+    }
+    lines.push("");
+    lines.push("⏸ = awaiting a human decision (node approve/reject)");
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+/** Stable error codes + semantics for the workflow noun, mirrored from capabilities(). */
+const WORKFLOW_META = (body, note) => ({
+  schema_version: 1,
+  labels: body?.labels,
+  ...(note ? { note } : {}),
+});
 
 /** Age in the smallest unit that still reads: 12s / 7m / 3h / 5d. Stale-but-live is the case this is
  *  for — a session waiting on an approval shows an old age and that is the signal, not a bug. */
@@ -730,6 +844,286 @@ if (cmd === "capabilities") {
     process.stderr.write(USAGE);
     fail("bad_request", `unknown session command: ${verb ?? "(none)"}`);
   }
+} else if (cmd === "workflow") {
+  const WORKFLOW_USAGE = `hermes-studio workflow <template|instance|node> <verb> [args] — Agent工作流 CLI
+
+workflow template list [--table]
+workflow template show <defId>
+workflow template params <defId>          # 发起所需参数（与网页一一对应）
+workflow template create <name> --nodes <json|@file> --edges <json|@file>
+                                [--description <text>] [--backend <id>] [--id <id>]
+workflow template delete <defId>
+
+workflow instance list [--status <s>] [--limit N] [--table]
+workflow instance start <defId> --input <text|@file|stdin>
+                                [--cwd <path>] [--backend <id>] [--model <id>] [--mode <id>]
+                                [--config id=value]… [--attachment <json|@file>]…
+workflow instance show <instanceId> [--node <nodeId>]
+workflow instance watch <instanceId> [--interval <ms>] [--timeout <ms>]
+workflow instance continue <instanceId>
+workflow instance cancel <instanceId>
+
+workflow node show <instanceId> <nodeId>
+workflow node chat <instanceId> <nodeId> <text|stdin>
+workflow node transcript <instanceId> [--tail N]
+workflow node approve <instanceId> <nodeId> [--comment <text>] [--decision-id <id>]
+workflow node reject <instanceId> <nodeId> [--reason <text>] [--mode rerun|terminate] [--decision-id <id>]
+
+Every command prints one JSON document on stdout: { success, data, meta }. Human text goes to
+stderr. Errors are { success:false, error:{code,message} } with a non-zero exit; the code is stable
+(instance_not_found / not_awaiting_gate / gate_bypass / …). Run \`hermes-studio capabilities\` for
+the full contract, and \`workflow template params <defId>\` before \`instance start\`.
+`;
+  const W = "/api/cockpit/workflow";
+  const [group, verb, ...args] = rest;
+  const usage = (msg) => { process.stderr.write(WORKFLOW_USAGE); fail("bad_request", msg); };
+  if (!group) usage("workflow needs a group: template | instance | node");
+  if (!verb) usage(`workflow ${group} needs a verb`);
+
+  // ---------- template ----------
+  if (group === "template") {
+    if (verb === "list") {
+      const wantTable = args.includes("--table");
+      const leftovers = args.filter((a) => a !== "--table");
+      if (leftovers.length) usage(`unexpected argument "${leftovers[0]}" (workflow template list [--table])`);
+      const data = await call(`${W}/defs`);
+      if (wantTable) process.stdout.write(renderWorkflowTable(data, "template"));
+      else out({ success: true, data, meta: WORKFLOW_META(data, "run `workflow template params <defId>` to see what a template needs to start") });
+    } else if (verb === "show" || verb === "params") {
+      const id = args[0];
+      if (!id || id.startsWith("--")) usage(`usage: hermes-studio workflow template ${verb} <defId>`);
+      if (args.length > 1) usage(`unexpected argument "${args[1]}" (workflow template ${verb} <defId>)`);
+      const data = await call(`${W}/defs/${q(id)}`);
+      // labels live inside `launch` (the server's launch projection), not at the top level.
+      // Keep both the payload and meta pointing at that one server-owned map — never a local copy.
+      const metaBody = verb === "params" ? { ...data, labels: data.launch?.labels } : data;
+      const payload = verb === "params" ? { defId: data.def.id, ...data.launch, labels: data.launch?.labels } : data;
+      out({ success: true, data: payload, meta: WORKFLOW_META(metaBody) });
+    } else if (verb === "create") {
+      const name = args[0];
+      if (!name || name.startsWith("--")) usage("usage: hermes-studio workflow template create <name> --nodes <json|@file> --edges <json|@file> [--description <text>] [--backend <id>] [--id <id>]");
+      const VALUE = new Set(["--nodes", "--edges", "--description", "--backend", "--id"]);
+      const flags = {};
+      for (let i = 1; i < args.length; i++) {
+        const a = args[i];
+        if (!VALUE.has(a)) usage(`unexpected argument "${a}"`);
+        const v = args[++i];
+        if (v === undefined || v.startsWith("--")) usage(`${a} needs a value`);
+        setOnce(flags, a.slice(2), v, a);
+      }
+      const def = {
+        id: flags.id ?? `custom_${randomUUID()}`,
+        name,
+        description: flags.description ?? "",
+        nodes: resolveJson(flags.nodes, "--nodes"),
+        edges: resolveJson(flags.edges, "--edges"),
+        backend: flags.backend ?? "mock",
+      };
+      if (!Array.isArray(def.nodes) || !Array.isArray(def.edges)) usage("--nodes and --edges must be JSON arrays");
+      const data = await postJSON(`${W}/defs`, { def });
+      out({ success: true, data, meta: WORKFLOW_META(data, "template saved; builtin ids are auto-copied to a new custom_<uuid> def") });
+    } else if (verb === "delete") {
+      const id = args[0];
+      if (!id || id.startsWith("--")) usage("usage: hermes-studio workflow template delete <defId>");
+      if (args.length > 1) usage(`unexpected argument "${args[1]}"`);
+      const data = await deleteAt(`${W}/defs/${q(id)}`);
+      out({ success: true, data, meta: WORKFLOW_META(data) });
+    } else usage(`unknown template verb: ${verb}`);
+  }
+
+  // ---------- instance ----------
+  else if (group === "instance") {
+    if (verb === "list") {
+      const params = new URLSearchParams();
+      const VALUE = new Set(["--status", "--limit"]);
+      const BOOL = new Set(["--table"]);
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i];
+        if (BOOL.has(a)) { params.set("table", "1"); continue; }
+        if (!VALUE.has(a)) usage(`unexpected argument "${a}" (workflow instance list [--status <s>] [--limit N] [--table])`);
+        const v = args[++i];
+        if (v === undefined) usage(`${a} needs a value`);
+        if (a === "--limit" && !/^\d+$/.test(v)) usage(`--limit wants a number, got "${v}"`);
+        params.set(a.slice(2), v);
+      }
+      const wantTable = params.get("table") === "1";
+      params.delete("table");
+      const qs = params.toString();
+      const data = await call(`${W}/instances${qs ? `?${qs}` : ""}`);
+      if (wantTable) process.stdout.write(renderWorkflowTable(data, "instance"));
+      else out({ success: true, data, meta: { ...WORKFLOW_META(data), applied: Object.fromEntries(params) } });
+    } else if (verb === "start") {
+      const defId = args[0];
+      if (!defId || defId.startsWith("--")) usage("usage: hermes-studio workflow instance start <defId> --input <text|@file|stdin> [flags]");
+      const VALUE = new Set(["--input", "--cwd", "--backend", "--model", "--mode", "--config", "--attachment"]);
+      const flags = { config: [], attachment: [] };
+      for (let i = 1; i < args.length; i++) {
+        const a = args[i];
+        if (!VALUE.has(a)) usage(`unexpected argument "${a}" (flags come after the defId)`);
+        if (a === "--config") {
+          const v = args[++i];
+          if (v === undefined || v.startsWith("--")) usage("--config needs a value (id=value)");
+          flags.config.push(splitKeyValue(v, "--config"));
+          continue;
+        }
+        if (a === "--attachment") {
+          const v = args[++i];
+          if (v === undefined || v.startsWith("--")) usage("--attachment needs a value");
+          flags.attachment.push(resolveJson(v, "--attachment"));
+          continue;
+        }
+        if (a === "--input") {
+          // `--input` may be followed by text, @file, or nothing (stdin). A following token that
+          // is a flag means "read stdin", NOT "the flag is the input" (same guard as session stop).
+          const next = args[i + 1];
+          if (next !== undefined && !next.startsWith("--")) { setOnce(flags, "input", next, a); i++; }
+          else setOnce(flags, "input", undefined, a);
+          continue;
+        }
+        const v = args[++i];
+        if (v === undefined || v.startsWith("--")) usage(`${a} needs a value`);
+        setOnce(flags, a.slice(2), v, a);
+      }
+      const input = await resolveText(flags.input);
+      if (!input) usage("--input is empty: pass the text, @file, or pipe it on stdin");
+      const setup = [];
+      if (flags.model) setup.push({ kind: "model", value: flags.model });
+      if (flags.mode) setup.push({ kind: "mode", value: flags.mode });
+      for (const c of flags.config) setup.push({ kind: "config", id: c.id, value: c.value });
+      // The web panel's launch Composer is mounted with defaultBackend="hermes" and always forwards
+      // its chosen backend to workflow-start. Mirror that here so the two paths create the same kind
+      // of instance; an explicit --backend still wins.
+      const body = { defId, input, setup, attachments: flags.attachment, backend: flags.backend ?? "hermes" };
+      if (flags.cwd) body.cwd = flags.cwd;
+      const data = await postJSON(`${W}/instances`, body);
+      out({
+        success: true,
+        data,
+        meta: WORKFLOW_META(data, "the instance is created and the engine is driving it asynchronously; poll `workflow instance show <id>` or use `workflow instance watch <id>`"),
+      });
+    } else if (verb === "show") {
+      const id = args[0];
+      if (!id || id.startsWith("--")) usage("usage: hermes-studio workflow instance show <instanceId> [--node <nodeId>]");
+      const nodeAt = args.indexOf("--node");
+      if (nodeAt >= 0) {
+        const nodeId = args[nodeAt + 1];
+        if (!nodeId) usage("--node needs a value");
+        const consumed = new Set([0, nodeAt, nodeAt + 1]);
+        const leftovers = args.filter((_, i) => !consumed.has(i));
+        if (leftovers.length) usage(`unexpected argument "${leftovers[0]}"`);
+        const data = await call(`${W}/instances/${q(id)}/nodes/${q(nodeId)}`);
+        out({ success: true, data, meta: WORKFLOW_META(data) });
+      } else {
+        if (args.length > 1) usage(`unexpected argument "${args[1]}"`);
+        const data = await call(`${W}/instances/${q(id)}`);
+        out({ success: true, data, meta: WORKFLOW_META(data) });
+      }
+    } else if (verb === "watch") {
+      const id = args[0];
+      if (!id || id.startsWith("--")) usage("usage: hermes-studio workflow instance watch <instanceId> [--interval <ms>] [--timeout <ms>]");
+      const VALUE = new Set(["--interval", "--timeout"]);
+      let interval = 900, timeout = 300000;
+      for (let i = 1; i < args.length; i++) {
+        const a = args[i];
+        if (!VALUE.has(a)) usage(`unexpected argument "${a}"`);
+        const v = args[++i];
+        if (v === undefined || !/^\d+$/.test(v)) usage(`${a} needs a number`);
+        if (a === "--interval") interval = Math.max(100, Number(v));
+        else timeout = Math.max(1000, Number(v));
+      }
+      const terminal = new Set(["completed", "rejected", "failed", "cancelled"]);
+      const deadline = Date.now() + timeout;
+      let inst = (await call(`${W}/instances/${q(id)}`)).instance;
+      let printed = inst.status;
+      process.stderr.write(`watching ${id} — ${inst.status}\n`);
+      let timedOut = false;
+      while (!terminal.has(inst.status) && inst.status !== "awaiting_gate") {
+        if (Date.now() >= deadline) { timedOut = true; break; }
+        await new Promise((r) => setTimeout(r, interval));
+        inst = (await call(`${W}/instances/${q(id)}`)).instance;
+        if (inst.status !== printed) { process.stderr.write(`  → ${inst.status}\n`); printed = inst.status; }
+      }
+      let note;
+      if (timedOut) note = `watch timed out after ${timeout}ms; the instance is still ${inst.status}`;
+      else if (inst.status === "awaiting_gate") {
+        const gates = (inst.nodes ?? []).filter((n) => n.status === "awaiting_gate").map((n) => n.nodeId);
+        note = `instance is waiting for a human decision at node(s): ${gates.join(", ") || "(unknown)"}. Resolve with \`workflow node approve|reject <instanceId> <nodeId>\`.`;
+      } else note = `instance reached terminal status: ${inst.status}`;
+      out({ success: !timedOut, data: { instance: inst }, meta: { ...WORKFLOW_META({}, note), timed_out: timedOut } });
+      if (timedOut) process.exit(1);
+    } else if (verb === "continue" || verb === "cancel") {
+      const id = args[0];
+      if (!id || id.startsWith("--")) usage(`usage: hermes-studio workflow instance ${verb} <instanceId>`);
+      if (args.length > 1) usage(`unexpected argument "${args[1]}"`);
+      const data = await postJSON(`${W}/instances/${q(id)}/${verb}`, {});
+      out({ success: true, data, meta: WORKFLOW_META(data, verb === "continue" ? "resumed from the first not-done node in the SAME instance" : "instance cancelled; pending/running/awaiting-gate nodes skipped") });
+    } else usage(`unknown instance verb: ${verb}`);
+  }
+
+  // ---------- node ----------
+  else if (group === "node") {
+    const id = args[0];
+    const nodeId = args[1];
+    if (["show", "chat", "approve", "reject"].includes(verb)) {
+      if (!id || id.startsWith("--") || !nodeId || nodeId.startsWith("--")) {
+        usage(`usage: hermes-studio workflow node ${verb} <instanceId> <nodeId> …`);
+      }
+    }
+    if (verb === "show") {
+      if (args.length > 2) usage(`unexpected argument "${args[2]}"`);
+      const data = await call(`${W}/instances/${q(id)}/nodes/${q(nodeId)}`);
+      out({ success: true, data, meta: WORKFLOW_META(data) });
+    } else if (verb === "chat") {
+      const text = await resolveText(args[2]);
+      if (!text) usage("nothing to say: pass text after the nodeId, or pipe it on stdin");
+      if (args.length > 3) usage(`unexpected argument "${args[3]}"`);
+      const data = await postJSON(`${W}/instances/${q(id)}/nodes/${q(nodeId)}/chat`, { text });
+      out({ success: true, data, meta: WORKFLOW_META(data, "appended to the node's chat[] only — output is unchanged") });
+    } else if (verb === "transcript") {
+      if (!id || id.startsWith("--")) usage("usage: hermes-studio workflow node transcript <instanceId> [--tail N]");
+      const params = new URLSearchParams();
+      for (let i = 1; i < args.length; i++) {
+        const a = args[i];
+        if (a !== "--tail") usage(`unexpected argument "${a}"`);
+        const v = args[++i];
+        if (v === undefined || !/^\d+$/.test(v)) usage("--tail needs a number");
+        params.set("tail", v);
+      }
+      const qs = params.toString();
+      const data = await call(`${W}/instances/${q(id)}/transcript${qs ? `?${qs}` : ""}`);
+      out({ success: true, data, meta: { ...WORKFLOW_META(data), note: `${(data.messages ?? []).length} message(s); hasOlder=${data.hasOlder}` } });
+    } else if (verb === "approve" || verb === "reject") {
+      const VALUE = new Set(verb === "approve" ? ["--comment", "--decision-id"] : ["--reason", "--mode", "--decision-id"]);
+      const flags = {};
+      for (let i = 2; i < args.length; i++) {
+        const a = args[i];
+        if (!VALUE.has(a)) usage(`unexpected argument "${a}" (workflow node ${verb} <instanceId> <nodeId> …)`);
+        const v = args[++i];
+        if (v === undefined || v.startsWith("--")) usage(`${a} needs a value`);
+        setOnce(flags, a.slice(2), v, a);
+      }
+      if (verb === "reject" && flags.mode && !["rerun", "terminate"].includes(flags.mode)) {
+        usage(`--mode wants rerun|terminate, got "${flags.mode}"`);
+      }
+      // A caller that must be able to retry safely after a timeout passes --decision-id; the
+      // value is echoed in the response so it can be recorded and replayed verbatim.
+      const decisionId = flags["decision-id"] ?? `cli_${randomUUID()}`;
+      const body = {
+        decision: verb,
+        decisionId,
+        comment: String(flags.comment ?? flags.reason ?? ""),
+        ...(verb === "reject" ? { mode: flags.mode ?? "rerun" } : {}),
+      };
+      const data = await postJSON(`${W}/instances/${q(id)}/nodes/${q(nodeId)}/decide`, body);
+      out({
+        success: true,
+        data: { ...data, decisionId },
+        meta: WORKFLOW_META(data, verb === "approve"
+          ? "node passed; the instance continues automatically. Retry with the SAME --decision-id to get an idempotent answer; a new id on an already-decided node answers not_awaiting_gate"
+          : (flags.mode === "terminate" ? "instance rejected and ended; all pending nodes skipped" : "reason fed back into this node; it re-runs within the same instance")),
+      });
+    } else usage(`unknown node verb: ${verb}`);
+  } else usage(`unknown workflow group: ${group} (want template | instance | node)`);
 } else {
   process.stderr.write(USAGE);
   fail("bad_request", `unknown command: ${cmd}`);

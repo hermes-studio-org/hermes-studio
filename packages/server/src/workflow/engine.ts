@@ -299,7 +299,9 @@ export class WorkflowEngine {
   }
 
   // ---------------- def mutations ----------------
-  saveDef(def: import("../../../shared/src/index.js").WorkflowDefView): void {
+  /** Returns the id actually stored: a builtin id is copied to a fresh custom_<uuid>, and the
+   *  caller must be told that id (the cockpit REST route echoes it back to the CLI). */
+  saveDef(def: import("../../../shared/src/index.js").WorkflowDefView): string {
     const at = now();
     const row = this.#db.prepare("select builtin,created_at from wf_defs where id=?").get(def.id) as unknown as { builtin: number; created_at: number } | undefined;
     const builtin = row?.builtin ?? 0;
@@ -312,6 +314,7 @@ export class WorkflowEngine {
         nodes=excluded.nodes, edges=excluded.edges, backend=excluded.backend, updated_at=excluded.updated_at`)
       .run(safeId, def.name, def.description, JSON.stringify(def.nodes), JSON.stringify(def.edges),
         def.backend || "mock", builtin && safeId === def.id ? 1 : 0, created, at);
+    return safeId;
   }
 
   deleteDef(defId: string): void {

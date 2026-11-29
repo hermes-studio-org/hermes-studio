@@ -50,13 +50,16 @@ import * as auth from "./auth.js";
 import { NotifyCenter } from "./notify/center.js";
 import type {
   BackendId, ClientCommand, PermissionDecision, PromptAttachment, ServerEvent, SessionInfo, TopologyEdge, TopologyNode, TopologyView,
-  WorkflowChatMessage,
+  WorkflowChatMessage, WorkflowDefView, WorkflowInstanceView, NodeRunStatus, InstanceStatus, JudgeVerdict,
 } from "../../shared/src/index.js";
 import {
   COCKPIT_ERRORS, COCKPIT_SCHEMA_VERSION, LIST_LIMIT_MAX, MESSAGES_TAIL_DEFAULT, MESSAGE_ROLES,
   capabilities, isMessageRole, listSessions, parseSince, sendAllowed, sessionRow, tailMessages,
   type ListQuery,
 } from "./cockpit/api.js";
+import {
+  NODE_STATUS_LABEL, INSTANCE_STATUS_LABEL, JUDGE_VERDICT_LABEL,
+} from "../../shared/src/index.js";
 import { isSessionStage } from "../../shared/src/index.js";
 import { wireSessions } from "./session-wire.js";
 
@@ -996,6 +999,199 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         plan: store.getPlan(s.id),
         permissions: mgr.pendingFor(s.id).length,
       });
+      // ---- Agent工作流 CLI 数据面（0.31.0）----
+      // 网页走 WS 命令，CLI 走这组 REST；两者共用同一个 WorkflowEngine 与 shared 视图类型，
+      // 所以状态机 / 默认值 / 幂等 / 字段形状不会有两份实现。所有路由都在 cockpit 鉴权闸门之后。
+      if (url.pathname === "/api/cockpit/workflow" || url.pathname.startsWith("/api/cockpit/workflow/")) {
+        const p = url.pathname;
+        const wfLabels = {
+          instance: INSTANCE_STATUS_LABEL,
+          node: NODE_STATUS_LABEL,
+          judge: JUDGE_VERDICT_LABEL,
+        };
+        /** 引擎抛中文 Error；这里翻成 agent 可 branch 的稳定码，原话放 message。 */
+        const wfFail = (e: unknown) => {
+          const message = e instanceof Error ? e.message : String(e);
+          let code = "workflow_error";
+          if (message.includes("找不到实例")) code = "instance_not_found";
+          else if (message.includes("找不到节点")) code = "node_not_found";
+          else if (message.includes("不在等待放行")) code = "not_awaiting_gate";
+          else if (message.includes("人工门") && message.includes("绕过")) code = "gate_bypass";
+          else if (message.includes("正在运行中")) code = "already_running";
+          else if (message.includes("已完成的实例")) code = "already_completed";
+          else if (message.includes("找不到模板")) code = "def_not_found";
+          else if (message.includes("模板没有节点")) code = "def_no_nodes";
+          else if (message.includes("内置模板不能删除")) code = "builtin_def";
+          else if (message.includes("实例已结束")) code = "instance_ended";
+          else if (message.includes("实例正在推进")) code = "instance_busy";
+          else if (message.includes("节点正在运行")) code = "node_running";
+          else if (message.includes("节点还没有运行会话")) code = "no_session";
+          const notFound = ["instance_not_found", "node_not_found", "def_not_found"].includes(code);
+          return send(res, notFound ? 404 : 409, { error: code, message });
+        };
+        /** Malformed JSON is a 400 client error, never a 409 workflow_error from the catch-all. */
+        const readWfJson = async () => {
+          try { return await readJson(req); } catch { return null; }
+        };
+        /** 与浏览器 workflow-start 完全一致的 cwd 解析（index.ts 的 WS 命令处理器）。 */
+        const wfCwd = (raw: unknown): string => {
+          const trimmed = String(raw ?? "").trim();
+          if (trimmed) return trimmed;
+          const root = sessionRoot("") ?? { path: process.cwd(), workspace: null };
+          return root.path;
+        };
+        try {
+          // --- 模板 ---
+          if (p === "/api/cockpit/workflow/defs" && req.method === "GET") {
+            return send(res, 200, { defs: workflow.listDefs(), labels: wfLabels });
+          }
+          let m = p.match(/^\/api\/cockpit\/workflow\/defs\/([^/]+)$/);
+          if (m && req.method === "GET") {
+            const id = decodeURIComponent(m[1]);
+            const def = workflow.listDefs().find((d) => d.id === id);
+            if (!def) return send(res, 404, { error: "def_not_found", message: `找不到模板：${id}` });
+            // 「发起所需参数」投影：网页 LaunchSubmit 的八个字段 + 门裁决形状 + 可用后端。
+            const launch = {
+              command: `hermes-studio workflow instance start ${id} --input <text>`,
+              fields: [
+                { flag: "<defId>", field: "defId", required: true, kind: "positional", value: def.id, note: "模板 id" },
+                { flag: "--input", field: "input", required: true, kind: "text | @file | stdin", note: "发起时的人工输入（一句 prompt）；@文件名 读文件，@ 但不是文件名时按字面文本，缺省读 stdin" },
+                { flag: "--cwd", field: "cwd", required: false, kind: "path", default: wfCwd(""), note: "工作目录，留空用服务进程的主工作区" },
+                { flag: "--backend", field: "backend", required: false, kind: "id", default: "hermes", note: "与网页发起面板一致（defaultBackend=hermes）；节点默认后端，显式传入可覆盖。模板自带的 backend 只在网页/CLI 都没指定时才生效" },
+                { flag: "--model", field: "setup[] model", required: false, kind: "id", note: "实例共用会话的模型" },
+                { flag: "--mode", field: "setup[] mode", required: false, kind: "id", note: "权限模式" },
+                { flag: "--config id=value", field: "setup[] config", required: false, kind: "repeat", note: "思考深度等 config option，可重复" },
+                { flag: "--attachment", field: "attachments[]", required: false, kind: "json | @file", note: "kind=image|text|link，可重复" },
+              ],
+              setup_kinds: ["model", "mode", "config"],
+              attachment_kinds: ["image", "text", "link"],
+              backends: store.listBackends().map((b) => b.id),
+              nodes: def.nodes.map((n) => ({
+                id: n.id, kind: n.kind, title: n.title,
+                prompt: n.prompt, output: n.output,
+                verify: n.verify ?? null, maxTurns: n.maxTurns ?? null,
+                backend: n.backend ?? null, model: n.model ?? null,
+              })),
+              edges: def.edges,
+              gate_decision: {
+                approve: "hermes-studio workflow node approve <instanceId> <nodeId> [--comment <text>]",
+                reject: "hermes-studio workflow node reject <instanceId> <nodeId> [--reason <text>] [--mode rerun|terminate]",
+                note: "decisionId 由 CLI 自动生成；同一 id 重放幂等",
+              },
+              labels: wfLabels,
+            };
+            return send(res, 200, { def, launch });
+          }
+          if (p === "/api/cockpit/workflow/defs" && req.method === "POST") {
+            const body = await readWfJson();
+            if (!body) return send(res, 400, { error: "bad_request", message: "malformed JSON body" });
+            const def = body.def as WorkflowDefView;
+            if (!def || typeof def !== "object" || !Array.isArray(def.nodes) || !Array.isArray(def.edges)) {
+              return send(res, 400, { error: "bad_def", message: "def must be an object with nodes[] and edges[]" });
+            }
+            // saveDef may rename a builtin id to a fresh custom_<uuid>; echo the id that really
+            // exists, otherwise the caller would keep using a defId it cannot show or delete.
+            const safeId = workflow.saveDef(def);
+            return send(res, 200, { def: { ...def, id: safeId }, id: safeId });
+          }
+          m = p.match(/^\/api\/cockpit\/workflow\/defs\/([^/]+)$/);
+          if (m && req.method === "DELETE") {
+            const id = decodeURIComponent(m[1]);
+            workflow.deleteDef(id);
+            return send(res, 200, { deleted: id });
+          }
+          // --- 实例 ---
+          if (p === "/api/cockpit/workflow/instances" && req.method === "GET") {
+            let instances = workflow.listInstances();
+            const status = url.searchParams.get("status");
+            if (status) instances = instances.filter((i) => i.status === status);
+            const rawLimit = Number(url.searchParams.get("limit") ?? "0");
+            if (rawLimit > 0) instances = instances.slice(0, rawLimit);
+            return send(res, 200, { instances, labels: wfLabels });
+          }
+          if (p === "/api/cockpit/workflow/instances" && req.method === "POST") {
+            const b = await readWfJson();
+            if (!b) return send(res, 400, { error: "bad_request", message: "malformed JSON body" });
+            const defId = String(b.defId ?? "");
+            if (!defId) return send(res, 400, { error: "bad_request", message: "defId is required" });
+            const created = workflow.start(
+              defId, String(b.input ?? ""), wfCwd(b.cwd),
+              b.backend ? String(b.backend) : undefined,
+              Array.isArray(b.setup) ? (b.setup as never) : [],
+              Array.isArray(b.attachments) ? (b.attachments as never) : [],
+            );
+            return send(res, 201, { instance: created });
+          }
+          m = p.match(/^\/api\/cockpit\/workflow\/instances\/([^/]+)$/);
+          if (m && req.method === "GET") {
+            const instance = workflow.getInstance(decodeURIComponent(m[1]));
+            if (!instance) return send(res, 404, { error: "instance_not_found", message: `找不到实例：${m[1]}` });
+            return send(res, 200, { instance, labels: wfLabels });
+          }
+          m = p.match(/^\/api\/cockpit\/workflow\/instances\/([^/]+)\/(continue|cancel)$/);
+          if (m && req.method === "POST") {
+            const id = decodeURIComponent(m[1]);
+            const instance = m[2] === "continue" ? workflow.continue(id) : workflow.cancel(id);
+            return send(res, 200, { instance });
+          }
+          m = p.match(/^\/api\/cockpit\/workflow\/instances\/([^/]+)\/transcript$/);
+          if (m && req.method === "GET") {
+            const id = decodeURIComponent(m[1]);
+            // `start` returns before the engine creates the shared session. An instance that exists
+            // but has no session yet is NOT missing — report an empty replay, not a 404.
+            const inst = workflow.getInstance(id);
+            if (!inst) return send(res, 404, { error: "instance_not_found", message: `找不到实例：${m[1]}` });
+            const sid = workflow.getSessionId(id);
+            if (!sid) {
+              return send(res, 200, { sessionId: null, messages: [], hasOlder: false, no_session: true,
+                note: "instance exists but its shared session has not been created yet — `start` returns early" });
+            }
+            const rawTail = Number(url.searchParams.get("tail") ?? "2000");
+            const tail = store.messagesTail(sid, Number.isFinite(rawTail) && rawTail > 0 ? Math.min(rawTail, 5000) : 2000);
+            return send(res, 200, { sessionId: sid, messages: tail.messages, hasOlder: tail.hasOlder });
+          }
+          // --- 节点 ---
+          m = p.match(/^\/api\/cockpit\/workflow\/instances\/([^/]+)\/nodes\/([^/]+)$/);
+          if (m && req.method === "GET") {
+            const id = decodeURIComponent(m[1]);
+            const nodeId = decodeURIComponent(m[2]);
+            const inst = workflow.getInstance(id);
+            if (!inst) return send(res, 404, { error: "instance_not_found", message: `找不到实例：${m[1]}` });
+            const node = inst.nodes.find((n) => n.nodeId === nodeId);
+            if (!node) return send(res, 404, { error: "node_not_found", message: `找不到节点：${nodeId}` });
+            return send(res, 200, { node, labels: wfLabels });
+          }
+          m = p.match(/^\/api\/cockpit\/workflow\/instances\/([^/]+)\/nodes\/([^/]+)\/(chat|decide)$/);
+          if (m && req.method === "POST") {
+            const id = decodeURIComponent(m[1]);
+            const nodeId = decodeURIComponent(m[2]);
+            const b = await readWfJson();
+            if (!b) return send(res, 400, { error: "bad_request", message: "malformed JSON body" });
+            if (m[3] === "chat") {
+              const text = String(b.text ?? "");
+              if (!text.trim()) return send(res, 400, { error: "bad_request", message: "text is required" });
+              await workflow.chat(id, nodeId, text);
+              // Return the updated node so callers can verify the append-only contract
+              // (chat grows, output is unchanged) without a second round-trip.
+              const after = workflow.getInstance(id);
+              const updated = after?.nodes.find((n) => n.nodeId === nodeId) ?? null;
+              return send(res, 200, { ok: true, node: updated, labels: wfLabels });
+            }
+            const decision = String(b.decision ?? "");
+            if (decision !== "approve" && decision !== "reject") {
+              return send(res, 400, { error: "bad_request", message: "decision must be approve or reject" });
+            }
+            const mode = decision === "reject" ? (b.mode === "terminate" ? "terminate" : "rerun") : undefined;
+            const decisionId = String(b.decisionId ?? "") || `cli_${randomUUID()}`;
+            const instance = workflow.decide(id, nodeId, decision, decisionId, mode, String(b.comment ?? ""));
+            return send(res, 200, { instance, decisionId });
+          }
+          return send(res, 404, { error: "not_found", message: `unknown workflow route: ${req.method} ${p}` });
+        } catch (e) {
+          return wfFail(e);
+        }
+      }
+
       const sendOk = sendAllowed(agentSettings().cockpitSend);
       if (url.pathname === "/api/cockpit/capabilities" && req.method === "GET") {
         return send(res, 200, capabilities(sendOk));

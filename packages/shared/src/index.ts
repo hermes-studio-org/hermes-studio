@@ -24,6 +24,10 @@ export type {
   WorkflowInstanceView, WorkflowNodeDef, WorkflowNodeRunView, InstanceStatus, NodeRunStatus,
   NodeVerify, JudgeContract, JudgeVerdict, NodeJudgeView, TurnOutcome,
 };
+import {
+  NODE_STATUS_LABEL, INSTANCE_STATUS_LABEL, JUDGE_VERDICT_LABEL,
+} from "./workflow.js";
+export { NODE_STATUS_LABEL, INSTANCE_STATUS_LABEL, JUDGE_VERDICT_LABEL };
 /** Backend ids are registry rows now (M6): the three builtin ones plus anything the operator
  *  adds in the cockpit ("hermes-fork", "hermes-live", …). The literal union keeps autocomplete
  *  for the builtins while letting a row id through. */
