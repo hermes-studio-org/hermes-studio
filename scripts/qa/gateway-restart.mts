@@ -52,6 +52,14 @@ ok("CLI 候选顺序：显式覆盖 → 后端行 cmd → installs → hermes-de
     assert.equal(r.command, "cli");
     assert.ok(calls.some((c) => c.cmd === "/opt/good/hermes" && c.args[0] === "gateway" && c.args[1] === "restart"));
   });
+  ok("活会话过 guard：restart 带 --yes（前端已确认过，CLI 不再二次拦截）", () => {
+    const restart = calls.find((c) => c.cmd === "/opt/good/hermes" && c.args[0] === "gateway" && c.args[1] === "restart");
+    assert.ok(restart, "restart 调用存在");
+    assert.ok(restart!.args.includes("--yes"), `restart 应带 --yes，实际 ${JSON.stringify(restart!.args)}`);
+    // 只给 restart 加，不污染只读探测与其它的 gateway 动词。
+    const probes = calls.filter((c) => c.args[0] === "gateway" && c.args[1] === "status");
+    assert.ok(probes.every((c) => !c.args.includes("--yes")));
+  });
   const before = calls.length;
   const r2 = await ctl.restart(t);
   ok("30s 内第二次请求被节流：429 形状、没再触碰 CLI", () => {
@@ -156,6 +164,23 @@ for (const bad of ["Supervisor did not relaunch: gateway did not exit", "Error: 
   clock += 31_000;
   const third = await ctl.restart(target("/tmp/gw-inflight"));
   ok("首发起结束后、冷却期外可再次重启", () => assert.equal(third.ok, true));
+}
+
+{
+  // N1（审查 minor）：--yes 的 guard banner 在 stdout 首行，未识别失败时 safeOut 不能把它当错误回执。
+  const ctl = createGatewayController({
+    run: runner((cmd, args) => {
+      if (args[0] === "gateway" && args[1] === "status") return cmd === "/opt/real/hermes" ? { code: 0, out: "" } : { code: 1, out: "no" };
+      return { code: 1, out: "--yes: restart proceeds (2 live sessions)\nTraceback (most recent call last):\nRuntimeError: permission denied" };
+    }),
+  });
+  const r = await ctl.restart(target("/tmp/gw-yes-banner", "/opt/real/hermes"));
+  ok("--yes banner 不掩盖真实错误：失败回执取 RuntimeError 而非 restart proceeds", () => {
+    assert.equal(r.ok, false);
+    assert.equal(r.code, "cli_failed");
+    assert.match(r.out, /RuntimeError/);
+    assert.doesNotMatch(r.out, /proceeds/i);
+  });
 }
 
 {
