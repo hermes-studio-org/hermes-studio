@@ -54,9 +54,12 @@ studio/<hermes 内部版本>/merge-<YYYYMMDD-HHMM>
 tag。`studio/` 这个前缀也把它和上游自己的 tag（`v0.23.0`、`v0.23.0+canary.*`）分开；最后一段是时间戳，
 可排序，所以「最新」就是一次 `sort -V`。
 
-**当前集成构建：`studio/v0.23.0/merge-20261129-2141`** —— fork 上最新的那个 tag，基座 Hermes
+**当前集成构建：`studio/v0.23.0/merge-20261130-0022`** —— fork 上最新的那个 tag，基座 Hermes
 `v0.23.0`。这行只为一眼看个大概，不是权威：下面的 `TAG=$(…)` 每次都会自己解析出最新，觉得这行过期就
 以它为准。
+
+这个构建还带「丢失回合自动结算」：重启后遗留的 `unknown` 回合不再把 CLI / 面板投递的会话卡死，
+它被结算为「已中断」、会话继续；cron、automation、webhook、kanban 的行为不变。
 
 Hermes 0.23 起，一个会话的 agent 住在那个 home 的 **gateway** 里，ACP 进程只是挂上去的 viewer ——
 所以杀掉 viewer 不再等于结束回合；把两者当成同一个进程的驾驶舱，要么把会话丢在半路，要么在它还在干活时
