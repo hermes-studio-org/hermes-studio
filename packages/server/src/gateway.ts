@@ -83,7 +83,11 @@ const FAIL_RE = /Supervisor did not relaunch|did not exit|Failed to restart|gate
 function safeOut(raw: string, code: number): string {
   const hit = FAIL_RE.exec(raw);
   if (hit) return hit[0];
-  const line = raw.split(/\r?\n/).map((l) => l.trim()).find((l) => l && !/^(Traceback|File\s|File "|\^+)/.test(l));
+  // With `--yes` the CLI's live-session guard prints a `--yes: restart proceeds` banner on stdout
+  // before the real work. On an unrecognised failure (code≠0, no FAIL_RE phrase) that banner would
+  // be picked as the "first human line" and shown as the error — hiding the actual cause. Skip it.
+  const line = raw.split(/\r?\n/).map((l) => l.trim()).find((l) =>
+    l && !/^(Traceback|File\s|File "|\^+)/.test(l) && !/^--yes:\s.*proceeds/i.test(l));
   return (line ?? "").slice(0, 160) || `gateway restart 失败（退出码 ${code}）`;
 }
 
@@ -158,7 +162,13 @@ export function createGatewayController(opts: {
           return { ok: true, out: `CLI 不可用，已用兜底方式重启（会立即中断在跑的回合）：${kick}\n${r.out}`.trim(), command: "kickstart" };
         }
 
-        const r = await run(cli, ["gateway", "restart"], {
+        // The operator already confirmed in the settings-page dialog before this POST. The CLI's
+        // `refuse_while_sessions_live` guard would ask again — and with no TTY here (execFile), it
+        // refuses outright while any turn is live. Pass `--yes` (alias `--interrupt`, registered on
+        // `gateway restart` as dest=interrupt) so the already-confirmed request clears that guard;
+        // the guard then prints "--yes: restart proceeds" naming what it interrupts. The fallback
+        // kickstart path above does not go through the CLI guard and is untouched.
+        const r = await run(cli, ["gateway", "restart", "--yes"], {
           env: { ...process.env, HERMES_HOME: t.home }, timeout: 90_000,
         });
         const pidMatch = RUN_RE.exec(r.out);
