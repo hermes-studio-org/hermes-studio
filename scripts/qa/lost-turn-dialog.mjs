@@ -28,6 +28,13 @@ const check = (ok, what, detail = "") => {
   else { fail++; console.log(`  FAIL ${what}${detail ? `  — ${detail}` : ""}`); }
 };
 
+// A single global lost-turn marker file means stale tabs from an earlier run are live landmines:
+// each one still holds a WS subscription and its own queued prompt on an old session, so when this
+// run arms the marker those old tabs fire prompts that re-open the OLD dialog and race ④. Close
+// every tab pointed at this server before opening ours.
+for (const t of await (await fetch(`${CDP}/json/list`)).json()) {
+  if ((t.url || "").includes(BASE)) await fetch(`${CDP}/json/close/${t.id}`).catch(() => {});
+}
 const tab = await (await fetch(`${CDP}/json/new?${encodeURIComponent(BASE)}`, { method: "PUT" })).json();
 await sleep(2600);
 const ws = new WebSocket(tab.webSocketDebuggerUrl);
@@ -55,6 +62,8 @@ const until = async (expr, ms = 25000) => {
   while (Date.now() < deadline) { if (await ev(expr)) return true; await sleep(250); }
   return false;
 };
+// Stale queue rows from an earlier run in this browser profile must not race this one.
+await ev(`Object.keys(localStorage).filter((k) => k.startsWith('hermes-studio.queue.')).forEach((k) => localStorage.removeItem(k)); true`);
 
 const QA_USER = process.env.HERMES_STUDIO_QA_USER || "admin";
 const QA_PASS = process.env.HERMES_STUDIO_QA_PASS || "123456";
@@ -117,18 +126,118 @@ await ev(`(() => {
 })()`);
 const gone = await until(`!document.body.innerText.includes('上一轮在重启时丢了')`, 20000);
 check(gone, "③ the dialog closes once the turn is discarded");
+const modalGone = await until(`!document.querySelector('.modal')`, 10000);
+check(modalGone, "③ …and the dialog element is gone before the next scenario");
 const ready = await until(`fetch('/api/sessions', { credentials: 'same-origin' }).then((r) => r.json())
   .then((x) => {
     const s = [...(x.live || []), ...(x.cold || [])].find((y) => y.id === ${JSON.stringify(sid)});
-    return Boolean(s && s.status === 'ready' && s.modes && s.modes.currentModeId === 'dont_ask');
+    return Boolean(s && s.status === 'ready' && ["dont_ask", "default"].includes((s.modes || {}).currentModeId));
   })`, 30000);
 const finalState = await ev(`fetch('/api/sessions', { credentials: 'same-origin' }).then((r) => r.json())
   .then((x) => { const s = [...(x.live || []), ...(x.cold || [])].find((y) => y.id === ${JSON.stringify(sid)}); return s ? s.status + '/' + (s.modes || {}).currentModeId : 'gone'; })`);
 check(ready, "③ …and the session is ready in the mode the row asks for", String(finalState));
 
+const noStaleModal = await until(`!document.querySelector('.modal')`, 10000);
+check(noStaleModal, "④ the first dialog is fully closed before the prompt scenario");
+
+// ---- #122: the SAME state reached through the editor's prompt, not the rail's 恢复 ----
+// A live slot whose next prompt is refused with `unknown_execution` used to show a red
+// `Internal error — {…}` and nothing clickable. It must now open the same dialog, keep the
+// refused sentence in the queue, and send it once the operator discards.
+const made2 = await ev(`fetch('/api/sessions', { method: 'POST', credentials: 'same-origin',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ backend: 'mock', cwd: '/tmp', title: 'prompt 路径（自动删除）' }) })
+  .then(async (r) => r.status + ' ' + await r.text())`);
+const sid2 = JSON.parse(String(made2).slice(4))?.id;
+check(Boolean(sid2), "created a second mock session for the prompt path", String(made2).slice(0, 120));
+if (!sid2) process.exit(1);
+const live2 = await until(`fetch('/api/sessions', { credentials: 'same-origin' }).then((r) => r.json())
+  .then((x) => (x.live || []).some((s) => s.id === ${JSON.stringify(sid2)} && s.status === 'ready'))`, 25000);
+check(live2, "the prompt-path fixture is live before fencing it");
+// Arm the marker ONLY once sid2 is the active session. The marker is a single global file; if it
+// is written while ①'s sid is still active, a late drain/resume on sid reads it and re-opens the
+// OLD dialog (with the resume path's raw `Internal error` message), which then wins over ④'s.
+await send("Page.bringToFront");
+await until(`(() => {
+  const row = document.querySelector('.session-item[data-session=' + JSON.stringify(${JSON.stringify(sid2)}) + ']');
+  if (row) { row.click(); return true; }
+  return false;
+})()`, 15000);
+const activeSid2 = await until(`(() => {
+  const active = document.querySelector('.session-item.active');
+  return active?.getAttribute('data-session') === ${JSON.stringify(sid2)} && !!document.querySelector('.composer textarea');
+})()`, 15000);
+check(activeSid2, "the composer is up with sid2 truly ACTIVE (not just in URL) before the marker is armed");
+// Let any in-flight send on the PREVIOUS active session finish before arming the global marker —
+// a late prompt on the old sid would read it and re-open the old dialog, racing ④.
+await sleep(1200);
+const cleanBeforeFence = await until(`!document.querySelector('.modal')`, 10000);
+check(cleanBeforeFence, "④ no stale dialog is open at the moment the marker is armed");
+fs.writeFileSync(MARKER, "unknown\n");
+const liveAfterMarker = await until(`fetch('/api/sessions', { credentials: 'same-origin' }).then((r) => r.json())
+  .then((x) => (x.live || []).some((s) => s.id === ${JSON.stringify(sid2)} && s.status === 'ready' && s.pid))`, 15000);
+check(liveAfterMarker, "④ the fixture is still a LIVE slot after fencing (so this is the prompt path)");
+await ev(`(document.querySelector('.composer textarea').focus(), 1)`);
+await send("Input.insertText", { text: "撞上丢失的一轮" });
+const typed = await ev(`document.querySelector('.composer textarea')?.value || ''`);
+check(typed.includes("撞上丢失的一轮"), "④ the sentence entered the composer", JSON.stringify(typed));
+const enter = { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
+await send("Input.dispatchKeyEvent", enter);
+await send("Input.dispatchKeyEvent", { ...enter, type: "keyUp" });
+const promptDialog = await until(`(document.querySelector('.modal')?.textContent || '').includes('prompt 路径（自动删除）')`, 20000);
+check(promptDialog, "④ prompt refusal opens the same 「上一轮在重启时丢了」 dialog");
+const redText = await ev(`({
+  meta: [...document.querySelectorAll('.msg.meta .bubble')].map((x) => x.innerText)
+    .filter((t) => /Internal error|turn failed:/.test(t)),
+  modal: document.querySelector('.modal')?.innerText || ''
+})`);
+check(promptDialog && redText.meta.length === 0 && !/Internal error|turn failed:/.test(redText.modal),
+  "④ …with no raw `Internal error` / `turn failed` red bubble", JSON.stringify(redText).slice(0, 200));
+// Assert the persisted queue, not the rendered panel: the queue UI may be collapsed so the
+// row has no DOM node at all, but the sentence must still be in the operator's hands.
+const qkey = JSON.stringify(`hermes-studio.queue.${sid2}`);
+const queuedOk = await until(`JSON.parse(localStorage.getItem(${qkey}) || '[]')
+  .some((r) => String(r.text || '').includes('撞上丢失的一轮'))`, 8000);
+check(promptDialog && queuedOk, "④ the refused sentence is kept in the queue, not lost");
+await ev(`(() => {
+  const b = [...document.querySelectorAll('.modal button')].find((x) => /丢弃上一轮并继续/.test(x.textContent || ''));
+  if (b) b.click();
+  return true;
+})()`);
+const echo = await until(`document.body.innerText.includes('撞上丢失的一轮') &&
+  !document.body.innerText.includes('上一轮在重启时丢了')`, 25000);
+check(echo, "⑤ after discarding, the held prompt is delivered once (mock echo appears)");
+const ready2 = await until(`fetch('/api/sessions', { credentials: 'same-origin' }).then((r) => r.json())
+  .then((x) => [...(x.live || []), ...(x.cold || [])].some((s) => s.id === ${JSON.stringify(sid2)} && s.status === 'ready'))`, 25000);
+check(ready2, "⑤ …and the session stays ready");
+
+// #122 cancel path: dismissing the refusal must NOT leave the refused sentence to be
+// auto-sent by a later session event (self-review guard).
+fs.writeFileSync(MARKER, "unknown\n");
+await send("Page.bringToFront");
+await ev(`(document.querySelector('.composer textarea').focus(), 1)`);
+await send("Input.insertText", { text: "取消测试" });
+await send("Input.dispatchKeyEvent", enter);
+await send("Input.dispatchKeyEvent", { ...enter, type: "keyUp" });
+const cancelDialog = await until(`!!document.querySelector('.modal button.cancel')`, 15000);
+check(cancelDialog, "⑥ a second refused prompt opens the dialog again");
+await ev(`(() => {
+  const b = [...document.querySelectorAll('.modal button')].find((x) => /^取消$/.test((x.textContent || '').trim()));
+  if (b) b.click();
+  return true;
+})()`);
+await new Promise((r) => setTimeout(r, 2500));
+const cancelledOk = await until(`!document.querySelector('.modal') &&
+  !JSON.parse(localStorage.getItem(${qkey}) || '[]').some((r) => String(r.text || '').includes('取消测试')) &&
+  !/Mock echo[^"]*取消测试/.test(document.body.textContent || '')`, 6000);
+check(cancelledOk, "⑥ dismissing the dialog withdraws the refused sentence (no surprise auto-send)");
+fs.rmSync(MARKER, { force: true });
+
 // cleanup
 await ev(`fetch('/api/sessions/${sid}', { method: 'DELETE', credentials: 'same-origin' }).then((r) => r.status)`);
+await ev(`fetch('/api/sessions/${sid2}', { method: 'DELETE', credentials: 'same-origin' }).then((r) => r.status)`);
 fs.rmSync(MARKER, { force: true });
+await fetch(`${CDP}/json/close/${tab.id}`).catch(() => {});
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

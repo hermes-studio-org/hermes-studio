@@ -780,6 +780,9 @@ function runPrompt(
   }
   void mgr.prompt(sessionId, text, attachments, { interrupt, pid }).catch((e: unknown) => {
     const msg = describeAcpError(e);
+    // #122: a lost turn is already on its way to the page as `session-blocked` (the same dialog the
+    // resume path uses). A red "turn failed" bubble here would be the exact symptom being fixed.
+    const lostTurn = e instanceof SessionUnavailable && e.code === "lost_turn";
     const tail = mgr.stderrTail(sessionId);
     console.error(`[hermes-studio] prompt failed for ${sessionId}: ${msg}${tail ? `\n  agent stderr tail:\n  ${tail}` : ""}`);
     // `rejectedPrompt` is the operator's own sentence, handed back with the refusal so the client can
@@ -793,20 +796,22 @@ function runPrompt(
     // 操作者手里，重排队那一份必须能跑；留着一个烧掉的键，重投会被回 `prompt-duplicate` 并被当成已送达，
     // 那句话就永久消失了。所以这里**所有**失败都注销，不只那两条。
     forgetPromptRow(sessionId, rowId);
-    emit({ t: "message", message: {
-      seq: -1, sessionId, kind: "meta",
-      // `pid` rides along (issue #26) so the page can pair this refusal with the prompt it is still
-      // waiting to acknowledge: without it the refusal and the ack timeout both put the same sentence
-      // back in line, and the operator sees his message twice.
-      payload: { text: `turn failed: ${msg}`, ...(lost ? { rejectedPrompt: text } : {}), ...(pid ? { pid } : {}) },
-      createdAt: Date.now(),
-    } });
-    // `turn-end` is the frame that says A TURN IS OVER. For the two "nothing left the client" refusals
-    // there was no turn to end: the busy case still has the operator's ORIGINAL turn running (its own
-    // turn-end will come), and a refused image never started one. Emitting one anyway flipped the page
-    // to idle mid-turn — the stop button vanished while the agent was still working (measured 2026-10-17
-    // in `attachment-capability`, on the busy branch).
-    if (!lost) emit({ t: "turn-end", sessionId, error: msg });
+    if (!lostTurn) {
+      emit({ t: "message", message: {
+        seq: -1, sessionId, kind: "meta",
+        // `pid` rides along (issue #26) so the page can pair this refusal with the prompt it is still
+        // waiting to acknowledge: without it the refusal and the ack timeout both put the same sentence
+        // back in line, and the operator sees his message twice.
+        payload: { text: `turn failed: ${msg}`, ...(lost ? { rejectedPrompt: text } : {}), ...(pid ? { pid } : {}) },
+        createdAt: Date.now(),
+      } });
+      // `turn-end` is the frame that says A TURN IS OVER. For the two "nothing left the client" refusals
+      // there was no turn to end: the busy case still has the operator's ORIGINAL turn running (its own
+      // turn-end will come), and a refused image never started one. Emitting one anyway flipped the page
+      // to idle mid-turn — the stop button vanished while the agent was still working (measured 2026-10-17
+      // in `attachment-capability`, on the busy branch).
+      if (!lost) emit({ t: "turn-end", sessionId, error: msg });
+    }
   });
 }
 
@@ -1244,7 +1249,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           ]);
           if (!started) {
             const why = String((promptErr as Error)?.message ?? promptErr ?? "turn did not start");
-            return send(res, 409, why.includes("turn already running") ? targetBusyBody(to) : { error: why });
+            if (why.includes("turn already running")) return send(res, 409, targetBusyBody(to));
+            // #122: keep the stable code on the wire — the CLI and the modal both key off it.
+            if (promptErr instanceof SessionUnavailable && promptErr.code === "lost_turn") {
+              return send(res, 409, { error: promptErr.message, code: promptErr.code });
+            }
+            return send(res, 409, { error: why });
           }
           if (wantReply) {
             const replyId = mgr.expectTurnReply(to, {
@@ -1273,7 +1283,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           void turn.catch(() => {});
         } catch (e) {
           const why = String((e as Error)?.message ?? e);
-          return send(res, 409, why.includes("turn already running") ? targetBusyBody(to) : { error: why });
+          if (why.includes("turn already running")) return send(res, 409, targetBusyBody(to));
+          if (e instanceof SessionUnavailable && e.code === "lost_turn") {
+            return send(res, 409, { error: e.message, code: e.code });
+          }
+          return send(res, 409, { error: why });
         }
         return send(res, 200, {
           delivered: true, to, code: "delivered",

@@ -2641,11 +2641,37 @@ export class SessionManager {
       // #59: 谁在等这一轮结束（跨会话 send --reply-on-done）
       this.#settleTurnReplies(sessionId, mine, { stopReason: res?.stopReason ?? null, durationMs });
     } catch (err) {
+      const failedMs = Date.now() - turnStartedAt;
+      const why = errMessage(err);
+      const lost = isLostTurn(err);
+      if (lost) {
+        // The raw ACP text is `"Internal error — {"details":"unknown_execution"}"`. The modal
+        // already explains the decision; show the operator that sentence instead of the protocol
+        // title and JSON that issue #122 was about. The stable `code` carries the machine meaning.
+        const human = "上一轮在重启时丢了，agent 正在等一个「丢弃」决定；这一句没有送进去。";
+        // #122 review F5: we THROW below, so `outcome` is never returned on this path — do not
+        // write a dead value here. The failure is carried to the waiter by #settleTurnReplies and
+        // to the page by the session-blocked frame.
+        this.#finalizePlan(sessionId, "failed");
+        this.#touch(s);
+        // #122 review F2: use "send" so the receipt says "没送进去" — the words went NOWHERE and are
+        // back in the operator's queue waiting for the discard decision. A "turn" receipt would say
+        // "消息送到了，别重发", the exact opposite of what happened.
+        this.#settleTurnReplies(sessionId, mine, { failed: human, failureKind: "send", durationMs: failedMs });
+        this.#emit({
+          t: "session-blocked", sessionId, code: "lost_turn", message: human,
+          ...(opts.pid ? { pid: opts.pid } : {}),
+          // Nothing was submitted, so the operator's sentence is still theirs — hand it back for
+          // the queue. A cross-session dispatch has no owner here; its words stay in its own log.
+          ...(opts.origin ? {} : { rejectedPrompt: text }),
+        });
+        throw new SessionUnavailable("lost_turn", human);
+      }
       this.#finalizePlan(sessionId, "failed");
       this.#touch(s);
-      outcome = { stopReason: null, error: errMessage(err) };
-      this.#emit({ t: "turn-end", sessionId, error: errMessage(err), durationMs: Date.now() - turnStartedAt });
-      this.#settleTurnReplies(sessionId, mine, { failed: errMessage(err), failureKind: "turn", durationMs: Date.now() - turnStartedAt });
+      outcome = { stopReason: null, error: why };
+      this.#emit({ t: "turn-end", sessionId, error: why, durationMs: failedMs });
+      this.#settleTurnReplies(sessionId, mine, { failed: why, failureKind: "turn", durationMs: failedMs });
     } finally {
       s.busy = false;
       // Our turn just ended, but the agent may not have dropped its lease yet. Hold the watchdog off
