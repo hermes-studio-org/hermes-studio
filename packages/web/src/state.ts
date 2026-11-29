@@ -358,6 +358,9 @@ export interface BlockedSlot {
   rowHome: string | null;
   /** the agent's own words for the refusal (#96 carries the recovery hint in them) */
   message?: string;
+  /** #122: the refused prompt filed back into this session's queue; clearing the dialog without
+   *  discarding the lost turn must pull it back out (no surprise auto-send later). */
+  heldPromptId?: string;
   /** `busy_turn` only (#238): the agent says its turn still needs this long. The server already
    *  retries by itself when it expires; this is here so the card can count down honestly. */
   retryAfterMs?: number | null;
@@ -1260,11 +1263,11 @@ export class Cockpit {
   }
 
   /** File a prompt for later. It goes out on its own when the running turn ends. */
-  enqueuePrompt(sessionId: string, text: string, attachments: PromptAttachment[] = []): void {
+  enqueuePrompt(sessionId: string, text: string, attachments: PromptAttachment[] = []): string {
     const rows = this.#queues.get(sessionId) ?? [];
-    this.#setQueue(sessionId, [...rows, {
-      id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, text, attachments, at: Date.now(),
-    }]);
+    const id = `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    this.#setQueue(sessionId, [...rows, { id, text, attachments, at: Date.now() }]);
+    return id;
   }
 
   /** Enter on a COLD slot: the message ends up in line exactly ONCE and the wake starts now.
@@ -1352,6 +1355,10 @@ export class Cockpit {
 
   /** Hand the head of the line to the server. Called when a turn ends and when a session turns idle. */
   drainQueue(sessionId: string): void {
+    // #122: a fenced lost turn is a human decision. The refused words are back in this queue, but
+    // they must wait until the operator presses 「丢弃上一轮并继续」 — draining now would just
+    // re-send the same prompt into the same refusal forever.
+    if (this.blocked?.id === sessionId) return;
     const rows = this.#queues.get(sessionId) ?? this.#loadQueue(sessionId);
     const head = rows[0];
     if (!head || head.inflight) return;
@@ -2016,8 +2023,16 @@ export class Cockpit {
     }
   }
 
-  /** Close the refusal dialog without deleting anything (the slot stays cold in the rail). */
+  /** Close the refusal dialog without deleting anything (the slot stays cold in the rail).
+   *  #122: if this dialog was opened by a refused PROMPT, pull that sentence back out of the
+   *  queue — otherwise the next unrelated session event would silently send it. */
   dismissBlocked(): void {
+    const b = this.blocked;
+    if (!b) return;
+    if (b.heldPromptId) {
+      const rows = this.#queues.get(b.id) ?? [];
+      this.#setQueue(b.id, rows.filter((r) => r.id !== b.heldPromptId));
+    }
     this.blocked = null;
     this.bump();
   }
@@ -2040,14 +2055,34 @@ export class Cockpit {
     if (!b) return;
     this.blocked = null;
     this.#setNet(true, "");
+    // #122 review F3: the held row must NOT be drainable in the window between clearing `blocked`
+    // and the discard landing — this session is still `ready`, so any session event would hand the
+    // fenced words straight back to the agent. Mark it unsure (drainQueue skips unsure) until the
+    // decision has actually taken effect.
+    if (b.heldPromptId) {
+      const rows = this.#queues.get(b.id) ?? [];
+      this.#setQueue(b.id, rows.map((r) => r.id === b.heldPromptId ? { ...r, unsure: true, inflight: false } : r));
+    }
     this.bump();
     try {
       await this.#req<{ discarded: number }>(`/api/sessions/${b.id}/discard-lost-turn`, { method: "POST" }, { retry: false });
     } catch (e) {
+      // The discard failed: the fence is still there, so put the dialog back or the operator is left
+      // with a live session whose queue silently re-sends into the same refusal.
+      this.blocked = b;
       this.#setNet(false, `丢弃上一轮失败：${String((e as Error).message ?? e)}`);
+      this.bump();
       return;
     }
     await this.resume(b.id);
+    // Decision took effect: release the暂挂 flag so the held sentence drains once, after resume.
+    // resume() emits a session frame while the row is still unsure (skipped), so trigger the drain
+    // explicitly here — the words must go out exactly once now that the fence is gone.
+    if (b.heldPromptId) {
+      const rows = this.#queues.get(b.id) ?? [];
+      this.#setQueue(b.id, rows.map((r) => r.id === b.heldPromptId ? { ...r, unsure: false } : r));
+      this.drainQueue(b.id);
+    }
   }
 
   /** Delete a cold slot for good (row + transcript). The rail only ever grows
@@ -2373,6 +2408,52 @@ export class Cockpit {
         this.#endOpenBubbles(v);
         for (const m of e.messages) this.#ingest(v, m);
         v.loaded = true;
+        break;
+      }
+      // #122: the PROMPT path now reaches the same dialog as resume/restart. No transcript row is
+      // written here (a red "Internal error" bubble was the symptom); the operator's refused words
+      // are filed back into the queue, held there by drainQueue until the discard button is used.
+      case "session-blocked": {
+        if (e.pid) this.#forgetSent(e.pid);
+        // #122 review R2: the refused sentence is the ONLY copy of the operator's words (the lost
+        // turn writes no transcript), so never DELETE a held row on an event — only an explicit
+        // 取消 (dismissBlocked) may do that. A refusal on another session replaces the single modal
+        // (the #96 one-dialog model), but its held sentence survives as an unsure queue row.
+        const newWords = typeof e.rejectedPrompt === "string" && e.rejectedPrompt.trim()
+          ? e.rejectedPrompt.trim() : null;
+        const sameSession = this.blocked?.id === e.sessionId;
+        // A refusal on a DIFFERENT fenced session replaces the single modal (the #96 model: one
+        // dialog at a time). Its previous held sentence is NOT deleted — it stays in the queue as
+        // an unsure row (visible, manually ↑-resendable / ✕-droppable) so no operator words are lost
+        // and the operator can still act on it after this dialog. Only an explicit 取消 deletes a
+        // held row (dismissBlocked); an event never does.
+        if (sameSession && newWords) {
+          // R2-2: a SECOND human sentence on the same fenced session is a different refusal; file it
+          // as its own unsure row instead of silently dropping it. A completion re-hit has no
+          // rejectedPrompt and keeps the existing held id.
+          const id = this.enqueuePrompt(e.sessionId, newWords);
+          const rows = this.#queues.get(e.sessionId) ?? [];
+          this.#setQueue(e.sessionId, rows.map((r) => r.id === id ? { ...r, unsure: true } : r));
+        } else if (!sameSession && this.blocked?.heldPromptId) {
+          const rows = this.#queues.get(this.blocked.id) ?? [];
+          this.#setQueue(this.blocked.id, rows.map((r) => r.id === this.blocked!.heldPromptId ? { ...r, unsure: true } : r));
+        }
+        // F6: compute the held id FIRST, then build one complete BlockedSlot — never mutate a
+        // freshly assigned public field through a method that bumps() in between.
+        const held = sameSession
+          ? (this.blocked!.heldPromptId ?? null)
+          : (newWords ? this.enqueuePrompt(e.sessionId, newWords) : null);
+        const slot = this.#view(e.sessionId).info;
+        this.blocked = {
+          id: e.sessionId,
+          title: slot.title ?? e.sessionId,
+          code: e.code,
+          sessionHome: null,
+          rowHome: null,
+          message: e.message,
+          ...(held ? { heldPromptId: held } : {}),
+        };
+        this.bump();
         break;
       }
       case "message": {

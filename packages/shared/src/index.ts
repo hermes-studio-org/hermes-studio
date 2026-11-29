@@ -498,6 +498,12 @@ export type ServerEvent =
    *  same queue row (`rowId`), inside the duplicate window. The words are in the transcript — the frame
    *  is a confirmation, not a refusal, so the page retires the row instead of asking for a resend. */
   | { t: "prompt-duplicate"; sessionId: string; pid: string; rowId: string }
+  /** #122: the agent refused a prompt because the PREVIOUS turn was lost in a restart. This is a
+   *  decision for the operator, not a failed turn: the page opens the same discard dialog the
+   *  resume path uses (409 `lost_turn`), with no red transcript bubble. `rejectedPrompt` is present
+   *  only for an operator-typed prompt — nothing was submitted, so the words go back to the queue. */
+  | { t: "session-blocked"; sessionId: string; code: "lost_turn"; message: string;
+      pid?: string; rejectedPrompt?: string }
   /** Issue #70 step 1: the live speed meter. 1Hz while a turn is streaming, and ONLY while the
    *  operator's 「显示流式速度」 switch is on — otherwise the timer never starts and no frame is
    *  ever sent.

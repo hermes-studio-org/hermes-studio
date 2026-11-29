@@ -16,7 +16,7 @@
 // Run: node scripts/qa/reply-on-done.mjs
 import { execFileSync, spawn } from "node:child_process";
 import { createServer as createTcp } from "node:net";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -38,9 +38,11 @@ const freePort = () => new Promise((res, rej) => {
 
 const PORT = await freePort();
 const DATA = mkdtempSync(path.join(tmpdir(), "agentus-reply-"));
+const LOST_MARKER = path.join(DATA, "lost.marker");
 const proc = spawn(path.join(ROOT, "node_modules/.bin/tsx"), ["packages/server/src/index.ts"], {
   detached: true, cwd: ROOT,
-  env: { ...process.env, NODE_ENV: "development", HERMES_STUDIO_PORT: String(PORT), HERMES_STUDIO_DATA: DATA },
+  env: { ...process.env, NODE_ENV: "development", HERMES_STUDIO_PORT: String(PORT), HERMES_STUDIO_DATA: DATA,
+    MOCK_LOST_TURN_FILE: LOST_MARKER },
   stdio: ["ignore", "pipe", "pipe"],
 });
 let log = "";
@@ -301,6 +303,27 @@ try {
   check("#93-4 …and not as three separate notices (that would be three extra turns)",
     bundledRows.length >= 1 && replyRows.filter((t) => t.includes("批活甲")).length === 1,
     `rows=${replyRows.length} bundled=${bundledRows.length}`);
+
+  // ---- 11. #122: a lost turn must settle the reply-on-done waiter, not leave it hanging ----
+  const L = await mkSession("丢失轮L");
+  writeFileSync(LOST_MARKER, "unknown\n");
+  const lostSend = cli(asA, ["session", "send", L.id, "[hold:100] 撞上丢失轮", "--reply-on-done"]);
+  check("#122 the dispatch is still announced at once (start precedes the agent's refusal)",
+    lostSend.code === 0 && lostSend.doc?.data?.reply_on_done === true,
+    lostSend.stderr || JSON.stringify(lostSend.doc?.data));
+  // The refusal lands immediately; clear the marker so the notice itself can be delivered to A.
+  await sleep(900);
+  rmSync(LOST_MARKER, { force: true });
+  let lostNotice = null;
+  for (let i = 0; i < 40; i += 1) {
+    await sleep(400);
+    const hit = (await messages(A.id)).map(textOf).find((t) => startsWithReply(t) && t.includes("撞上丢失轮"));
+    if (hit) { lostNotice = hit; break; }
+  }
+  check("#122 …and the waiting dispatcher gets ONE failure receipt instead of hanging",
+    lostNotice != null && /没送进去/.test(lostNotice), String(lostNotice).slice(0, 180));
+  check("#122 …spelled as not-delivered, not a bogus completion or a 'resent it' instruction",
+    lostNotice != null && !/跑完了/.test(lostNotice) && !/别重发/.test(lostNotice), String(lostNotice).slice(0, 180));
 
 } finally {
   try { process.kill(-proc.pid, "SIGTERM"); } catch { /* gone */ }

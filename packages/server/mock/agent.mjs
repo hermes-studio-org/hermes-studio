@@ -540,6 +540,13 @@ const agent = () => ({
 
   /** The turn itself, with the lease the 0.23 gateway would hold around it (#107/#108). */
   async prompt(args) {
+    // #122: the fenced admission blocks the first PROMPT too, not just `session/load` (#96). Same
+    // marker, same refusal shape; `sessions discard` removes it and both paths come back.
+    if (process.env.MOCK_LOST_TURN_FILE && fs.existsSync(process.env.MOCK_LOST_TURN_FILE)) {
+      const err = new RequestError(-32603, "Internal error");
+      err.data = { details: "unknown_execution" };
+      throw err;
+    }
     if (!LEASE) return this._prompt(args);
     leaseSet(args.sessionId);
     try {

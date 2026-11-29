@@ -476,7 +476,10 @@ if (cmd === "capabilities") {
       // The refusal's MESSAGE is the part a model can act on (it names --wake, or that a box is
       // archived); the code stays the stable token. Dropping the message made `target_cold` a dead
       // end that looked identical to a true prohibition.
-      fail(String(body?.error ?? `http_${res.status}`),
+      // #122: a lost-turn refusal carries a stable `code` but a long human message in `error`;
+      // keep the code as the token so callers can branch on it without parsing prose.
+      const refusalCode = body?.code === "lost_turn" ? "lost_turn" : null;
+      fail(String(refusalCode ?? body?.error ?? `http_${res.status}`),
         String(body?.message ?? body?.error ?? `the cockpit answered HTTP ${res.status}`));
     }
     out({
