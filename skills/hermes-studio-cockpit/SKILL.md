@@ -96,10 +96,11 @@ Rules that matter when you drive a workflow:
    `node approve` or `node reject`; `instance continue` is refused with `gate_bypass` so an approval
    can never be skipped. `--mode rerun` (reject default) feeds the reason back into that node and
    re-runs it in the same instance; `--mode terminate` ends the whole instance as `rejected`.
-4. **Idempotency needs your own `--decision-id`.** The CLI generates a fresh key per approve/reject
-   and echoes it in the response. If a call times out and you are not sure it landed, retry with
-   that same `--decision-id` — the server returns the previous result instead of deciding twice.
-   A retry with a newly generated key on an already-decided node answers `not_awaiting_gate`.
+4. **Generate your own `--decision-id` BEFORE the first call.** The CLI generates a fresh key when
+   you omit it and echoes the key in the response. A response echo cannot rescue a timed-out call
+   whose answer you never saw — so supply and record the key up front, then replay that same value
+   if you are unsure whether the decision landed. A fresh key on an already-decided node answers
+   `not_awaiting_gate`. The response echo is only for cross-checking, not for timeout recovery.
 5. **`node chat` is append-only.** It adds to the node's `chat[]` but never changes `output` (which
    stays the last agent text). Use `node transcript` for the raw shared-session replay.
 6. **Statuses come from the server's `labels`**, not a local copy — the web panel imports the same

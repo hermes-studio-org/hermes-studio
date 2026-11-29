@@ -298,8 +298,12 @@ async function deleteAt(pathname) {
 async function resolveText(value) {
   let raw = value;
   if (raw === undefined || raw === "-") raw = await readStdin();
-  else if (raw.startsWith("@") && existsSync(raw.slice(1))) {
-    raw = readFileSync(raw.slice(1), "utf8");
+  else if (raw.startsWith("@")) {
+    const file = raw.slice(1);
+    if (existsSync(file)) raw = readFileSync(file, "utf8");
+    else if (/[/.]/.test(file) && /\.(md|txt|json|yaml|yml|csv|log|prompts?)$/i.test(file)) {
+      process.stderr.write(`warning: @file "${file}" does not exist; treating it as literal text\n`);
+    }
   }
   return String(raw ?? "").trim();
 }
@@ -990,11 +994,12 @@ the full contract, and \`workflow template params <defId>\` before \`instance st
       if (flags.model) setup.push({ kind: "model", value: flags.model });
       if (flags.mode) setup.push({ kind: "mode", value: flags.mode });
       for (const c of flags.config) setup.push({ kind: "config", id: c.id, value: c.value });
-      // The web panel's launch Composer is mounted with defaultBackend="hermes" and always forwards
-      // its chosen backend to workflow-start. Mirror that here so the two paths create the same kind
-      // of instance; an explicit --backend still wins.
-      const body = { defId, input, setup, attachments: flags.attachment, backend: flags.backend ?? "hermes" };
+      // Leave the default to the server, which applies the SAME availability guard as the web
+      // panel (hermes when it is installed, otherwise the template's own backend). Hard-coding
+      // hermes here would break mock-only setups and silently override the template backend.
+      const body = { defId, input, setup, attachments: flags.attachment };
       if (flags.cwd) body.cwd = flags.cwd;
+      if (flags.backend) body.backend = flags.backend;
       const data = await postJSON(`${W}/instances`, body);
       out({
         success: true,
@@ -1107,6 +1112,9 @@ the full contract, and \`workflow template params <defId>\` before \`instance st
       }
       // A caller that must be able to retry safely after a timeout passes --decision-id; the
       // value is echoed in the response so it can be recorded and replayed verbatim.
+      if (flags["decision-id"] !== undefined && !String(flags["decision-id"]).trim()) {
+        usage("--decision-id must be non-empty");
+      }
       const decisionId = flags["decision-id"] ?? `cli_${randomUUID()}`;
       const body = {
         decision: verb,
@@ -1117,7 +1125,7 @@ the full contract, and \`workflow template params <defId>\` before \`instance st
       const data = await postJSON(`${W}/instances/${q(id)}/nodes/${q(nodeId)}/decide`, body);
       out({
         success: true,
-        data: { ...data, decisionId },
+        data,
         meta: WORKFLOW_META(data, verb === "approve"
           ? "node passed; the instance continues automatically. Retry with the SAME --decision-id to get an idempotent answer; a new id on an already-decided node answers not_awaiting_gate"
           : (flags.mode === "terminate" ? "instance rejected and ended; all pending nodes skipped" : "reason fed back into this node; it re-runs within the same instance")),

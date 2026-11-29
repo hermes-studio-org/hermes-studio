@@ -168,6 +168,7 @@ check("approve echoes decisionId", d1.decisionId === DEC && node(d1.instance, "n
 const d2 = ok(["workflow", "node", "approve", i6.id, "n2", "--decision-id", DEC]);
 check("same --decision-id replay is idempotent", d2.decisionId === DEC && d2.instance.status === d1.instance.status);
 check("fresh id on decided node => not_awaiting_gate", errCode(["workflow", "node", "approve", i6.id, "n2", "--decision-id", "a-new-one"]) === "not_awaiting_gate");
+check("empty --decision-id refused", errCode(["workflow", "node", "approve", i6.id, "n2", "--decision-id", ""]) === "bad_request");
 
 const dup = ok(["workflow", "template", "create", "副本", "--id", "builtin.quickstart", "--backend", "mock",
   "--nodes", `@${nodesFile}`, "--edges", `@${edgesFile}`]);
