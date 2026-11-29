@@ -743,6 +743,28 @@ try {
       && mig2.body?.call?.silenceMs === 1500, JSON.stringify(mig2.body?.call));
   killGroup(fourth.proc);
 
+  // Old numbers PLUS retired tokens is the fossil shape that must still be recognised as untouched.
+  // Without the retired tokens in the shipped-value test, the row falls into the per-field path and
+  // keeps its old numbers — the exact fossil trap the migration is meant to eliminate.
+  const fossilRetiredDir = mkdtempSync(path.join(tmpdir(), "agentus-fossil-retired-"));
+  fs.writeFileSync(
+    path.join(fossilRetiredDir, "settings.json"),
+    JSON.stringify({ call: { bargeLevel: 0.2, bargeMs: 300, silenceMs: 1200, minChars: 1, wakePhrase: "hi, Tus", interruptMode: "voice" }, updatedAt: 1 }),
+    { mode: 0o600 },
+  );
+  const fossilRetiredP = await boot(fossilRetiredDir, { HERMES_STUDIO_PORT: String(await freePort()) }, home2);
+  const migFossilRetired = await (async () => {
+    const res = await fetch(fossilRetiredP.base + "/api/settings", { headers: { ...H, authorization: `Bearer ${tokenFor(fossilRetiredDir)}` } });
+    return { status: res.status, body: await res.json().catch(() => null) };
+  })();
+  check("old numbers with retired wake/mode tokens still reset to the new shipped defaults",
+    migFossilRetired.body?.call?.silenceMs === 1500 && migFossilRetired.body?.call?.minChars === 3
+      && migFossilRetired.body?.call?.bargeSensitivity === 60
+      && migFossilRetired.body?.call?.wakePhrase === "摇摇"
+      && migFossilRetired.body?.call?.interruptMode === "button",
+    JSON.stringify(migFossilRetired.body?.call));
+  killGroup(fossilRetiredP.proc);
+
   // A row that sits at the CURRENT shipped numbers with an empty wake phrase is the shape every
   // existing install has: it must adopt the shipped phrase 「摇摇」, otherwise keyword interruption
   // stays inert on exactly the machines that already had settings. The retired starter 「hi, Tus」
