@@ -9,7 +9,7 @@
 // What is asserted here, in a real browser against a real instance:
 //   1. a silent turn gets ONE short cue, on screen and (through the same speaker path) out loud;
 //   2. the cue disappears when the turn ends — no stale line left claiming the agent is still working;
-//   3. switching the preference off (a per-device choice, like captions and the interrupt mode) makes
+//   3. switching the preference off (a server-backed preference, like captions and the interrupt mode) makes
 //      the call silent again, and the toggle lives in the call's own settings panel;
 //   4. a fast turn (answer starts before the leading delay) says nothing extra.
 //

@@ -170,7 +170,8 @@ try {
       };
     }
     localStorage.setItem('agentus.voice', JSON.stringify({ autoRead: false, voiceURI: '', rate: 1, lang: 'zh-CN', serverTts: true, stt: 'auto' }));
-    localStorage.setItem('agentus.call.caption', '1');      // 左键只活在转录视图里：它就是操作员看的那一层
+    // 字幕偏好已挪到服务端 call.caption：直接写权威源，不再种旧 localStorage 键。  左键只活在转录视图里：它就是操作员看的那一层
+    await fetch('/api/settings',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({call:{caption:true}})});
     await fetch('/api/settings', { method: 'PUT', headers: { 'content-type': 'application/json' },
       body: ${JSON.stringify(JSON.stringify({ voice: stubVoice, prefs: { autoRead: false, serverTts: true, stt: "auto", rate: 1, voiceURI: "", lang: "zh-CN" }, call: { interruptMode: "button" } }))} });
     const s = await fetch('/api/sessions', { method: 'POST', headers: { 'content-type': 'application/json' },

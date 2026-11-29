@@ -50,7 +50,7 @@ import {
 } from "./callSettings";
 import { smartTurn, endpointDelayMs, EOT_DEFAULT } from "./smart-turn";
 
-export type CallPhase = "connecting" | "listening" | "thinking" | "speaking" | "error";
+export type CallPhase = "connecting" | "idle" | "listening" | "thinking" | "speaking" | "error";
 
 /** QA-only observability for the L4 false-interruption decision (no user-visible surface). The
  *  real-page sweep reads `window.__barge` to prove a false barge resumed playback (revives grew,
@@ -68,6 +68,8 @@ if (typeof window !== "undefined") {
  *  two speakers, and the operator should see at a glance who has the floor). */
 const PALETTE: Record<CallPhase, { core: [number, number, number]; glow: string }> = {
   connecting: { core: [125, 145, 200], glow: "rgba(125,145,200,0.30)" },
+  // 空闲：按键模式里话筒没开、轮到操作者但他还没开口。不是"在听你说"——那句话在没开麦时是谎。
+  idle: { core: [130, 150, 175], glow: "rgba(130,150,175,0.24)" },
   listening: { core: [56, 189, 248], glow: "rgba(56,189,248,0.34)" },
   thinking: { core: [167, 139, 250], glow: "rgba(167,139,250,0.30)" },
   speaking: { core: [251, 191, 36], glow: "rgba(251,191,36,0.32)" },
@@ -76,6 +78,7 @@ const PALETTE: Record<CallPhase, { core: [number, number, number]; glow: string 
 
 const PHASE_LABEL: Record<CallPhase, string> = {
   connecting: "正在接通…",
+  idle: "空闲",
   listening: "在听你说",
   thinking: "思考中…",
   speaking: "正在回答",
@@ -129,9 +132,6 @@ const STUCK_MS = 45000;
 /** How long after dialling a late-arriving transcript still counts as history (see bootLockedRef). */
 const BOOT_GRACE_MS = 3000;
 
-/** Where the captions toggle is remembered. Local, not server-side: the two instances of a call
- *  (a phone in the car, a desktop at the desk) have no reason to share a reading preference. */
-const CAPTION_KEY = "hermes-studio.call.caption";
 /** 干活期间的进度播报（#58）默认开；关掉它就只剩答案本身。 */
 const BRIEF_KEY = "hermes-studio.call.brief";
 
@@ -219,16 +219,14 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
   const [histOpen, setHistOpen] = useState(false);
   const [histAtBottom, setHistAtBottom] = useState(true);
   const histRef = useRef<HTMLDivElement | null>(null);
-  // 字幕 (captions) — the transcript view. The orb is the default face of a call (that is what the
-  // operator's eye expects when it rings), and this is the ONE toggle that turns the page into a
-  // readable conversation: the ball drops behind a frosted panel and the transcript takes the
-  // layout. Modelled on Gemini Live's captions button (top-right corner, sticky setting) and on
-  // ChatGPT's move to voice-inside-the-chat — both keep the immersive shape as an option and let
-  // the words take over on request. Persisted locally: it is a personal reading preference, not a
-  // server-side threshold, and a phone call and a desktop call need not agree.
-  const [caption, setCaption] = useState<boolean>(() => {
-    try { return localStorage.getItem(CAPTION_KEY) === "1"; } catch { return false; }
-  });
+  // 字幕 (captions) — the transcript view. Visually the orb is the default face of a call (that is
+  // what the eye expects when it rings), and this is the ONE toggle that turns the page into a
+  // readable conversation: the ball drops behind a frosted panel and the transcript takes the layout. Modelled on Gemini Live's
+  // captions button (top-right corner, sticky setting) and on ChatGPT's move to voice-inside-the-chat
+  // — both keep the immersive shape as an option and let the words take over on request.
+  // 2026-11-29: the choice lives in callSettings (server + first-frame mirror), not in a separate
+  // localStorage key here — a per-origin key meant coming back through another entry lost it.
+  const caption = cfg.caption;
   const captionRef = useRef(caption);
   captionRef.current = caption;
   /** 干活期间要不要出声报进度（#58）。默认开：盲操时沉默 = 掉线。 */
@@ -462,7 +460,9 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
             smartTurn.reset();
           });
         } else {
-          setPhase("listening");
+          // 按键模式：接了电话也不开麦（#51）。话筒没开就不是"在听你说"——那句话是这轮
+          // 操作者报的 bug：它说完了页面还显示在听。轮到他但他没开口，是一个独立的空闲态。
+          setPhase("idle");
         }
       } catch (e) {
         if (dead) return;
@@ -912,6 +912,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
         tailQueuedRef.current = true;
         queueRef.current.push(tail);
         setPlaying(true);                            // 最后半句也要念
+        if (phaseRef.current !== "speaking") setPhase("speaking"); // 短回复只有 tail 时也要进播报相位
         setReply((r) => `${r}${r ? " " : ""}${tail}`);
       }
     }
@@ -1097,7 +1098,9 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
     // while the agent is already working. Those are exactly the turns nobody can see, so they get the
     // briefing too; what we never do is talk over the ANSWER (`speaking`) or a failure (`error`).
     const phase = phaseRef.current;
-    if (phase !== "thinking" && phase !== "listening") return;
+    // idle 也是"轮到操作者但没人说话"：按键模式通话一进来就是这个态，别让外部回合的进度
+    // 播报因为新加的相位而被静音（那等于把一个谎换成另一个沉默）。
+    if (phase !== "thinking" && phase !== "listening" && phase !== "idle") return;
     // …and never while the operator holds the floor (listening = the mic may be open).
     if (manualRef.current || pttRef.current || heard) return;
     if (spokenTextRef.current || queueRunRef.current) return;
@@ -1342,7 +1345,9 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
     heldTailKeyRef.current = "";
     tailQueuedRef.current = true;
     audibleRef.current = Date.now();     // the floor changed hands: no clip is owed a sound
-    setPhase("listening");
+    // 按键模式这里不开麦（下面那段直接 return），所以"在听你说"是假的：话筒根本没开。
+    // 轮到操作者但他还没开口 = 独立的空闲态；他一按圆球/「开始说话」就自己转 listening。
+    setPhase(cfgRef.current.interruptMode === "button" ? "idle" : "listening");
     setReply("");
     setHeard("");
     voiceAtRef.current = Date.now();
@@ -1869,13 +1874,10 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
   // ---- captions (the transcript view) ------------------------------------------------------
   const toggleCaption = (): void => {
     const next = !caption;
-    setCaption(next);
     if (next) setCcAtBottom(true);             // opening lands on the newest line
-    try {
-      localStorage.setItem(CAPTION_KEY, next ? "1" : "0");
-    } catch {
-      /* private mode: the choice just does not survive a reload */
-    }
+    // 走 callSettings：写服务端 + 首帧镜像。以前只写本页的 localStorage 键，换一个入口进来
+    // （不同 origin / 另一台设备 / WebView）就回到没字幕，操作者读作"没记住"。
+    applyCfg({ caption: next });
   };
   const onCcScroll = (): void => {
     const el = ccRef.current;
@@ -1915,15 +1917,19 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
         ? `太短了（少于 ${cfg.minChars} 字，不会自动发送）——继续说，或点一下圆球直接发送`
         : "点一下直接发送，或说完停一下")
       // 按键模式平时不开麦（#51），提示就得说清楚麦是怎么开的，否则「说点什么…」是句空话。
+      // 一律读 effCfg：Tus 模式把打断方式强制成 keyword，读存储值会说出与实际开麦方式相反的提示。
       : muted ? "麦克风已静音"
-        : cfg.interruptMode === "button"
+        : effCfg.interruptMode === "button"
           ? manual ? "正在听你说，说完点「结束」" : "点「开始说话」，或按住圆球/空格说话"
           : (kwHint || "说点什么…"))
-    : phase === "speaking" ? (cfg.interruptMode === "voice" ? "说一句就能打断它，点圆球也可以"
-      : cfg.interruptMode === "keyword" ? `${kwHint} · 说唤醒词打断`
+    : phase === "idle" ? (effCfg.interruptMode === "button"
+      ? "空闲 · 点「开始说话」，或按住圆球/空格说话"
+      : "空闲 · 说点什么…")
+    : phase === "speaking" ? (effCfg.interruptMode === "voice" ? "说一句就能打断它，点圆球也可以"
+      : effCfg.interruptMode === "keyword" ? `${kwHint} · 说唤醒词打断`
         : "点「打断」就开口，说完再点「结束」")
-      : phase === "thinking" ? (cfg.interruptMode === "keyword" ? `${kwHint} · 说唤醒词打断`
-        : cfg.interruptMode === "button" ? "点「打断」就开口，说完再点「结束」" : "点一下停止它") : "";
+      : phase === "thinking" ? (effCfg.interruptMode === "keyword" ? `${kwHint} · 说唤醒词打断`
+        : effCfg.interruptMode === "button" ? "点「打断」就开口，说完再点「结束」" : "点一下停止它") : "";
 
   /** The transcript view's two floor controls.
    *
@@ -2359,7 +2365,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
               </label>
             ))}
             <div className="call-sheet-foot">
-              <button type="button" className="call-sheet-btn" onClick={() => applyCfg(CALL_DEFAULT)}>恢复默认</button>
+              <button type="button" className="call-sheet-btn" onClick={() => applyCfg({ ...CALL_DEFAULT, caption: cfg.caption })}>恢复默认</button>
               <button type="button" className="call-sheet-btn primary" onClick={() => setShowCfg(false)}>完成</button>
             </div>
           </div>

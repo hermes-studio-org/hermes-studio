@@ -35,6 +35,13 @@ export class DashscopeError extends Error {
 
 const TIMEOUT_MS = 45_000;
 
+/** 给Agent工作流 judge 用的一条独立 aux LLM 通道：复用操作者已有的语音端点（chat/completions），
+ *  不另建供应商、不另配密钥。未配置时 creds() 抛错，引擎侧 fail-open 到 continue。 */
+export function voiceChatEndpoint(): { baseUrl: string; apiKey: string; model: string } {
+  const { key, compat } = creds();
+  return { baseUrl: compat, apiKey: key, model: SUMMARY_MODEL_DEFAULT };
+}
+
 function creds(): { key: string; root: string; compat: string; ws: string } {
   const v = getSettings().voice;
   if (v.provider !== "dashscope" || !v.baseUrl || !v.apiKey) {

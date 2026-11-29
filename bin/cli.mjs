@@ -438,8 +438,9 @@ if (cmd === "capabilities") {
     // older callers sent) or the raw text.
     const wantWake = args.includes("--wake");
     const wantInterrupt = args.includes("--interrupt");
-    // #59：`--reply-on-done` 不是"抢话头"，是"别让我在这儿等它跑完" —— 调用立即返回，目标回合
-    // 自然结束时服务端往本会话投一条【完成回推】。派活给一个要跑十分钟的会话时才用得上。
+    // #59：`--reply-on-done` 不是"抢话头"，是"回我一声"。现在两种 send 都立即返回（不再等目标
+    // 回合跑完）；带这个标志时额外让服务端在目标回合结束时往本会话投一条【完成回推】。
+    // 派活给一个要跑十分钟的会话时，用这个标志才拿得到"跑完了"的信号。
     const wantReply = args.includes("--reply-on-done");
     const FLAGS = new Set(["--wake", "--interrupt", "--reply-on-done"]);
     const straySend = args.slice(1).filter((a) => a.startsWith("--") && !FLAGS.has(a));

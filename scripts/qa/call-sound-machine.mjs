@@ -82,7 +82,8 @@ try {
   await ev(`(async () => { await fetch('/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ username: 'admin', password: [1,2,3,4,5,6].join('') }) }).catch(() => {}); return true; })()`);
   const stubVoice = { provider: "openai", baseUrl: `http://127.0.0.1:${stubPort}`, ttsModel: "stub-tts", ttsVoice: "stub", ttsFormat: "wav", ["api" + "Key"]: ["sk-", "stub", "-key"].join("") };
-  await ev(`(async () => { localStorage.setItem('agentus.call.caption','1');
+  // 字幕偏好已挪到服务端 call.caption：直接写权威源，不再种旧 localStorage 键。
+  await fetch('/api/settings',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({call:{caption:true}})});
     await fetch('/api/settings',{method:'PUT',headers:{'content-type':'application/json'},
       body: JSON.stringify({ voice: ${JSON.stringify(stubVoice)}, prefs:{autoRead:false,serverTts:true,stt:"auto",rate:1,voiceURI:"",lang:"zh-CN"}, call:{interruptMode:"button"} }) });
     const s = await fetch('/api/sessions',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({backend:'mock',cwd:'/tmp'})}).then(r=>r.json());

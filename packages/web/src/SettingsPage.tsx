@@ -49,6 +49,7 @@ const SET_NAV: { id: string; label: string; hint: string; items: { anchor: strin
       { anchor: "set-plan", label: "计划提示" },
       { anchor: "set-cockpit", label: "驾驶舱互发" },
       { anchor: "set-observer", label: "观察智能体" },
+      { anchor: "set-gateway", label: "Gateway 重启" },
     ],
   },
   {
@@ -184,6 +185,33 @@ function draftOf(v: SettingsView): Draft {
 const sameDraft = (a: Draft, b: Draft): boolean => JSON.stringify(a) === JSON.stringify(b);
 
 
+/** 与 Account.tsx 同形的对话框（role=dialog + aria-label）：破坏性动作不用 window.confirm。 */
+function GatewayConfirmModal({ onCancel, onConfirm, busy }: {
+  onCancel: () => void; onConfirm: () => void; busy: boolean;
+}): JSX.Element {
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => { cancelRef.current?.focus(); }, []);
+  return (
+    <div className="modal-bg" onClick={busy ? undefined : onCancel}>
+      <div className="modal narrow" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="确认重启 Gateway">
+        <div className="modal-head">
+          <h3>确认重启 Gateway</h3>
+          {!busy && <button className="icon-btn" onClick={onCancel} aria-label="close"><IconClose size={13} /></button>}
+        </div>
+        <p className="set-hint">
+          重启会中断所有正在跑的会话与当前回合：可能先排空等待（最多约 60 秒），也可能立即中断，
+          具体取决于本机能否探测到可优雅重启的 hermes CLI。
+          <br />Studio 本身与浏览器连接不会断；会话恢复后需自行点 resume。30 秒内不可重复重启。
+        </p>
+        <div className="row">
+          <button ref={cancelRef} className="cancel" onClick={onCancel} disabled={busy}>取消</button>
+          <button className="go danger" onClick={onConfirm} disabled={busy}>{busy ? "重启中…" : "确定重启"}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function SettingsPage({ onClose, sessionId }: { onClose: () => void; sessionId?: string }): JSX.Element {
   const theme = useTheme();
   const [view, setView] = useState<SettingsView | null>(null);
@@ -250,11 +278,46 @@ export function SettingsPage({ onClose, sessionId }: { onClose: () => void; sess
   const [summary, setSummary] = useState<{ enabled: boolean; prompt: string; maxChars: number; followSession: boolean; model: string; timeoutSec: number } | null>(null);
   const [summaryMsg, setSummaryMsg] = useState("");
   const [backendOptions, setBackendOptions] = useState<{ id: string; label: string }[]>([]);
+  // ---- Gateway 重启（0.28.0）：五态 idle → confirming → restarting → done/error ----
+  const [authOk, setAuthOk] = useState(false);
+  const [gwConfirm, setGwConfirm] = useState(false);
+  const [gwPhase, setGwPhase] = useState<"idle" | "restarting" | "done" | "error">("idle");
+  const [gwMsg, setGwMsg] = useState("");
+  const [gwPid, setGwPid] = useState<number | null>(null);
+
+  const confirmGatewayRestart = useCallback(async (): Promise<void> => {
+    setGwConfirm(false);
+    setGwPhase("restarting");
+    setGwMsg("gateway 正在重启，会话会短暂不可用，正在恢复…");
+    setGwPid(null);
+    try {
+      const res = await fetch("/api/gateway/restart", { method: "POST", credentials: "same-origin" });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean; out?: string; pid?: number; code?: string; candidates?: string[]; command?: string;
+      };
+      if (res.status === 429) {
+        setGwPhase("error"); setGwMsg("30 秒内不可重复重启 gateway"); return;
+      }
+      if (!res.ok || !data.ok) {
+        setGwPhase("error");
+        setGwMsg(data.out || `重启失败（HTTP ${res.status}）${data.code ? ` · ${data.code}` : ""}`);
+        return;
+      }
+      setGwPhase("done");
+      setGwPid(data.pid ?? null);
+      setGwMsg(data.command === "kickstart"
+        ? "已用兜底方式重启：正在跑的回合会立即中断，会话需点 resume 恢复。"
+        : "已优雅重启，会话会短暂不可用，正在恢复（可点 resume）。");
+    } catch (e) {
+      setGwPhase("error"); setGwMsg(String((e as Error)?.message ?? e));
+    }
+  }, []);
 
   const load = useCallback(async (): Promise<void> => {
     setErr("");
     try {
       const who = await fetch("/api/auth/me", { credentials: "same-origin" });
+      setAuthOk(who.ok);
       if (who.ok) {
         const a = (await who.json().catch(() => ({}))) as Partial<AccountInfo>;
         if (a.configuredUsername) {
@@ -794,6 +857,33 @@ export function SettingsPage({ onClose, sessionId }: { onClose: () => void; sess
         <h4 className="set-group" id="grp-agent" data-setgroup="agent">智能体</h4>
         {/* ---------- 后端：用哪个命令 / 哪个 home / 哪个 profile（M6） ---------- */}
         <BackendsPanel />
+
+        {/* ---------- Gateway 重启（0.28.0）：破坏性运维动作，二次确认后才发请求 ---------- */}
+        <section className="set-card" id="set-gateway" data-setgroup="agent">
+          <h3>Gateway 重启</h3>
+          <p className="set-hint">
+            重启 Hermes gateway（独立后台服务）。<b>Studio 本身和浏览器连接不会断</b>，但所有正在跑的 agent
+            回合会被排空（最多约 60 秒）后中断，会话变冷，需要点 resume 恢复。优先走优雅 drain；只有本机探测不到
+            可用的 hermes CLI 时才用兜底方式（立即中断在跑的回合）。30 秒内不可重复重启。
+          </p>
+          <div className="set-row">
+            <button
+              type="button"
+              data-testid="gateway-restart"
+              className="set-mini danger"
+              disabled={!authOk || gwPhase === "restarting"}
+              title={authOk ? "重启 gateway（需二次确认）" : "请先登录"}
+              onClick={() => { setGwPhase("idle"); setGwMsg(""); setGwPid(null); setGwConfirm(true); }}
+            >
+              {gwPhase === "restarting" ? "重启中…" : "重启 gateway"}
+            </button>
+            {gwMsg && (
+              <span data-testid="gateway-restart-status" className={`gw-status ${gwPhase}`}>
+                {gwMsg}{gwPid ? `（新 PID ${gwPid}）` : ""}
+              </span>
+            )}
+          </div>
+        </section>
 
         <h4 className="set-group" id="grp-notify" data-setgroup="notify">通知</h4>
         {/* ---------- 网页通知（浏览器系统通知，本机设置） ---------- */}
@@ -1784,6 +1874,14 @@ export function SettingsPage({ onClose, sessionId }: { onClose: () => void; sess
           {dirty ? <button className="set-mini" onClick={() => setDraft(view ? draftOf(view) : null)}>撤销修改</button> : null}
         </div>
         </div>
+
+        {gwConfirm && (
+          <GatewayConfirmModal
+            onCancel={() => setGwConfirm(false)}
+            onConfirm={() => void confirmGatewayRestart()}
+            busy={gwPhase === "restarting"}
+          />
+        )}
       </div>
     </div>
   );

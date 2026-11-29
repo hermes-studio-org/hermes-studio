@@ -249,7 +249,7 @@ try {
   const flatWave = await ev(`window.__waveDev('.call-wave')`);
   check("the waveform is a flat line when there is no audio to show (no fake trace)",
     (flatWave?.maxDev ?? 99) <= 4, JSON.stringify(flatWave));
-  check("the phase is announced to a screen reader", /在听|正在接通|出错了/.test(idle.label ?? ""), JSON.stringify(idle.label));
+  check("the phase is announced to a screen reader", /在听|正在接通|出错了|空闲/.test(idle.label ?? ""), JSON.stringify(idle.label));
   check("the phase has its own colour (input vs output are different)", Boolean(idle.tone), `tone=${idle.tone}`);
   check("the controls are thumb-sized and inside the screen",
     idle.btns.length === 3 && idle.btns.every((b) => b.w >= 44 && b.h >= 44 && b.inside), JSON.stringify(idle.btns));
@@ -839,8 +839,8 @@ try {
   // 语音打断 retired (2026-11-21): exactly two modes, labels AND aria-pressed pinned so a mode
   // that silently disappears (or the retired one reappears) is caught here.
   check("exactly two interrupt modes are offered and the active one is marked",
-    JSON.stringify(modes.labels) === JSON.stringify(["关键词打断", "按键打断"])
-      && modes.on === "关键词打断"
+    JSON.stringify(modes.labels) === JSON.stringify(["按键打断", "关键词打断"])
+      && modes.on === "按键打断"
       && JSON.stringify(modes.pressed) === JSON.stringify(["true", "false"]), JSON.stringify(modes));
 
   check("a fresh reply is being read out (so a barge is a real claim)", (await speakWindow()) === true, `phase=${await phase2()}`);
@@ -853,7 +853,7 @@ try {
   check("the switch reports the mode it is in", (await modesOf()).dataMode === "button");
   const afterButton = await modesOf();
   check("the row is still exactly two modes after a flip (no retired mode reappears)",
-    JSON.stringify(afterButton.labels) === JSON.stringify(["关键词打断", "按键打断"]), JSON.stringify(afterButton.labels));
+    JSON.stringify(afterButton.labels) === JSON.stringify(["按键打断", "关键词打断"]), JSON.stringify(afterButton.labels));
 
   const cancelsBeforeBtn = await frameCount("cancel");
   await feed(0.35, "摇摇");                    // the wake word that barged a moment ago, at 100 % sensitivity
@@ -904,10 +904,10 @@ try {
   await feed(0.35, "摇摇");
   check("…and with 关键词打断 back on the SAME wake word takes the floor again (live apply, both directions)",
     (await waitPhase2("listening", 4000)) === true, `phase=${await phase2()}`);
-  // The server keeps accepting `voice` for old rows (we migrate on the CLIENT, not the server — no
-  // :8788 restart). What must hold here is that the retired mode can never be selected in the UI.
+  // Retired `voice` is normalized on BOTH sides now (server pickCall + web normalizeCall), but the
+  // only thing the operator can select is still the two-mode row.
   check("the retired voice mode never appears again on the call row",
-    JSON.stringify((await modesOf()).labels) === JSON.stringify(["关键词打断", "按键打断"]));
+    JSON.stringify((await modesOf()).labels) === JSON.stringify(["按键打断", "关键词打断"]));
   check("the server refuses a mode it does not know",
     (await api("PUT", "/api/settings", { call: { interruptMode: "banana" } })).status === 400);
 
@@ -1353,7 +1353,7 @@ try {
   for (let i = 0; i < 30; i++) { await sleep(200); if (await busyOf(slow2.id)) break; }
   await ev2(`document.querySelector('button[aria-label="开始语音通话"]').click(); true`);
   await sleep(700);
-  // captions are a sticky local preference: the reopened call is already in this view
+  // captions are a server-backed preference now: the reopened call is already in this view
   const ccState = await ev2(`document.querySelector('.call-mode')?.dataset.caption`);
   if (ccState !== "true") await ev2(`document.querySelector('.call-cc-btn').click(); true`);
   const spokeFloor = await waitPhase2("speaking", 30000);

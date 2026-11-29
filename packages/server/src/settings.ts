@@ -95,6 +95,9 @@ export interface CallSettings {
    *  the mode is inert). No shipped default on purpose: nobody should be able to interrupt this
    *  agent by guessing a word we chose for them. */
   wakePhrase: string;
+  /** 字幕视图：通话页切成可读的聊天记录。以前只在浏览器 localStorage 里，换入口/换设备就丢，
+   *  读起来像「点过又没记住」。跟其它通话偏好一样归服务端；浏览器只留首帧镜像。 */
+  caption: boolean;
 }
 
 /** How the operator wants to TALK to the agent. These were browser-local (localStorage) and
@@ -185,10 +188,13 @@ export const CALL_DEFAULT: CallSettings = {
   /* 说完停顿 1.5s (was 1.2): the operator reads a pause as "it stopped listening" before 1.2 s,
      and a long sentence with a breath in the middle got cut. Both ends of the range still let
      the room decide — this is only where a fresh install starts. */
-  interruptMode: "voice", bargeSensitivity: 60, bargeMs: 300, silenceMs: 1500, minChars: 3,
+  interruptMode: "button", bargeSensitivity: 60, bargeMs: 300, silenceMs: 1500, minChars: 3,
   /* Tus mode forces keyword interruption, so the shipped phrase has to exist: an empty starter
-     made the mode inert until somebody typed one. Matching strips spaces/punctuation/case. */
-  wakePhrase: "hi, Tus",
+     made the mode inert until somebody typed one. Matching strips spaces/punctuation/case.
+     「摇摇」 is the word the operator actually said; "hi, Tus" is the retired shipped phrase and
+     only survives as a legacy value to migrate (both here and in the web normalizeCall). */
+  wakePhrase: "摇摇",
+  caption: false,
 };
 
 export const INTERRUPT_MODES: InterruptMode[] = ["voice", "button", "keyword"];
@@ -433,23 +439,28 @@ export type CallNumeric = (typeof CALL_NUMERIC)[number];
  *  had `bargeLevel`, and a row that has already been through pickCall has no such key at all. */
 function callAtShippedDefaults(r: Record<string, unknown>): boolean {
   const sens = r.bargeSensitivity === undefined ? Number(r.bargeLevel) === 0.2 : Number(r.bargeSensitivity) === 60;
-  // The mode counts too: a row that only says `interruptMode: "button"` IS a deliberate choice and
-  // must not be reset along with a section that happens to still carry the old numbers.
-  const modeShipped = r.interruptMode === undefined || r.interruptMode === CALL_DEFAULT.interruptMode;
+  // The mode counts too. A row that says keyword/button is a deliberate choice; a row that still
+  // says `voice` is the RETIRED default nobody touched — treating it as deliberate would freeze a
+  // whole section at fossil numbers and keep a mode the UI no longer offers (the same trap the
+  // unchanged "hi, Tus" default used to create).
+  const modeShipped = r.interruptMode === undefined || r.interruptMode === "voice"
+    || r.interruptMode === CALL_DEFAULT.interruptMode;
   // …and a stored wake phrase is a deliberate choice too: without this, setting one and switching
   // back to 语音打断 would make the whole section look untouched and the phrase would be dropped.
   // The empty string is ALSO shipped: it was the default until 2026-10-24, and a row that still
   // carries it together with the old numbers is a row nobody configured. (A row that was cleared
   // by hand after the new default is indistinguishable — it gets the default back once.)
   const wakeShipped = r.wakePhrase === undefined || r.wakePhrase === CALL_DEFAULT.wakePhrase
-    || r.wakePhrase === "";
+    || r.wakePhrase === "hi, Tus" || r.wakePhrase === "";
+  // 字幕是一个真选择：一整段其它旋钮都在出厂值、只有 caption=true 的行不能被当成"没人碰过"重置掉。
+  const captionShipped = r.caption === undefined || typeof r.caption !== "boolean" || r.caption === false;
   // Two generations of numbers count as untouched: the pre-rename row (bargeLevel 0.2 / 1200 / 1)
   // and the row that already holds what ships today (60 / 300 / 1500 / 3). Without the second one
   // a new default can never reach an existing install — its row is already at the current numbers,
   // so it fails the fossil test and keeps the old value (that is how 「hi, Tus」 stayed inert).
   const silenceShipped = Number(r.silenceMs) === 1200 || Number(r.silenceMs) === CALL_DEFAULT.silenceMs;
   const minCharsShipped = Number(r.minChars) === 1 || Number(r.minChars) === CALL_DEFAULT.minChars;
-  return sens && modeShipped && wakeShipped
+  return sens && modeShipped && wakeShipped && captionShipped
     && Number(r.bargeMs) === 300 && silenceShipped && minCharsShipped;
 }
 
@@ -603,13 +614,23 @@ function pickCall(raw: unknown): CallSettings {
   if (raw && typeof raw === "object") {
     if (callAtShippedDefaults(raw as Record<string, unknown>)) return out;
     const mode = (raw as Record<string, unknown>).interruptMode;
-    if (INTERRUPT_MODES.includes(mode as InterruptMode)) out.interruptMode = mode as InterruptMode;
+    if (INTERRUPT_MODES.includes(mode as InterruptMode)) {
+      // Retired `voice` is normalized here, not just in the web mirror: otherwise /api/settings
+      // keeps handing a mode no UI offers to every other client until somebody edits a knob.
+      out.interruptMode = mode === "voice" ? "button" : mode as InterruptMode;
+    }
     const wake = (raw as Record<string, unknown>).wakePhrase;
     // NOT length-capped here on purpose: this is what somebody ELSE stored (curl, a script, a previous
     // version). Cutting it on the way out would then be written straight back by the `persist()` that
     // runs at boot — silently destroying the operator's phrase with no log and nothing on screen.
     // Length belongs to the write path (`saveCall`), which is where a human typed it.
-    if (typeof wake === "string") out.wakePhrase = wake.replace(/\s+/g, " ").trim();
+    if (typeof wake === "string") {
+      const normalized = wake.replace(/\s+/g, " ").trim();
+      out.wakePhrase = normalized === "hi, Tus" ? CALL_DEFAULT.wakePhrase : normalized;
+    }
+    if (typeof (raw as Record<string, unknown>).caption === "boolean") {
+      out.caption = (raw as Record<string, unknown>).caption as boolean;
+    }
     for (const k of CALL_NUMERIC) {
       const v = Number((raw as Record<string, unknown>)[k]);
       const [lo, hi] = CALL_RANGE[k];
@@ -886,6 +907,10 @@ export function saveCall(patch: Record<string, unknown>): Settings {
       console.warn(`[hermes-studio] wakePhrase truncated: ${kept.length} → ${WAKE_MAX} characters`);
     }
     c.wakePhrase = kept.slice(0, WAKE_MAX).join("");
+  }
+  if ("caption" in patch) {
+    if (typeof patch.caption !== "boolean") throw new Error("invalid caption: expected true/false");
+    c.caption = patch.caption;
   }
   for (const key of CALL_NUMERIC) {
     if (!(key in patch)) continue;

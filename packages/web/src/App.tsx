@@ -9,6 +9,7 @@ import { Markdown } from "./Markdown";
 import { SettingsPage } from "./SettingsPage";
 import { TopologyBoard } from "./TopologyBoard";
 import { CronPanel } from "./CronPanel";
+import { WorkflowPanel } from "./WorkflowPanel";
 import { clockHM, messageTime, relTime, stamp } from "./time";
 import { durationWords, turnPulseState } from "./turn-state";
 import { backendChoices, markOf } from "./agents";
@@ -51,7 +52,7 @@ import { DictLevel } from "./DictLevel";
 import { describeSpeakable } from "./speakable";
 import { settledReplies, type SpeakMode } from "./autoRead";
 import { createHoldToTalk, finePointer, holdHintText, HOLD_HINT_KEY, type HoldToTalk } from "./holdToTalk";
-import { IconActivity, IconArrowDown, IconArrowLeft, IconArrowUp, IconArchive, IconCheck, IconChevronDown, IconChevronRight, IconClose, IconCopy, IconDot, IconDotsV, IconDownload, IconEye, IconFile, IconFolder, IconFolderOpen, IconGauge, IconChip, IconFork, IconHome, IconMenu, IconMic, IconPaperclip, IconPencil, IconPhone, IconPlus, IconPower, IconRefresh, IconResume, IconSearch, IconSend, IconSettings, IconShield, IconStop, IconVolume, IconVolumeOff, IconBrain, IconUsers, IconStar, IconClock } from "./Icons";
+import { IconActivity, IconArrowDown, IconArrowLeft, IconArrowUp, IconArchive, IconCheck, IconChevronDown, IconChevronRight, IconClose, IconCopy, IconDot, IconDotsV, IconDownload, IconEye, IconFile, IconFolder, IconFolderOpen, IconGauge, IconChip, IconFork, IconHome, IconMenu, IconMic, IconPaperclip, IconPencil, IconPhone, IconPlus, IconPower, IconRefresh, IconResume, IconSearch, IconSend, IconSettings, IconShield, IconStop, IconVolume, IconVolumeOff, IconBrain, IconUsers, IconStar, IconClock, IconWorkflow } from "./Icons";
 import { PANES, headPanes, readPair, useIdeStatus, useWide, type ViewTab } from "./panes";
 import { stripEmoTags } from "./tusMood";
 import type { ClientCommand, PermissionDecision, PermissionDiff, PermissionRequestView, PromptAttachment, SessionInfo, SessionStage, StatusNoteItem, TurnTrace, UsageView } from "../../shared/src/index";
@@ -107,6 +108,8 @@ export function App(): JSX.Element {
   /** 定时作业面板（issue #92）：同样是替换主区的视图，与拓扑互斥 —— 两个都开时最后一个赢，
    *  但入口只在会话页的 head 上，所以实际不会同时打开。 */
   const [cron, setCron] = useState(false);
+  /** Agent工作流面板（2.0）：独立全局主区视图，与会话列表彻底脱钩。 */
+  const [workflowOpen, setWorkflowOpen] = useState(false);
   // The speaker menu's 「自定义节拍…」 needs to OPEN settings, and it lives four components deep
   // (App → Main → ChatPane → head). An event beats threading a prop through three layers for one
   // global action — and the menu closes itself on click either way.
@@ -122,9 +125,14 @@ export function App(): JSX.Element {
     return () => window.removeEventListener("hermes-studio:open-topology", open);
   }, []);
   useEffect(() => {
-    const open = (): void => { setCron(true); setTopo(false); setTopoWin(null); setDrawer(false); };
+    const open = (): void => { setCron(true); setTopo(false); setTopoWin(null); setWorkflowOpen(false); setDrawer(false); };
     window.addEventListener("hermes-studio:open-cron", open);
     return () => window.removeEventListener("hermes-studio:open-cron", open);
+  }, []);
+  useEffect(() => {
+    const open = (): void => { setWorkflowOpen(true); setTopo(false); setTopoWin(null); setCron(false); setDrawer(false); };
+    window.addEventListener("hermes-studio:open-workflow", open);
+    return () => window.removeEventListener("hermes-studio:open-workflow", open);
   }, []);
 
   // ---- the two side panes, both resizable and both the operator's to size -----------------
@@ -160,6 +168,7 @@ export function App(): JSX.Element {
   useEscape(topoWin !== null, () => setTopoWin(null));
   useEscape(topo && topoWin === null, () => setTopo(false));
   useEscape(cron, () => setCron(false));
+  useEscape(workflowOpen, () => setWorkflowOpen(false));
   // The server's palette is the source of truth; the localStorage copy only made the
   // first frame right. Adopted once the operator is in (the endpoint needs a session).
   useEffect(() => {
@@ -196,6 +205,9 @@ export function App(): JSX.Element {
         />
       ) : cron ? (
         <CronPanel onClose={() => setCron(false)} />
+      ) : workflowOpen ? (
+        <WorkflowPanel onClose={() => setWorkflowOpen(false)} Composer={StartPage}
+          Transcript={(p) => <TranscriptRows {...p} notes={[]} />} />
       ) : (
         <Main
           onMenu={onMenu}
@@ -1529,6 +1541,17 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
         >
           <IconFork size={14} />
           <span>会话拓扑</span>
+        </button>
+        <button
+          type="button"
+          className="rail-nav-item"
+          data-nav="workflow"
+          title="Agent工作流面板 —— 模板 DAG 与实例：节点产出、续聊、人工门"
+          aria-label="打开 Agent工作流面板"
+          onClick={() => window.dispatchEvent(new CustomEvent("hermes-studio:open-workflow"))}
+        >
+          <IconWorkflow size={14} />
+          <span>Agent工作流</span>
         </button>
         <button
           type="button"
@@ -6371,9 +6394,24 @@ function CardMark({ backend }: { backend: string }): JSX.Element {
  *  creates the row (which exists immediately as `status: "starting"`), files the text into the queue
  *  and opens it, so the prompt goes out on its own the moment the agent is up, and a failure lands IN
  *  that session rather than in a vanished HTTP call. */
-function StartPage({ cwd: initialCwd, onClose }: { cwd?: string; onClose: () => void }): JSX.Element {
+/** 可配置输入组件：既用于「新建会话」，也被Agent工作流面板复用去发起实例。
+ *  注入 onSubmit 后走Agent工作流发起，否则沿用 cockpit 建会话；这样整块 UI（语音/后端/工作空间/
+ *  模型/effort/mode/附件）只此一份，不是逐项仿做的简化版。 */
+type StartPageProps = {
+  cwd?: string;
+  onClose: () => void;
+  onSubmit?: (p: { text: string; backend: string; cwd: string; setup: { kind: "model" | "mode" | "config"; value: string; id?: string }[]; attachments: PromptAttachment[] }) => void | Promise<void>;
+  showAttachments?: boolean;
+  title?: string;
+  submitLabel?: string;
+  defaultBackend?: string;
+  hint?: string;
+  closeOnEscape?: boolean;
+};
+function StartPage({ cwd: initialCwd, onClose, onSubmit, showAttachments = true,
+  title = "新建会话", submitLabel = "创建并发送 (Enter)", defaultBackend, hint, closeOnEscape = true }: StartPageProps): JSX.Element {
 
-  useEscape(true, onClose);
+  useEscape(closeOnEscape, onClose);
   const [backend, setBackend] = useState("");
   // #62-1：这个对话框早就知道后端了，别把别的 agent 的用量算进排序（模型 id 会撞）；
   // 后端还没选出来时才退回"合并全部"。
@@ -6444,7 +6482,9 @@ function StartPage({ cwd: initialCwd, onClose }: { cwd?: string; onClose: () => 
       .then(([list, ver, dirs]) => {
         setRows(list);
         setDev(Boolean(ver?.dev));
-        setBackend((cur) => cur || backendChoices(list, Boolean(ver?.dev))[0]?.id || "");
+        // Agent工作流复用时指定 defaultBackend（hermes）；否则维持原来的「第一个可用后端」。
+        const pref = defaultBackend && list.some((b) => b.id === defaultBackend) ? defaultBackend : "";
+        setBackend((cur) => cur || pref || backendChoices(list, Boolean(ver?.dev))[0]?.id || "");
         setDir((cur) => cur || (dirs as { home?: string })?.home || "");
       })
       .catch((e) => setErr(`后端列表拉取失败：${String((e as Error).message ?? e)}`))
@@ -6537,10 +6577,15 @@ function StartPage({ cwd: initialCwd, onClose }: { cwd?: string; onClose: () => 
     try {
       if (listening) dictation.stop();
       const attachments: PromptAttachment[] = drafts.map(draftToAttachment);
-      const id = await cockpit.createSession(backend, dir.trim(), "");
-      cockpit.queueSetup(id, pickedSetup());
-      cockpit.setActive(id);
-      cockpit.enqueuePrompt(id, msg, attachments);
+      if (onSubmit) {
+        // Agent工作流发起：把整块输入（prompt + 模型/模式/思考深度 + 附件 + 工作目录）交给注入方。
+        await onSubmit({ text: msg, backend, cwd: dir.trim(), setup: pickedSetup(), attachments });
+      } else {
+        const id = await cockpit.createSession(backend, dir.trim(), "");
+        cockpit.queueSetup(id, pickedSetup());
+        cockpit.setActive(id);
+        cockpit.enqueuePrompt(id, msg, attachments);
+      }
       onClose();
     } catch (e) {
       setErr(String((e as Error).message ?? e));
@@ -6553,11 +6598,12 @@ function StartPage({ cwd: initialCwd, onClose }: { cwd?: string; onClose: () => 
     <div className="modal-bg" onClick={onClose}>
       <div className="modal start-page" onClick={(e) => e.stopPropagation()}>
         <div className="start-head">
-          <h3>新建会话</h3>
+          <h3>{title}</h3>
           {/* The workspace is a BUTTON with a dialog behind it, not a section of this page
               (「搞一个按钮，然后弹一个框去选择」). Locked when the rail's 「+」 already decided it. */}
           <WorkspaceButton value={fixedDir || dir} onChange={setDir} locked={Boolean(fixedDir)} />
         </div>
+        {hint ? <div className="start-hint">{hint}</div> : null}
         {/* The chat page's own input card and bar — same classes on purpose: same box, same buttons,
             same gaps. A reduced copy, not a lookalike. */}
         <div
@@ -6574,7 +6620,7 @@ function StartPage({ cwd: initialCwd, onClose }: { cwd?: string; onClose: () => 
           <div className="composer-inner">
             {/* The chat composer's own draft row, same classes: an attachment must look identical
                 whether or not the session it will belong to exists yet. */}
-            {drafts.length > 0 && (
+            {showAttachments && drafts.length > 0 && (
               <div className="draft-row">
                 {drafts.map((d) => (
                   <span key={d.id} className={`draft ${d.kind}`} title={`${d.name} · ${humanBytes(d.bytes)}`}>
@@ -6592,7 +6638,7 @@ function StartPage({ cwd: initialCwd, onClose }: { cwd?: string; onClose: () => 
                 <button className="draft-clear" onClick={() => setDrafts([])}>clear</button>
               </div>
             )}
-            {attachErr && <div className="composer-note err">{attachErr}</div>}
+            {showAttachments && attachErr && <div className="composer-note err">{attachErr}</div>}
             <div className="composer-box">
               {/* The placeholder is ONE line at 390px ON PURPOSE: a placeholder is not content, so it
                   never reaches `scrollHeight` and the auto-grow above cannot make room for a second
@@ -6616,6 +6662,7 @@ function StartPage({ cwd: initialCwd, onClose }: { cwd?: string; onClose: () => 
               <div className="composer-bar">
                 {/* The chat composer's own 「+」, first in the bar exactly as it is there: attaching is a
                     property of the MESSAGE, not of the session, so it needs nothing from a live agent. */}
+                {showAttachments ? <>
                 <input
                   ref={fileRef}
                   type="file"
@@ -6637,6 +6684,7 @@ function StartPage({ cwd: initialCwd, onClose }: { cwd?: string; onClose: () => 
                 >
                   <IconPlus size={16} />
                 </button>
+                </> : null}
                 {/* Thinking depth — the agent's own `select`, taken from the row's handshake. */}
                 {effortCfg && effortOptions.length ? (
                   <div className="tb-wrap" style={{ ["--effort" as string]: effort?.color }}>
@@ -6739,7 +6787,7 @@ function StartPage({ cwd: initialCwd, onClose }: { cwd?: string; onClose: () => 
                   className="send-btn"
                   onClick={() => void send()}
                   disabled={busy || (!text.trim() && !drafts.length) || !dir.trim()}
-                  title={busy ? "创建中…" : "创建并发送 (Enter)"}
+                  title={busy ? "创建中…" : submitLabel}
                   aria-label="send"
                 >
                   <IconSend size={16} />

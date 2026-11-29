@@ -161,14 +161,16 @@ export function playCut(): void {
 }
 
 /** 背景音电平。0.10（≈-20 dB）在手机喇叭上基本等于没有 —— 试听时打断音听得见、底音听不见，
- *  十有八九不是"没触发"，是**太轻**。默认给 0.22（≈-13 dB）当底色，并且让人自己调。
- *  存 localStorage，通话页和设置页读同一个值。 */
+ *  十有八九不是"没触发"，是**太轻**。默认从 0.22（≈-13 dB）提到 0.32（≈-10 dB）：操作者报
+ *  「和弦偏小」，这是底色、要听得见但不能盖过人声（人声由 speaker 自己走，不叠这一档）。
+ *  存 localStorage，通话页和设置页读同一个值；改默认值只影响没动过滑块的安装。 */
 const LEVEL_KEY = "hermes-studio.sfx.bed";
+const BED_DEFAULT = 0.32;
 let bedLevel = (() => {
   try {
     const v = Number(localStorage.getItem(LEVEL_KEY));
-    return Number.isFinite(v) && v > 0 && v <= 1 ? v : 0.22;
-  } catch { return 0.22; }
+    return Number.isFinite(v) && v > 0 && v <= 1 ? v : BED_DEFAULT;
+  } catch { return BED_DEFAULT; }
 })();
 
 export function getBedLevel(): number { return bedLevel; }
@@ -234,8 +236,9 @@ export function bedPlaying(): boolean {
   return Boolean(bed && bed.src) || Boolean(bedEl && !bedEl.paused);
 }
 
-/** 工作音电平：它叠在和弦上、只是"有人在干活"的底色，比和弦还轻一档。 */
-const WORK_LEVEL = 0.28;
+/** 工作音电平：它叠在和弦上、只是"有人在干活"的底色，比和弦还轻一档。
+ *  2026-11-29：操作者报「打字声音偏大」，减半 0.28 → 0.14。 */
+const WORK_LEVEL = 0.14;
 
 /** 工具执行时循环播放的敲键盘声。和 setBed 一样幂等：want=true 已在播就不重建 source。
  *  一开口就由调用方 setWork(false) 淡出 —— 敲键盘声压过人声比没有更糟。 */
@@ -291,8 +294,10 @@ export function previewWork(seconds = 3): void {
     src.loop = true;
     g.gain.value = 0.0001;
     src.connect(g).connect(c.destination);
-    g.gain.exponentialRampToValueAtTime(0.5, c.currentTime + 0.15);
-    g.gain.setValueAtTime(0.5, c.currentTime + seconds);
+    // 试听刻意比通话里响一档（确认"这条音存在、能播"），但跟 WORK_LEVEL 同比例减半，
+    // 免得设置页听起来还是原来那个偏大的音量。
+    g.gain.exponentialRampToValueAtTime(0.25, c.currentTime + 0.15);
+    g.gain.setValueAtTime(0.25, c.currentTime + seconds);
     g.gain.exponentialRampToValueAtTime(0.0001, c.currentTime + seconds + 0.2);
     src.start();
     src.stop(c.currentTime + seconds + 0.3);
