@@ -1057,7 +1057,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
                 { flag: "<defId>", field: "defId", required: true, kind: "positional", value: def.id, note: "模板 id" },
                 { flag: "--input", field: "input", required: true, kind: "text | @file | stdin", note: "发起时的人工输入（一句 prompt）；@文件名 读文件，@ 但不是文件名时按字面文本，缺省读 stdin" },
                 { flag: "--cwd", field: "cwd", required: false, kind: "path", default: wfCwd(""), note: "工作目录，留空用服务进程的主工作区" },
-                { flag: "--backend", field: "backend", required: false, kind: "id", default: "hermes", note: "与网页发起面板一致（defaultBackend=hermes）；节点默认后端，显式传入可覆盖。模板自带的 backend 只在网页/CLI 都没指定时才生效" },
+                { flag: "--backend", field: "backend", required: false, kind: "id", default: "hermes when registered, otherwise the template backend", note: "与网页发起面板同一守卫：注册了 hermes 就默认 hermes，否则用模板自带 backend；显式传入可覆盖" },
                 { flag: "--model", field: "setup[] model", required: false, kind: "id", note: "实例共用会话的模型" },
                 { flag: "--mode", field: "setup[] mode", required: false, kind: "id", note: "权限模式" },
                 { flag: "--config id=value", field: "setup[] config", required: false, kind: "repeat", note: "思考深度等 config option，可重复" },
@@ -1114,9 +1114,15 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             if (!b) return send(res, 400, { error: "bad_request", message: "malformed JSON body" });
             const defId = String(b.defId ?? "");
             if (!defId) return send(res, 400, { error: "bad_request", message: "defId is required" });
+            // Same guard as the web panel's launch Composer (App.tsx): prefer hermes only when it
+            // is actually registered; otherwise fall back to the template's own backend. The CLI
+            // omits `backend` unless --backend was given, so this is the single source of truth.
+            const requestedBackend = b.backend ? String(b.backend) : undefined;
+            const autoBackend = !requestedBackend && store.listBackends().some((x) => x.id === "hermes")
+              ? "hermes" : undefined;
             const created = workflow.start(
               defId, String(b.input ?? ""), wfCwd(b.cwd),
-              b.backend ? String(b.backend) : undefined,
+              requestedBackend ?? autoBackend,
               Array.isArray(b.setup) ? (b.setup as never) : [],
               Array.isArray(b.attachments) ? (b.attachments as never) : [],
             );
