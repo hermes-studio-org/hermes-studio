@@ -13,6 +13,17 @@
 //   outside src). This file stays the single source of truth for the wire contract;
 //   `packages/shared/package.json` survives only so the workspace layout and
 //   `tsconfig.base.json`'s include keep working in-repo.
+// Workflow 2.0 wire types live in workflow.ts, re-exported here as the single contract.
+import type {
+  GateRejectMode, WorkflowChatMessage, WorkflowDefView, WorkflowEdgeDef,
+  WorkflowInstanceView, WorkflowNodeDef, WorkflowNodeRunView, InstanceStatus, NodeRunStatus,
+  NodeVerify, JudgeContract, JudgeVerdict, NodeJudgeView, TurnOutcome,
+} from "./workflow.js";
+export type {
+  GateRejectMode, WorkflowChatMessage, WorkflowDefView, WorkflowEdgeDef,
+  WorkflowInstanceView, WorkflowNodeDef, WorkflowNodeRunView, InstanceStatus, NodeRunStatus,
+  NodeVerify, JudgeContract, JudgeVerdict, NodeJudgeView, TurnOutcome,
+};
 /** Backend ids are registry rows now (M6): the three builtin ones plus anything the operator
  *  adds in the cockpit ("hermes-fork", "hermes-live", …). The literal union keeps autocomplete
  *  for the builtins while letting a row id through. */
@@ -560,6 +571,12 @@ export type ServerEvent =
    *  No cursor and no replay, unlike the phone's device socket: a tab that was closed has a
    *  transcript to catch up in, and a wall of stale cards after a reload is worse than none. */
   | { t: "notify"; notice: WebNotice }
+  /** Agent工作流实例状态变化（发起/节点推进/门/驳回/续跑/恢复）。带全量实例，页面按 id upsert。 */
+  | { t: "workflow-instance"; instance: WorkflowInstanceView }
+  /** 节点级事件（产出落地、门卡打开）——实例对象里也带，这个帧用于即时刷新详情。 */
+  | { t: "workflow-node"; instanceId: string; nodeId: string }
+  /** 发起实例的服务端确认：带新实例 id。面板据此明确选中刚发起的实例，不靠列表顺序/时序猜。 */
+  | { t: "workflow-started"; instanceId: string }
   | { t: "error"; error: string };
 
 /**
@@ -782,7 +799,19 @@ export type ClientCommand =
       decision: PermissionDecision;
       optionKind?: string; // kind of chosen option (allow_always etc.)
       signature?: string; // "<kind>:<toolCallTitle>" for always-allow memory
-    };
+    }
+  /** ---- Agent工作流 2.0 ---- */
+  | { t: "workflow-save-def"; def: WorkflowDefView }
+  | { t: "workflow-delete-def"; defId: string }
+  | { t: "workflow-start"; defId: string; input: string; cwd?: string; backend?: string;
+      /** 复用新建会话输入区的选项：模型/权限模式/思考深度，透传到实例的唯一 agent 会话。 */
+      setup?: { kind: "model" | "mode" | "config"; value: string; id?: string }[];
+      /** 初始输入带的附件（图片/文本/链接），随首个节点 prompt 一起投递。 */
+      attachments?: PromptAttachment[] }
+  | { t: "workflow-gate-decide"; instanceId: string; nodeId: string; decision: "approve" | "reject"; mode?: GateRejectMode; comment?: string; decisionId: string }
+  | { t: "workflow-continue"; instanceId: string }
+  | { t: "workflow-cancel"; instanceId: string }
+  | { t: "workflow-node-chat"; instanceId: string; nodeId: string; text: string };
 
 /** 一条记忆召回条目 —— `note` 行 `payload.items` 的元素（issue #37）。
  *

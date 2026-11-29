@@ -1431,9 +1431,10 @@ export function shouldAutoRead(key: string, isNewTurn: boolean, enabled: boolean
 
 // ----------------------------------------------------------------- dictation
 
-/** Which composer the transcript belongs to (see `Dictation.setOwner`): two of them are mounted at
- *  once while the new-session dialog is up, and only one may take the words. */
-export type DictSink = "chat" | "start";
+/** Which composer the transcript belongs to (see `Dictation.setOwner`): the chat page and the
+ *  new-session dialog can be mounted at once, and the workflow node detail can be up too — only one
+ *  may take the words. `wf` is the workflow node-detail chat / gate inputs. */
+export type DictSink = "chat" | "start" | "wf";
 
 export interface DictationState {
   /** `requesting` = we asked for the microphone and the browser has not answered yet

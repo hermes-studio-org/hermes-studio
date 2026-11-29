@@ -108,6 +108,15 @@ const mkSession = async (title) => {
   }
   throw new Error(`${title} never reached ready`);
 };
+// `send` 现在只等回合开始就返回，靶会话可能还在跑上一轮；下一节要造「忙」状态前先显式等它空闲。
+const waitReady = async (id) => {
+  for (let i = 0; i < 60; i++) {
+    const row = ((await api("/api/sessions")).body.live ?? []).find((s) => s.id === id);
+    if (row?.status === "ready") return true;
+    await sleep(300);
+  }
+  return false;
+};
 const purge = async (id) => {
   await api(`/api/sessions/${id}`, { method: "DELETE" });
   await api(`/api/sessions/${id}`, { method: "DELETE" }); // cold → purge
@@ -142,7 +151,7 @@ try {
   check("the spawned agent carries HERMES_STUDIO_COCKPIT_ENDPOINT/_TOKEN/_SESSION",
     Boolean(env.HERMES_STUDIO_COCKPIT_ENDPOINT && env.HERMES_STUDIO_COCKPIT_TOKEN && SID), JSON.stringify(Object.keys(env)));
   check("…and it is THE LAUNCHER, so `\"$HERMES_STUDIO_COCKPIT_BIN\" session <verb>` is the only spelling",
-    env.HERMES_STUDIO_COCKPIT_BIN === BIN && /bin\/agentus\.mjs$/.test(env.HERMES_STUDIO_COCKPIT_BIN), String(env.HERMES_STUDIO_COCKPIT_BIN));
+    env.HERMES_STUDIO_COCKPIT_BIN === BIN && /bin\/hermes-studio\.mjs$/.test(env.HERMES_STUDIO_COCKPIT_BIN), String(env.HERMES_STUDIO_COCKPIT_BIN));
   check("…with a token minted per process (not a shared secret)",
     env.HERMES_STUDIO_COCKPIT_TOKEN !== token, "it equals the operator's machine token");
 
@@ -343,6 +352,7 @@ try {
 
   // a BUSY target must be refused, because a cross-session message may not take the floor from a turn
   // the operator started. `[slow]` = the mock streams for ~20 s.
+  await waitReady(dst.id);   // okSend 现在秒回，它那一轮可能还在后台跑；先等空闲再造忙状态
   await api(`/api/sessions/${dst.id}/prompt`, { method: "POST", body: JSON.stringify({ text: "[slow] 我在忙" }) });
   await sleep(1200);
   const busySend = cli(env, ["session", "send", dst.id, "目标正忙"]);

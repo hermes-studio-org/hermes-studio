@@ -4,6 +4,7 @@ import "../../shared/src/env-alias.mjs"; // env-alias: mirror legacy AGENTUS_* -
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { createHash, randomUUID, X509Certificate } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -12,11 +13,14 @@ import fs from "node:fs";
 import { WebSocketServer, WebSocket } from "ws";
 import { Store, textOf } from "./store/store.js";
 import { routeForModel, type SpeechRoute } from "./speech/route.js";
+import { createGatewayController } from "./gateway.js";
 import { readIncidents, readJobs, readRuns, isCronVerb, runCronVerb, type CronTarget } from "./cron/jobs.js";
 import { exportFilename, renderJson, renderMarkdown, type ExportSessionHeader } from "./store/export.js";
 import { IMAGE_UNSUPPORTED, SURFACE_UNSUPPORTED, SessionManager, SessionUnavailable, briefOf } from "./acp/session-manager.js";
 import { describeAcpError } from "./acp/errors.js";
 import { dispatchSurface } from "./acp/surface.js";
+import { WorkflowEngine } from "./workflow/engine.js";
+import { createJudgeOps } from "./workflow/judge.js";
 import { BACKENDS } from "./acp/backends.js";
 import { HERMES_DEFAULT_HOME, classifyError, checkedHealth, coerceRow, inspectRow, planFor, rowWarnings, seedRows, startupCheck } from "./acp/registry.js";
 import { ChangedOnDiskError, FsError, listDirs, readTextFile, statFile, writeTextFile } from "./fs.js";
@@ -46,6 +50,7 @@ import * as auth from "./auth.js";
 import { NotifyCenter } from "./notify/center.js";
 import type {
   BackendId, ClientCommand, PermissionDecision, PromptAttachment, ServerEvent, SessionInfo, TopologyEdge, TopologyNode, TopologyView,
+  WorkflowChatMessage,
 } from "../../shared/src/index.js";
 import {
   COCKPIT_ERRORS, COCKPIT_SCHEMA_VERSION, MESSAGES_TAIL_DEFAULT, MESSAGE_ROLES, capabilities, isMessageRole,
@@ -415,7 +420,7 @@ hub = new ObserverHub({
     intervalSec: getSettings().observer.intervalSec,
   }),
   createSession: async (backend, cwd, title) => (await mgr.create(backend, cwd, title, { system: true })).id,
-  prompt: (id, text) => mgr.prompt(id, text, []),
+  prompt: (id, text) => mgr.prompt(id, text, []).then(() => undefined),
   waitReady: (id, ms) => mgr.awaitReady(id, ms).then(() => undefined),
   titleOf: (id) => store.getSession(id)?.title ?? null,
   backendOf: (id) => store.getSession(id)?.backend ?? null,
@@ -517,6 +522,94 @@ const notify = new NotifyCenter({
 // started before that `const` exists would be the one thing in this file able to throw a TDZ error
 // at runtime. 15s is finer than the smallest beat the menu offers (1 minute).
 hub?.start();
+
+// ---- Agent工作流 2.0 引擎 ---------------------------------------------------------------
+// 节点会话是隐藏会话（system:true），不进 rail；产出从会话消息里读；续聊即再 prompt 一轮。
+const workflowDb = new DatabaseSync(path.join(DATA_DIR, "workflow.sqlite"));
+// 把一条 store 消息映射成节点详情「执行过程回放」用的一条消息：user/agent 正文、工具调用、
+// 思考、状态行都保留，前端按 kind 分别渲染（像会话页一样从初始指令看到结束）。
+const wfToolDetail = (p: Record<string, unknown>): string => {
+  const raw = p.rawOutput;
+  if (typeof raw === "string" && raw.trim()) return raw.slice(0, 1500);
+  if (raw && typeof raw === "object") { try { return JSON.stringify(raw, null, 1).slice(0, 1500); } catch { /* fall through */ } }
+  const items = p.content;
+  if (Array.isArray(items)) {
+    const parts: string[] = [];
+    for (const it of items as Record<string, unknown>[]) {
+      const c = it?.content as { type?: string; text?: string } | undefined;
+      if (String(it?.type ?? "") === "content" && c?.type === "text" && c.text) parts.push(String(c.text));
+      else if (typeof (it as { output?: string }).output === "string") parts.push(String((it as { output: string }).output));
+    }
+    if (parts.length) return parts.join("\n").slice(0, 1500);
+  }
+  return "";
+};
+const wfChatMsg = (m: { kind: string; payload: unknown; createdAt: number; toolCallId?: string }): WorkflowChatMessage => {
+  const p = (m.payload ?? {}) as Record<string, unknown>;
+  const at = m.createdAt;
+  if (m.kind === "user") return { role: "user", kind: "user", text: textOf(m.payload), at };
+  if (m.kind === "agent") return { role: "agent", kind: "agent", text: textOf(m.payload), at };
+  if (m.kind === "thought") return { role: "agent", kind: "thought", text: textOf(m.payload), at };
+  if (m.kind === "tool") return {
+    role: "agent", kind: "tool", at,
+    title: String(p.title ?? "tool call"), status: String(p.status ?? ""),
+    detail: wfToolDetail(p), text: String(p.title ?? "tool call"),
+  };
+  if (m.kind === "note") return { role: "agent", kind: "note", at, title: String(p.category ?? "note"), text: String(p.text ?? "") };
+  if (m.kind === "plan") return { role: "agent", kind: "plan", at, text: textOf(m.payload) || String(p.explanation ?? "") };
+  if (m.kind === "meta" || m.kind === "approval" || m.kind === "project-skills" || m.kind === "turn-usage") {
+    return { role: "agent", kind: "other", at, text: String(p.text ?? "") };
+  }
+  return { role: "agent", kind: "other", at, text: textOf(m.payload) || String(p.text ?? "") };
+};
+/** 设置页「重启 gateway」：控制器在进程内保持 30s 节流与 CLI 探测缓存。 */
+const gateway = createGatewayController();
+
+const workflow = new WorkflowEngine(workflowDb, emit, {
+  createHidden: async (backend, title, cwd) => mgr.create(backend as never, cwd, title, { system: true }),
+  awaitReady: async (id) => { await mgr.awaitReady(id); },
+  wake: async (id) => {
+    // 冷会话（服务重启后）先 resume；live 的 #need 会直接给出，awaitReady 即可。
+    await mgr.resume(id, { takeover: true });
+    await mgr.awaitReady(id);
+  },
+  prompt: async (id, text, attachments) => mgr.prompt(id, text, attachments ?? []),
+  applySetup: async (id, setup) => {
+    // 新建会话后应用发起时选的模型/模式/思考深度；单项失败不影响流程。
+    for (const pick of setup) {
+      try {
+        if (pick.kind === "model") await mgr.setModel(id, pick.value, { fromReplay: true });
+        else if (pick.kind === "mode") await mgr.setMode(id, pick.value);
+        else if (pick.kind === "config" && pick.id) await mgr.setConfig(id, pick.id, pick.value);
+      } catch (e) {
+        console.warn(`[hermes-studio] workflow setup ${pick.kind} failed: ${String((e as Error)?.message ?? e)}`);
+      }
+    }
+  },
+  lastSeq: (id) => store.messagesTail(id, 1).messages[0]?.seq ?? 0,
+  finalAgentText: (id, afterSeq) => {
+    // 按 kind 直查本轮最新 agent 正文，不受 messagesAfter 行数上限截断（审查 A-H2）。
+    // 取最近若干条 agent 里 seq 仍大于 afterSeq 的最后一条（即本节点回合的收尾正文）。
+    const rows = store.messagesLastKinds(id, ["agent"], 8);
+    const mine = rows.filter((m) => m.seq > afterSeq);
+    return mine.length ? textOf(mine[mine.length - 1].payload) : "";
+  },
+  chatSince: (id, afterSeq) => {
+    // messagesAfter(id,0) 只给最早 500 条；这里只取本轮 seq 之后的窗口，天然避开历史截断。
+    const rows = store.messagesAfter(id, afterSeq, 400);
+    return {
+      // 全量 kinds 都进回放；只有 user/agent 会被引擎挑成节点产出（见 isAgentText）。
+      messages: rows.map(wfChatMsg),
+      lastSeq: rows.reduce((mx, m) => Math.max(mx, m.seq), afterSeq),
+    };
+  },
+  close: async (id) => { await mgr.closeSession(id); },
+  // 隐藏会话被 mgr.list()（只列非 system）过滤，live 分支对它们恒空；用 fullInfo 直读（含 system + 冷会话），
+  // 再退回 store 行。会话标题由 #autoTitleFrom / agent 的 session_info_update 写入并落库。
+  sessionTitle: (id) => mgr.fullInfo(id)?.title || store.getSession(id)?.title || "",
+}, createJudgeOps({ home: HERMES_DEFAULT_HOME }));
+workflow.recover(); // in-flight 实例标 failed，可人工续跑；必须在 notify 初始化之后（emit 会 observe）。
+console.log("[hermes-studio] workflow 2.0 engine ready · " + workflow.listDefs().length + " templates");
 
 // One row per interaction. A notification button carries an opaque actionId plus the ref the
 // publisher attached; the cockpit is the only place that knows what it means. Adding a new
@@ -1074,10 +1167,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         // cancel → wait-until-really-stopped → new-turn path. The抢话头 is therefore always explicit
         // and always visible in the command that did it; nothing on this channel interrupts silently.
         const wantInterrupt = body.interrupt === true;
-        // #59：`replyOnDone` = 「它跑完回我一声」。这是一条**异步派活**：调用方不该被目标回合绑架
-        // （普通 send 今天会一直等到回合结束才返回，几十秒到几十分钟），所以带这个标志时我们
-        // 只等「消息进了目标的回合队列」，然后把回合结束那一刻的通知登记下来，立即回执。
-        // 之后目标回合自然结束 → 服务端往调用方会话里投一条【完成回推】并把它唤醒（#39 的链子）。
+        // #59：`replyOnDone` = 「它跑完回我一声」。两种 send 现在都是**异步派活**：消息在回合
+        // 开始就落库，命令只等「回合真的开始了」就回执，绝不等整轮跑完。带这个标志时额外把回合
+        // 结束那一刻的通知登记下来，服务端随后往调用方会话投一条【完成回推】并唤醒它（#39 链子）。
+        // 不带标志时只是没有那条回推，返回速度一样快——旧版 `await turn` 白等几十秒到几分钟，还
+        // 会在超时后让人误以为没送达，已删除（送命令本身保留）。
         const wantReply = body.replyOnDone === true;
         if (wantReply && !caller) {
           return send(res, 400, {
@@ -1113,19 +1207,22 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             ...(origin ? { surface: dispatchSurface(origin) } : {}),
             // 派活落一条边（拓扑面板）；操作者自己从页面发的普通消息 caller 为空，不记。
             originKind: caller ? "dispatch" : undefined,
-            ...(wantReply ? { onTurnStarted: (seq: number) => onTurnStarted?.(seq) } : {}),
+            // 两种 send 都要知道「回合何时真的开始」：这是唯一还要等的时刻（启动失败要报出来），
+            // 之后整轮在后台自然跑完，命令不再被绑住。
+            onTurnStarted: (seq: number) => onTurnStarted?.(seq),
           });
+          // 只等到「回合真的开始了」——那正是要消灭的那段长等待之外的全部代价。
+          // 回合启动前的失败（没抢到话筒、目标进程死了、空 prompt）必须报失败，不能回 delivered。
+          // 两条路径共用这段：带标志的多登一条回推，不带标志的到这就回执。
+          const started = await Promise.race([
+            turnStarted.then(() => true),
+            turn.then(() => false, (e) => { promptErr = e; return false; }),
+          ]);
+          if (!started) {
+            const why = String((promptErr as Error)?.message ?? promptErr ?? "turn did not start");
+            return send(res, 409, why.includes("turn already running") ? targetBusyBody(to) : { error: why });
+          }
           if (wantReply) {
-            // 只等到「回合真的开始了」——那正是这个标志要消灭的那段长等待之外的全部代价。
-            // 回合启动前的失败（没抢到话筒、目标进程死了、空 prompt）必须报失败，不能回 delivered。
-            const started = await Promise.race([
-              turnStarted.then(() => true),
-              turn.then(() => false, (e) => { promptErr = e; return false; }),
-            ]);
-            if (!started) {
-              const why = String((promptErr as Error)?.message ?? promptErr ?? "turn did not start");
-              return send(res, 409, why.includes("turn already running") ? targetBusyBody(to) : { error: why });
-            }
             const replyId = mgr.expectTurnReply(to, {
               origin: caller!,
               originTitle: rows.find((s) => s.id === caller)?.title ?? null,
@@ -1146,7 +1243,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
               ...(wantInterrupt ? { interrupted: true } : {}),
             });
           }
-          await turn;
+          // 普通 send 不再 `await turn`：消息已在回合开始落库，命令到此就返回。回合在后台
+          // 自然跑完；吞掉之后的 rejection，避免整轮结束时的失败变成 unhandled rejection
+          // （没有回推登记可投，调用方看到的 delivered 只代表「收到并开始了一轮」）。
+          void turn.catch(() => {});
         } catch (e) {
           const why = String((e as Error)?.message ?? e);
           return send(res, 409, why.includes("turn already running") ? targetBusyBody(to) : { error: why });
@@ -1709,8 +1809,48 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
       // after the request was raised never saw the event, and would otherwise show nothing.
       return send(res, 200, { live: mgr.list(), cold: wireSessions(mgr.cold()), archived: wireSessions(mgr.archived()), pending: mgr.pendingPermissions() });
     }
+    // ---- Agent工作流 2.0：面板自取数据，与会话列表脱钩 ----
+    if (url.pathname === "/api/workflow/defs" && req.method === "GET") {
+      return send(res, 200, { defs: workflow.listDefs() });
+    }
+    if (url.pathname === "/api/workflow/instances" && req.method === "GET") {
+      return send(res, 200, { instances: workflow.listInstances() });
+    }
+    if (url.pathname === "/api/workflow/node-chat" && req.method === "GET") {
+      const instanceId = url.searchParams.get("instance") ?? "";
+      const nodeId = url.searchParams.get("node") ?? "";
+      return send(res, 200, { messages: workflow.getChat(instanceId, nodeId) });
+    }
+    if (url.pathname === "/api/workflow/node-transcript" && req.method === "GET") {
+      // 节点详情的只读回放：直接给共享 agent 会话的原始 StoredMessage[]，前端用会话页
+      // 同一套 ingest + TranscriptRows 渲染（不另画分段渲染）。取尾部窗口，工具密集的一轮
+      // 也不丢收尾正文。
+      const instanceId = url.searchParams.get("instance") ?? "";
+      const sid = workflow.getSessionId(instanceId);
+      const tail = sid ? store.messagesTail(sid, 2000) : null;
+      return send(res, 200, { sessionId: sid ?? "", messages: tail?.messages ?? [], hasOlder: tail?.hasOlder ?? false });
+    }
     // 会话拓扑面板（2026-11-03）：窗口内的会话 + 它们之间的派活/转交关系。只读，operator 认证。
     // `since` 缺省是 3 天（操作者定下的默认窗口）；`archived=1` 才把已归档的会话也画进来。
+    // ---- Gateway 重启（0.28.0）：设置页破坏性动作，仅 POST + operator 鉴权 + 30s 节流 ----
+    // 重启的是独立 launchd job，不是 Studio server：WS 不断，但所有 agent 会话会被 drain 后需 resume。
+    if (url.pathname === "/api/gateway/restart") {
+      if (req.method !== "POST") return send(res, 405, { error: "POST required" });
+      if (!auth.authenticate(req.headers, url)) return send(res, 401, { error: "login required" });
+      const t = cronTargetOf(url) ?? { home: HERMES_DEFAULT_HOME, profile: null, cmd: "hermes" };
+      const r = await gateway.restart(t);
+      if (r.code === "restart_in_flight") return send(res, 429, { ok: false, code: r.code, out: r.out });
+      return send(res, r.ok ? 200 : 502, {
+        ok: r.ok, code: r.code, out: r.out, pid: r.pid, command: r.command,
+        ...(r.candidates && !r.ok ? { candidates: r.candidates } : {}),
+      });
+    }
+    if (url.pathname === "/api/gateway/probe" && req.method === "GET") {
+      if (!auth.authenticate(req.headers, url)) return send(res, 401, { error: "login required" });
+      const t = cronTargetOf(url) ?? { home: HERMES_DEFAULT_HOME, profile: null, cmd: "hermes" };
+      const p = await gateway.probe(t);
+      return send(res, 200, p);
+    }
     // ---- 定时作业（issue #92）：读 jobs.json / executions.db，写走 `hermes cron` CLI ----
     //
     // 这里**没有调度器**：作业定义、执行历史、失败账本都住在 Hermes 那边，驾驶舱只做展示与转发。
@@ -2795,6 +2935,7 @@ wss.on("connection", (ws) => {
   };
   sendEvt({ t: "hello", clientId, resumed: false });
   sendEvt(sessionsEvent());
+  workflow.snapshot(); // 新连接补发实例快照，Agent工作流面板与会话列表各自独立
 
   // One gate per connection: frames on a socket are FIFO, their dispatch is not (issue #74).
   const gate = createFrameGate();
@@ -2880,6 +3021,39 @@ wss.on("connection", (ws) => {
           // The answer reached nobody: the request is gone (our own timeout, or the agent gave
           // up first). Tell the page, so the click has a visible outcome either way.
           if (!applied) sendEvt({ t: "permission-expired", requestId: cmd.requestId, sessionId: cmd.sessionId });
+          break;
+        }
+        /** ---- Agent工作流 2.0 ---- */
+        case "workflow-save-def": {
+          workflow.saveDef(cmd.def);
+          break;
+        }
+        case "workflow-delete-def": {
+          workflow.deleteDef(cmd.defId);
+          break;
+        }
+        case "workflow-start": {
+          const root = sessionRoot("") ?? { path: process.cwd(), workspace: null };
+          const cwd = cmd.cwd && cmd.cwd.trim() ? cmd.cwd : root.path;
+          const created = workflow.start(cmd.defId, cmd.input, cwd, cmd.backend, cmd.setup, cmd.attachments);
+          // 明确回执新实例 id：面板据此选中刚发起的那一个，不靠列表顺序/时序猜（试玩 #1）。
+          sendEvt({ t: "workflow-started", instanceId: created.id });
+          break;
+        }
+        case "workflow-gate-decide": {
+          workflow.decide(cmd.instanceId, cmd.nodeId, cmd.decision, cmd.decisionId, cmd.mode, cmd.comment);
+          break;
+        }
+        case "workflow-continue": {
+          workflow.continue(cmd.instanceId);
+          break;
+        }
+        case "workflow-cancel": {
+          workflow.cancel(cmd.instanceId);
+          break;
+        }
+        case "workflow-node-chat": {
+          await workflow.chat(cmd.instanceId, cmd.nodeId, cmd.text);
           break;
         }
         default:

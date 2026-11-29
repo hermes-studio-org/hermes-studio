@@ -32,26 +32,35 @@ export interface CallSettings {
   /** an automatic send shorter than this many characters is dropped (1 = no limit) */
   minChars: number;
   /** 关键词打断 (opt-in, `interruptMode: "keyword"`): the utterance that has to be HEARD before the
-   *  floor changes hands — e.g. 「小灵」. The shipped default is 「hi, Tus」 because Tus mode forces
+   *  floor changes hands — e.g. 「小灵」. The shipped default is 摇摇 because Tus mode forces
    *  keyword interruption: with an empty starter the mode was inert until the operator configured
    *  it. Clearing the field still means "inert" — that stays a deliberate choice. */
   wakePhrase: string;
+  /** 字幕视图：把通话页切成可读的聊天记录。这是操作者的选择，跟其它 call 旋钮一样由服务端保存
+   *  （2026-11-29：以前只写 localStorage，换入口/换设备就丢，读起来像"没记住"）。浏览器只留
+   *  首帧镜像，旧键在 loadServerCallSettings 里一次性上迁。 */
+  caption: boolean;
 }
 
 export const CALL_DEFAULT: CallSettings = {
   // 语音打断 retired (2026-11-21): too hard to get right, and the operator chose to keep only
   // keyword + button. Old installs still carry `voice` in storage, so normalizeCall maps it here.
-  interruptMode: "keyword", bargeSensitivity: 60, bargeMs: 300, silenceMs: 1500, minChars: 3,
+  // 按键打断 is the shipped default (2026-11-29): it is the mode that never listens when it should
+  // not — no mic open just because a call started, no self-interruption from a phone's own speaker.
+  interruptMode: "button", bargeSensitivity: 60, bargeMs: 300, silenceMs: 1500, minChars: 3,
   // 扶摇的摇. Matching strips spaces/punctuation/case, so 「摇 摇」 and 「摇摇，」 both fire.
   wakePhrase: "摇摇",
+  caption: false,
 };
 
-/** The switch's ends, in the operator's words. 语音打断 is deliberately NOT here any more — the
- *  frontend offers exactly these two; the `voice` type value is kept only so stored legacy rows can
- *  be migrated (see normalizeCall) without breaking the shared/server type. */
+/** The switch's ends, in the operator's words, LEFT → RIGHT. 按键打断 comes first because it is
+ *  the default and the one that behaves honestly when the room is noisy; 关键词打断 is the opt-in
+ *  hands-free mode. 语音打断 is deliberately NOT here any more — the frontend offers exactly these
+ *  two; the `voice` type value is kept only so stored legacy rows can be migrated (see normalizeCall)
+ *  without breaking the shared/server type. */
 export const INTERRUPT_MODES: { id: InterruptMode; label: string; hint: string }[] = [
-  { id: "keyword", label: "关键词打断", hint: "要先说出你设的那句话才算打断（设了唤醒词才生效），不用碰屏幕" },
   { id: "button", label: "按键打断", hint: "只认按钮：它说话的时候麦克风关着，不识别、不抢话——外放串音、环境吵的时候用它" },
+  { id: "keyword", label: "关键词打断", hint: "要先说出你设的那句话才算打断（设了唤醒词才生效），不用碰屏幕" },
 ];
 
 /** Old shipped wake phrase. An untouched install that still carries it must adopt 摇摇, otherwise
@@ -60,7 +69,7 @@ const LEGACY_WAKE_PHRASE = "hi, Tus";
 
 /** The NUMERIC knobs (slider ends live here). `interruptMode` is a three-way choice and
  *  `wakePhrase` is text, so neither is a slider. */
-export type CallKnobKey = Exclude<keyof CallSettings, "interruptMode" | "wakePhrase">;
+export type CallKnobKey = Exclude<keyof CallSettings, "interruptMode" | "wakePhrase" | "caption">;
 
 /** The slider ends. The server validates against the same ranges (settings.ts CALL_RANGE). */
 export const CALL_RANGE: Record<CallKnobKey, [number, number]> = {
@@ -179,7 +188,10 @@ export const BARGE_GRACE_MS = 600;
 export const BARGE_COOLDOWN_MS = 900;
 
 const KEY = "hermes-studio.call";
-/** numeric knobs only — clamping `interruptMode` as a number would erase the choice */
+/** 旧版把字幕单独存在独立键里：改名（agentus → hermes-studio）只换了键名却没搬值，于是老安装
+ *  里一颗真按出来的「开字幕」从此没人读，表现就是「点过又变回没字幕」。两个键都吃：读到后
+ *  **删掉旧键**（删除本身就是一次性标记），并把值推到服务端；之后只读 callSettings 的镜像。 */
+const LEGACY_CAPTION_KEYS = ["agentus.call.caption", "hermes-studio.call.caption"];
 const NUMERIC = Object.keys(CALL_RANGE) as CallKnobKey[];
 
 function clamp(key: CallKnobKey, v: unknown): number {
@@ -198,9 +210,10 @@ export function normalizeCall(raw: unknown): CallSettings {
   // offers (no button would be highlighted and no barge path could ever be chosen). Map it to the
   // default; every real choice (keyword/button) passes through untouched.
   const mode = r.interruptMode;
-  if (mode === "voice") out.interruptMode = "keyword";
+  if (mode === "voice") out.interruptMode = "button";
   else if (INTERRUPT_MODES.some((m) => m.id === mode)) out.interruptMode = mode as InterruptMode;
   for (const k of NUMERIC) if (k in r) out[k] = clamp(k, r[k]);
+  if (typeof r.caption === "boolean") out.caption = r.caption;
   if ("wakePhrase" in r) {
     // Only the OLD shipped phrase is migrated; a phrase the operator actually typed survives.
     out.wakePhrase = r.wakePhrase === LEGACY_WAKE_PHRASE ? CALL_DEFAULT.wakePhrase : normalizeWakePhrase(r.wakePhrase);
@@ -267,9 +280,22 @@ export function wakeArmed(o: {
   return true;
 }
 
+function legacyCaptionOn(): boolean {
+  try { return LEGACY_CAPTION_KEYS.some((k) => localStorage.getItem(k) === "1"); }
+  catch { return false; }
+}
+function clearLegacyCaption(): void {
+  try { for (const k of LEGACY_CAPTION_KEYS) localStorage.removeItem(k); } catch { /* private mode */ }
+}
+
 function loadLocal(): CallSettings {
   try {
-    return normalizeCall(JSON.parse(localStorage.getItem(KEY) ?? "null"));
+    const raw = JSON.parse(localStorage.getItem(KEY) ?? "null") as Record<string, unknown> | null;
+    const out = normalizeCall(raw);
+    // 首帧镜像：老用户只有一个独立键里有「开字幕」，服务端还没回话时先按它画，
+    // 别让一个真选择在第一帧闪没。真正的上迁（写回服务端）在 loadServerCallSettings 里做。
+    if (typeof raw?.caption !== "boolean" && legacyCaptionOn()) out.caption = true;
+    return out;
   } catch {
     return { ...CALL_DEFAULT };
   }
@@ -292,12 +318,26 @@ export function getCallSettings(): CallSettings {
   return current;
 }
 
+/** 串行化持久化写：并发编辑时只有最后一次真正落到服务端。旧键迁移的 `caption:true` 和用户
+ *  刚点掉的 `caption:false` 若各自发一发 PUT，到达顺序决定胜负——晚到的迁移会把真选择翻回去。 */
+let writeChain: Promise<void> = Promise.resolve();
+let writeSeq = 0;
+
 /** Apply now, persist to the server, report a failure as a string (never throw: the knobs
  *  are live in the running call, and a failed round trip must not freeze the panel). */
 export async function patchCallSettings(patch: Partial<CallSettings>): Promise<string> {
+  const seq = ++writeSeq;
   const next = normalizeCall({ ...current, ...patch });
   setCurrent(next);
+  // 显式写过字幕后旧键就成了定时炸弹：镜像里已经有 boolean caption，下次启动不会再读旧键，
+  // 留着它只会在别处被当成"真按出来的开字幕"再上迁一次。
+  if (typeof patch.caption === "boolean") clearLegacyCaption();
+  const previous = writeChain;
+  let release!: () => void;
+  writeChain = new Promise<void>((resolve) => { release = resolve; });
+  await previous;
   try {
+    if (seq !== writeSeq) return ""; // 被更新的编辑取代：本地已是最新值，这一发不必上线
     const res = await fetch("/api/settings", {
       method: "PUT",
       credentials: "same-origin",
@@ -308,10 +348,12 @@ export async function patchCallSettings(patch: Partial<CallSettings>): Promise<s
       const data = (await res.json().catch(() => ({}))) as { error?: string };
       return data.error ?? `save failed (${res.status})`;
     }
-    adoptServerCall(((await res.json()) as { call?: unknown }).call);
+    if (seq === writeSeq) adoptServerCall(((await res.json()) as { call?: unknown }).call);
     return "";
   } catch (e) {
     return String((e as Error)?.message ?? e);
+  } finally {
+    release();
   }
 }
 
@@ -327,7 +369,19 @@ export async function loadServerCallSettings(): Promise<void> {
   try {
     const res = await fetch("/api/settings", { credentials: "same-origin" });
     if (!res.ok) return;
-    adoptServerCall(((await res.json()) as { call?: unknown }).call);
+    const payload = (await res.json()) as { call?: Record<string, unknown> };
+    const legacyOn = legacyCaptionOn();
+    const serverHasCaption = typeof payload.call?.caption === "boolean";
+    // 旧键为真而服务端还没有显式值时：adopt 阶段就带上 caption:true，别让服务端的 false
+    // 闪一帧、更别把那个 false 写进镜像（迁移失败时它会让旧键在下次启动永久失效）。
+    // 服务端已有 boolean（包括别的设备刚关掉）时服务端是权威，只清旧键，绝不反向覆盖。
+    if (legacyOn && !serverHasCaption) {
+      adoptServerCall({ ...payload.call, caption: true });
+      await patchCallSettings({ caption: true });
+    } else {
+      adoptServerCall(payload.call);
+      if (legacyOn) clearLegacyCaption();
+    }
   } catch {
     /* offline / not logged in: the cached numbers stand */
   }

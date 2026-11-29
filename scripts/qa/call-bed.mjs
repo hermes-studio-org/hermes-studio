@@ -126,7 +126,8 @@ try {
   await ev(`(async () => { await fetch('/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ username: 'admin', password: [1,2,3,4,5,6].join('') }) }).catch(() => {}); return true; })()`);
   const sid = await ev(`(async () => {
-    localStorage.setItem('agentus.call.caption', '1');
+    // 字幕偏好已挪到服务端 call.caption：直接写权威源，不再种旧 localStorage 键。
+    await fetch('/api/settings',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({call:{caption:true}})});
     // 按键模式：自动化里没有可用的浏览器语音识别网，语音模式会当场报 speech recognition failed
     await fetch('/api/settings', { method: 'PUT', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ call: { interruptMode: "button" } }) });

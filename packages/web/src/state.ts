@@ -2187,19 +2187,42 @@ export class Cockpit {
     }
   }
 
+  #blankView(id: string): SessionView {
+    return {
+      info: this.sessions.find((s) => s.id === id) ?? ({ id } as never),
+      msgs: [], notes: [], perms: [], busy: false, busySince: null, loaded: false, hasOlder: false, loadingOlder: false,
+      minSeq: null, lastAt: Date.now(), rev: 0, seen: new Set(), blocks: new Map(),
+      plan: null, turn: 0, turnStart: 0,
+      queue: this.#loadQueue(id),
+    };
+  }
+
   #view(id: string): SessionView {
     let v = this.byId.get(id);
     if (!v) {
-      v = {
-        info: this.sessions.find((s) => s.id === id) ?? ({ id } as never),
-        msgs: [], notes: [], perms: [], busy: false, busySince: null, loaded: false, hasOlder: false, loadingOlder: false,
-        minSeq: null, lastAt: Date.now(), rev: 0, seen: new Set(), blocks: new Map(),
-        plan: null, turn: 0, turnStart: 0,
-        queue: this.#loadQueue(id),
-      };
+      v = this.#blankView(id);
       this.byId.set(id, v);
     }
     return v;
+  }
+
+  /** 把原始会话消息按会话页**同一套** #ingest 规则折成 MsgView[]，不写入任何 live 会话 state。
+   *  Agent工作流节点详情的只读回放用它渲染 App 的 TranscriptRows —— 真正的「复用会话记录窗口」，
+   *  而不是在Agent工作流面板里另画一套分段渲染：工具卡、思考折叠、计划卡、Markdown 全都一致。 */
+  buildTranscript(messages: StoredMessage[]): MsgView[] {
+    const scratch = this.#blankView("__wf_replay__");
+    scratch.loaded = true;
+    // #ingest 会写 this.lastSeq[scratch.info.id]；这块表随 resume 帧整表发给服务端，别留下假 id 的残留。
+    const key = scratch.info.id;
+    const saved = this.lastSeq[key];
+    try {
+      for (const m of messages) this.#ingest(scratch, m);
+      this.#endOpenBubbles(scratch);
+      this.#keepLastOpen(scratch);
+      return scratch.msgs;
+    } finally {
+      if (saved === undefined) delete this.lastSeq[key]; else this.lastSeq[key] = saved;
+    }
   }
 
   apply(e: ServerEvent): void {
@@ -2539,6 +2562,12 @@ export class Cockpit {
         // dropping it: if the held prompt never runs (the session closed, the socket died), there
         // must still be something that notices (#74 review).
         this.#armHeldWatch(e.pid);
+        break;
+      }
+      case "workflow-started": {
+        // 发起实例的服务端回执：带新实例 id。面板据此明确选中刚发起的那一个（试玩 #1），
+        // 不用列表顺序/时序猜。用 window 事件而非直接改面板 state —— 实例数据仍由面板 REST 轮询自取。
+        window.dispatchEvent(new CustomEvent("hermes-studio:workflow-started", { detail: e.instanceId }));
         break;
       }
       case "error": {

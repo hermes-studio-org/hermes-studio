@@ -237,6 +237,11 @@ export const IconBrain = (p: IconProps = {}): JSX.Element =>
 export const IconFork = (p: IconProps = {}): JSX.Element =>
   svg(<><circle cx="7" cy="5" r="2" /><circle cx="7" cy="19" r="2" /><circle cx="17" cy="9" r="2" /><path d="M7 7v10M17 11c0 3-3 4-6 4H9" /></>, p);
 
+/** Agent工作流：有向管线 —— 两端阶段方块 + 单向箭头，表达「步骤按序推进」。刻意不做分叉/多节点
+ *  网络，以免与会话拓扑的 IconFork（分叉关系图）混淆 —— 操作者反馈两者图标撞车。 */
+export const IconWorkflow = (p: IconProps = {}): JSX.Element =>
+  svg(<><rect x="2.5" y="9" width="5" height="6" rx="1.2" /><rect x="16.5" y="9" width="5" height="6" rx="1.2" /><path d="M8 12h8" /><path d="M13 9.5l3 2.5-3 2.5" /></>, p);
+
 /** password reveal — an eye; the slash variant is "hide" */
 export const IconEye = (p: IconProps = {}): JSX.Element =>
   svg(<><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6z" /><circle cx="12" cy="12" r="2.6" /></>, p);

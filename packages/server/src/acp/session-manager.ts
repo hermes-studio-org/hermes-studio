@@ -62,7 +62,9 @@ import type {
   TurnTrace,
   TurnUsage,
   UsageTotals,
+  TurnOutcome,
 } from "../../../shared/src/index.js";
+export type { TurnOutcome } from "../../../shared/src/index.js";
 import { estimateStreamTokens } from "../../../shared/src/index.js";
 import { wireSessions } from "../session-wire.js";
 import { acceptsToolWrite, acceptsWriteFrom, clampExplanation, clampTitle, demoteInProgress, foldPlanUpdate, hasUnfinished, normalizeItems, v2PlanEnabled } from "../plan/plan.js";
@@ -602,6 +604,8 @@ export function isFrozenMcpConflict(err: unknown): boolean {
   });
   return /session_busy|mcp_policy_conflict|mcp_policy_unavailable/i.test(shape);
 }
+
+// TurnOutcome 现由 shared/src/workflow.ts 统一定义（本文件顶部 import + re-export），避免两处漂移。
 
 export class SessionManager {
   #sessions = new Map<string, LiveSession>();
@@ -2455,7 +2459,7 @@ export class SessionManager {
       /** Text to keep in Studio's own transcript when the ACP text is intentionally empty. */
       localText?: string;
     } = {},
-  ): Promise<void> {
+  ): Promise<TurnOutcome> {
     const s = this.#need(sessionId);
     if (!s.conn || !s.info.acpSessionId) throw new Error("session not ready");
     // An image the agent cannot take is refused HERE, above the floor-taking logic (issue #17):
@@ -2546,6 +2550,7 @@ export class SessionManager {
     // Timed from the announcement, not from the prompt call: the operator's wait INCLUDES the
     // moment the card lit up. Only the queue-wait above is excluded (that is other turns' time).
     const turnStartedAt = Date.now();
+    let outcome: TurnOutcome = { stopReason: null };
     this.#emit({ t: "turn-start", sessionId, trace: this.#turnTrace(s), ...(opts.pid ? { pid: opts.pid } : {}) });
     const msg = this.#store.appendMessage({
       sessionId,
@@ -2579,6 +2584,8 @@ export class SessionManager {
         prompt: blocks as any,
         ...promptMeta,
       });
+      // 回传真实终止原因（cancelled/refusal/max_tokens…）：回合结束 ≠ 任务完成，Agent工作流验收要用。
+      outcome = { stopReason: res?.stopReason ?? null };
       const terminalState = res?.stopReason === "cancelled" ? "interrupted" : "ended";
       // The agent has the blocks (a cancelled turn still received them): NOW the boundary is spent.
       voice.settle();
@@ -2610,6 +2617,7 @@ export class SessionManager {
     } catch (err) {
       this.#finalizePlan(sessionId, "failed");
       this.#touch(s);
+      outcome = { stopReason: null, error: errMessage(err) };
       this.#emit({ t: "turn-end", sessionId, error: errMessage(err), durationMs: Date.now() - turnStartedAt });
       this.#settleTurnReplies(sessionId, mine, { failed: errMessage(err), failureKind: "turn", durationMs: Date.now() - turnStartedAt });
     } finally {
@@ -2627,6 +2635,8 @@ export class SessionManager {
       // time because each opens its own turn.
       this.#drainHeldCompletion(s);
     }
+    // 把真实结局交给调用方（Agent工作流验收要判 cancelled/refusal/error）。普通调用方忽略即可。
+    return outcome;
   }
 
   /** 把「已经结束」的后台任务落成一条历史卡片（issue #97）。

@@ -1,15 +1,15 @@
 // #59: `send --reply-on-done` — 派活给一个要跑很久的会话，然后不在这里等它。
 //
-// 今天 `session send` 是同步死等：`await mgr.prompt(…)` 到目标回合结束才返回（几十秒到几十分钟），
-// 长任务根本没法用；而一旦不等，调用方就再也没有任何信号，只能自己写 sleep + `session messages`
-// 轮询。这个标志补的就是另一半：立即回执 + 目标回合自然结束时把一条【完成回推】投进调用方会话
-// （走 #39 那条"唤醒某会话"的链子，冷会话会被叫起来）。
+// 现在 `session send` 带不带标志都只等目标回合**开始**就立即返回：消息在回合开始就落库，旧版
+// `await mgr.prompt(…)` 一直等到回合结束（几十秒到几十分钟）的白等已删除，"命令超时但消息早送达"
+// 的坑也一并消失。`--reply-on-done` 补的是另一半信号：目标回合自然结束时把一条【完成回推】投进
+// 调用方会话（走 #39 那条"唤醒某会话"的链子，冷会话会被叫起来）。
 //
 // 这里全部走真路径：真 server、真 mock agent、真 CLI 进程（环境里的 HERMES_STUDIO_COCKPIT_* 身份是从
 // agent 进程上读出来的，和 agent 自己看到的一样）。断言：
 //   1. 带标志：调用立即返回（不等回合），回执带 reply_on_done；
 //   2. 目标回合结束后，调用方会话里真的多了一条【完成回推】，说清是谁、用了多久；
-//   3. 不带标志：行为和今天一模一样（照样等回合跑完）—— 这是"不改变既有行为"的回归项；
+//   3. 不带标志：一样立即返回（阻塞已删除），回执没有 reply_on_done —— 秒回是默认行为；
 //   4. 目标忙且没 --interrupt：仍然 target_busy，而且不会留下一条永远不来的登记；
 //   5. 操作者模式（没有 caller）用它：明确拒绝，而不是登记一条没人接的通知。
 //
@@ -135,10 +135,17 @@ try {
   check("…and it does NOT carry the answer body (that is what session messages is for)",
     notice != null && !/Mock echo/.test(String(notice)) && String(notice).length < 200, String(notice).slice(0, 160));
 
-  // ---- 3. 不带标志：行为必须和今天一模一样（照样等回合跑完） --------------------------
-  const blocking = cli(asA, ["session", "send", B.id, "[hold:4000] 老写法"]);
-  check("`send` without the flag still waits for the turn (existing behaviour untouched)",
-    blocking.code === 0 && blocking.ms >= 3500, `${blocking.ms}ms`);
+  // ---- 3. 不带标志：同样秒回（阻塞已删除），只是没有回推 -------------------------------
+  const plain = cli(asA, ["session", "send", B.id, "[hold:4000] 不带标志"]);
+  check("`send` without the flag answers AT ONCE too — it no longer waits for the 4 s turn",
+    plain.code === 0 && plain.ms < 2500, `${plain.ms}ms`);
+  check("…and the plain receipt carries no reply_on_done (no completion push was registered)",
+    plain.doc?.data?.delivered === true && plain.doc?.data?.reply_on_done == null,
+    JSON.stringify(plain.doc?.data));
+  // 这条 4 s 回合现在在后台跑，命令不再替我们等；下一节需要一个空闲的靶会话，显式等到它跑完。
+  for (let i = 0; i < 60 && ((await api("/api/sessions")).body?.live ?? []).find((s) => s.id === B.id)?.status !== "ready"; i += 1) {
+    await sleep(300);
+  }
 
   // ---- 4. 忙目标 + 不抢话头：仍然 target_busy，而且不留登记 -------------------------
   const slow = cli(asA, ["session", "send", B.id, "[hold:7000] 占住它", "--reply-on-done"]);

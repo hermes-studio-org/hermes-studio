@@ -81,7 +81,8 @@ try {
     const s = await fetch('/api/sessions', {method:'POST', headers:{'content-type':'application/json'},
       body: JSON.stringify({backend:'mock', cwd:'/tmp'})}).then(r=>r.json());
     localStorage.setItem('hermes-studio.active', s.id);
-    localStorage.setItem('agentus.call.caption','1');
+    // 字幕偏好已挪到服务端 call.caption：直接写权威源，不再种旧 localStorage 键。
+    await fetch('/api/settings',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({call:{caption:true}})});
     return s.id;
   })()`);
   await send("Browser.grantPermissions", { origin: BASE, permissions: ["audioCapture"] }).catch(() => {});
