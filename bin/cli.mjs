@@ -68,8 +68,8 @@ another one
         --since <when>    activity within 30m/2h/1d/2w or 2026-10-17[T14:30]
         --created-since <when>   same grammar, measured against CREATION
         --grep <text>     title substring        --sort last|created|name
-        --limit N         default 20, max 200    --all include 已归档   --include-self
-        --by workspace    bucket the page by workspace (groups + sessions)
+        --limit N         default 20, max 1000    --offset N   page through the rest
+        --all include 已归档   --include-self   --by workspace    bucket the page by workspace (groups + sessions)
         --table           print a HUMAN table instead of JSON (for people, not for pipes)
   hermes-studio session rename <id> <title…> | --auto    name it (attributed to you)
   hermes-studio session show <id>           one session in detail, with any approval it is waiting on
@@ -279,7 +279,7 @@ function renderTable(data) {
   const self = data?.self;
   const head = [
     self ? `you: ${self.id}  ${self.name ?? ""}` : "you: (operator — no session identity)",
-    `${data?.meta?.returned ?? 0}/${data?.meta?.total ?? 0} session(s)${data?.meta?.capped ? ", capped" : ""}`,
+    `${data?.meta?.returned ?? 0}/${data?.meta?.total ?? 0} session(s)${data?.meta?.capped ? (data?.meta?.next != null ? `, more at ${data.meta.next}` : ", capped") : ""}`,
     data?.meta?.applied ? `filters: ${JSON.stringify(data.meta.applied)}` : "",
   ].filter(Boolean).join("   ·   ");
   const lines = [head, ""];
@@ -342,7 +342,7 @@ if (cmd === "capabilities") {
     const params = new URLSearchParams();
     // `by` and `table` are display choices: `by` changes the JSON shape (the server buckets), `table`
     // only changes what this process prints — it never travels as a query the server could act on.
-    const VALUE_FLAGS = ["workspace", "status", "since", "created-since", "grep", "sort", "limit", "by"];
+    const VALUE_FLAGS = ["workspace", "status", "since", "created-since", "grep", "sort", "limit", "offset", "by"];
     const BOOL_FLAGS = ["here", "waiting", "all", "include-self", "table"];
     // flags start at 0 here: `session list` takes no positional id (unlike show/messages/plan)
     for (let i = 0; i < args.length; i++) {
@@ -355,6 +355,7 @@ if (cmd === "capabilities") {
         const v = args[++i];
         if (v === undefined) fail("bad_request", `--${name} needs a value`);
         if (name === "limit" && !/^\d+$/.test(v)) fail("bad_request", `--limit wants a number, got "${v}"`);
+        if (name === "offset" && !/^\d+$/.test(v)) fail("bad_request", `--offset wants a number, got "${v}"`);
         if (name === "by" && v !== "workspace") fail("bad_request", `--by wants workspace, got "${v}"`);
         params.set(name.replaceAll("-", "_"), v);
       } else {

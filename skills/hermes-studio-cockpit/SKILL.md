@@ -75,7 +75,8 @@ here can be reproduced by hand.
 | `--status running\|ready\|cold` | state; `cold` = no process, so `send` answers `target_cold` unless you add `--wake` (the row's `wakeable` says whether waking is possible) |
 | `--grep <text>` | title substring only — there is no transcript search here (see below) |
 | `--sort last\|created\|name` | default `last` |
-| `--limit N` | default 20, max 200; `meta.total`/`capped` tell you what you did not see |
+| `--limit N` | default 20, max 1000. A bigger value is **refused** (`bad_request`), never silently clamped |
+| `--offset N` | skip N rows after filtering — the way to walk a scope bigger than one page; pass `meta.next` back here |
 | `--all` | include 已归档 (off by default — an archive means that work is closed) |
 | `--include-self` | add your own row (marked `self`); it is excluded by default |
 | `--by workspace` | bucket the page: `data.groups[]` in the same order, every row in exactly one bucket |
@@ -228,10 +229,16 @@ trimmed — say "the last N" honestly instead of implying you read everything.
 
 ## Scope
 
-You see the sessions the cockpit shows the operator: live slots and the recent cold ones. Archived
+You see the sessions the cockpit shows the operator: live slots and cold ones on disk. Archived
 sessions are gone from your view entirely (`--all` overrides that for one call), and so are hidden
 system sessions (observer agents). That is deliberate: an archive is a statement that the work is
 closed.
+
+`session list` is paged (`schema_version 2`): filters are applied to the WHOLE scope before slicing.
+Follow `meta.next` with `--offset` to walk the rest. `meta.cold_omitted` counts cold rows AFTER the
+current page and is 0 on the last one; `meta.capped` mirrors `meta.next` — non-zero no longer means
+"permanently hidden", it means "reachable by paging". Pages are snapshots of a live cockpit: a slot
+waking, being reaped or deleted between calls can shift rows, so re-check a set you depend on.
 
 ## This is NOT your Hermes session history
 
