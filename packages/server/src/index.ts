@@ -53,8 +53,9 @@ import type {
   WorkflowChatMessage,
 } from "../../shared/src/index.js";
 import {
-  COCKPIT_ERRORS, COCKPIT_SCHEMA_VERSION, MESSAGES_TAIL_DEFAULT, MESSAGE_ROLES, capabilities, isMessageRole,
-  listSessions, parseSince, sendAllowed, sessionRow, tailMessages, type ListQuery,
+  COCKPIT_ERRORS, COCKPIT_SCHEMA_VERSION, LIST_LIMIT_MAX, MESSAGES_TAIL_DEFAULT, MESSAGE_ROLES,
+  capabilities, isMessageRole, listSessions, parseSince, sendAllowed, sessionRow, tailMessages,
+  type ListQuery,
 } from "./cockpit/api.js";
 import { isSessionStage } from "../../shared/src/index.js";
 import { wireSessions } from "./session-wire.js";
@@ -327,7 +328,7 @@ let hub: ObserverHub | null = null;
 const sessionsEvent = (): ServerEvent => ({
   t: "sessions",
   sessions: mgr.list(),
-  cold: wireSessions(mgr.cold()),
+  cold: wireSessions(mgr.scopeCold()),
   archived: wireSessions(mgr.archived()),
   pending: mgr.pendingPermissions(),
   // Background snapshots (issue #22) ride this frame for the same reason pending approvals do: they are
@@ -967,38 +968,61 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const isOperator = !caller && auth.verifyMachineToken(/^Bearer\s+(.+)$/i.exec(String(req.headers.authorization ?? ""))?.[1] ?? undefined);
       if (!caller && !isOperator) return send(res, 403, { error: COCKPIT_ERRORS.badToken });
       // Scope: what the operator can see. 已归档 is out, on purpose — see `cockpitRows`.
-      // The cold page is taken once so its `omitted` count can travel with the answer (#34).
-      const cold = mgr.cockpitCold();
-      const rows = [...mgr.list(), ...cold.rows];
-      const rowOf = (id: string): SessionInfo | null => rows.find((s) => s.id === id) ?? null;
+      // #121: ONE full pool for both read paths. Lazy per request: `capabilities` needs no scope,
+      // and the old code paid for a cold page on every cockpit verb anyway.
+      let scope: SessionInfo[] | null = null;
+      const scopeRows = (): SessionInfo[] => (scope ??= mgr.scopeRows());
+      const rowOf = (id: string): SessionInfo | null => scopeRows().find((s) => s.id === id) ?? null;
       const summarize = (s: SessionInfo) => sessionRow(s, {
         plan: store.getPlan(s.id),
         permissions: mgr.pendingFor(s.id).length,
       });
       const sendOk = sendAllowed(agentSettings().cockpitSend);
+      if (url.pathname === "/api/cockpit/capabilities" && req.method === "GET") {
+        return send(res, 200, capabilities(sendOk));
+      }
       // Issue #84: the 主 agent is the operator's stand-in — it may hand work out even while
       // 驾驶舱互发消息 is switched OFF. Exactly ONE session can carry that role (see
       // SessionManager.ensureMainBot), and nothing else about the gate changes: two ordinary
       // sessions still cannot write into each other.
       const writeOk = sendOk || (caller ? rowOf(caller)?.role === "main" : false);
-
-      if (url.pathname === "/api/cockpit/capabilities" && req.method === "GET") {
-        return send(res, 200, capabilities(sendOk));
-      }
       if (url.pathname === "/api/cockpit/context" && req.method === "GET") {
         const sp = url.searchParams;
         const self = caller ? rowOf(caller) : null; // operator mode: no session, so no `self`
         // `--all` is the ONE way archived rows enter this channel, and it is opt-in per call: the
         // product rule (an archive is a statement that the work is closed) still holds by default.
         const pool = sp.get("all") === "1" || sp.get("all") === "true"
-          ? [...rows, ...mgr.archived()]
-          : rows;
+          ? [...scopeRows(), ...mgr.archived()]
+          : scopeRows();
         // `--here`: the CALLER's own workspace, resolved here because only the server knows the
         // canonical path the rail groups by.
         const here = sp.get("here") === "1" || sp.get("here") === "true";
         const by = sp.get("by") ?? undefined;
         if (by && by !== "workspace") {
           return send(res, 400, { error: COCKPIT_ERRORS.badRequest, message: `--by wants workspace, got "${by}"` });
+        }
+        // #121: an out-of-range limit is REFUSED, never silently clamped. The caller asked for a
+        // page of 400; answering "here are 200" without a word is how an agent concludes the rest
+        // do not exist. An offset is a normal paging cursor and may be as large as it likes.
+        const rawLimit = sp.get("limit");
+        if (rawLimit !== null) {
+          const n = Number(rawLimit);
+          if (!/^\d+$/.test(rawLimit) || n < 1 || n > LIST_LIMIT_MAX) {
+            return send(res, 400, {
+              error: COCKPIT_ERRORS.badRequest,
+              message: `--limit wants an integer between 1 and ${LIST_LIMIT_MAX}, got "${rawLimit}"`,
+            });
+          }
+        }
+        const rawOffset = sp.get("offset");
+        if (rawOffset !== null) {
+          const n = Number(rawOffset);
+          if (!/^\d+$/.test(rawOffset) || !Number.isSafeInteger(n)) {
+            return send(res, 400, {
+              error: COCKPIT_ERRORS.badRequest,
+              message: `--offset wants a non-negative integer, got "${rawOffset}"`,
+            });
+          }
         }
         const query: ListQuery = {
           workspace: here ? (self ? self.workspace || self.cwd : undefined) : sp.get("workspace") ?? undefined,
@@ -1008,11 +1032,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           createdSince: sp.get("created_since") ?? undefined,
           grep: sp.get("grep") ?? undefined,
           sort: (sp.get("sort") as ListQuery["sort"] | null) ?? undefined,
-          limit: sp.get("limit") ? Number(sp.get("limit")) : undefined,
+          limit: rawLimit === null ? undefined : Number(rawLimit),
+          offset: rawOffset === null ? undefined : Number(rawOffset),
           all: sp.get("all") === "1" || sp.get("all") === "true",
           includeSelf: sp.get("include_self") === "1" || sp.get("include_self") === "true",
           by: by as ListQuery["by"],
-          coldOmitted: cold.omitted,
         };
         if (query.sort && !["last", "created", "name"].includes(query.sort)) {
           return send(res, 400, { error: COCKPIT_ERRORS.badRequest, message: `--sort wants last|created|name, got "${query.sort}"` });
@@ -1199,7 +1223,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         try {
           // `origin` is not decoration: without it the target's page shows this as a message the
           // OPERATOR typed. With it the bubble says which session it came from.
-          const origin = caller ? { sessionId: caller, title: rows.find((s) => s.id === caller)?.title ?? null } : undefined;
+          const origin = caller ? { sessionId: caller, title: scopeRows().find((s: SessionInfo) => s.id === caller)?.title ?? null } : undefined;
           const turn = mgr.prompt(to, message, [], {
             interrupt: wantInterrupt,
             origin,
@@ -1225,7 +1249,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           if (wantReply) {
             const replyId = mgr.expectTurnReply(to, {
               origin: caller!,
-              originTitle: rows.find((s) => s.id === caller)?.title ?? null,
+              originTitle: scopeRows().find((s: SessionInfo) => s.id === caller)?.title ?? null,
               turnSeq: turnStartedSeq,
               // #93-2：**登记时刻**固化「派的是哪一笔活」。投递时刻再取任何会话级元数据都会漂。
               brief: briefOf(message),
@@ -1807,7 +1831,8 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
     if (url.pathname === "/api/sessions" && req.method === "GET") {
       // `pending` rides along because it is STATE, not an event: a page that loads or refreshes
       // after the request was raised never saw the event, and would otherwise show nothing.
-      return send(res, 200, { live: mgr.list(), cold: wireSessions(mgr.cold()), archived: wireSessions(mgr.archived()), pending: mgr.pendingPermissions() });
+      const cold = mgr.scopeCold(); // #121: the rail gets every cold row its 展开其余 count names
+      return send(res, 200, { live: mgr.list(), cold: wireSessions(cold), archived: wireSessions(mgr.archived()), pending: mgr.pendingPermissions() });
     }
     // ---- Agent工作流 2.0：面板自取数据，与会话列表脱钩 ----
     if (url.pathname === "/api/workflow/defs" && req.method === "GET") {

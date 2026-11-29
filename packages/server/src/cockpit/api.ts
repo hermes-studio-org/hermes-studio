@@ -22,7 +22,7 @@ import type { PlanSnapshot, SessionInfo, StoredMessage } from "../../../shared/s
 /** Version of the shapes this file produces. Bumped when a field changes MEANING; additive fields
  *  do not bump it (a reader that does not know a field must not break — same rule the ACP plan v2
  *  adoption used). */
-export const COCKPIT_SCHEMA_VERSION = 1;
+export const COCKPIT_SCHEMA_VERSION = 2;
 
 /** How many messages `messages --tail` may return at most. The tail is for "what is it doing NOW",
  *  not for mirroring a transcript into another agent's context — an agent that pastes 400 messages
@@ -118,8 +118,8 @@ export function capabilities(sendEnabled: boolean): Record<string, unknown> {
       { name: "skill", args: ["--path"], returns: "the CLI's own skill document (skills/hermes-studio-cockpit/SKILL.md), served from the package with no auth" },
       {
         name: "session list",
-        args: ["--here", "--workspace <path>", "--status <s>", "--waiting", "--since <when>", "--created-since <when>", "--grep <text>", "--sort last|created|name", "--limit N", "--all", "--include-self", "--by workspace", "--table"],
-        returns: "who you are + the sessions in scope that match (id/name/workspace/status/cold/createdAt/lastAt/plan/permissions/self/titleBy); --by workspace adds `groups` to data, --table prints a human table INSTEAD of JSON",
+        args: ["--here", "--workspace <path>", "--status <s>", "--waiting", "--since <when>", "--created-since <when>", "--grep <text>", "--sort last|created|name", "--limit N", "--offset N", "--all", "--include-self", "--by workspace", "--table"],
+        returns: "who you are + the sessions in scope that match (id/name/workspace/status/cold/createdAt/lastAt/plan/permissions/self/titleBy); --by workspace adds `groups` to data, --table prints a human table INSTEAD of JSON. Filters are applied to the WHOLE scope BEFORE paging; meta.next is the --offset of the next page (null at the end), meta.cold_omitted counts cold rows AFTER this page (0 at the end), meta.capped mirrors next. schema_version 2 redefined capped/cold_omitted: non-zero no longer means 'hidden forever', it means 'more rows are reachable'",
       },
       { name: "session rename", args: ["<id>", "<title…>", "--auto"], returns: "name a session (--auto clears back to the generated name)" },
       { name: "session show", args: ["<id>"], returns: "one session in detail, including any approval it is waiting on" },
@@ -144,11 +144,12 @@ export function capabilities(sendEnabled: boolean): Record<string, unknown> {
       rule: "never print, echo, export or pass those variables anywhere — they identify your session",
     },
     session_list: {
-      default: `live first, then most recently active, ${LIST_LIMIT_DEFAULT} rows (max ${LIST_LIMIT_MAX}); 已归档 excluded; your OWN row excluded unless you pass --include-self (it then appears marked self:true, and is never a send target)`,
+      default: `live first, then most recently active, ${LIST_LIMIT_DEFAULT} rows (max ${LIST_LIMIT_MAX} — a bigger --limit is REFUSED with bad_request, not clamped); use --offset with meta.next to walk a larger scope. 已归档 excluded; your OWN row excluded unless you pass --include-self (it then appears marked self:true, and is never a send target)`,
       clocks: "lastAt = when someone last SAID something; createdAt = when the slot was made. --since filters ACTIVITY, --created-since filters CREATION, --sort only orders. Both stamps are on every row.",
       here: "--here is usually what you want: it narrows to YOUR workspace (the project you are working in), which is the same grouping the operator's rail uses",
       waiting: "--waiting is the operator's queue: sessions with an approval outstanding. Do NOT use --since 5m for this — a session waiting on a human has no new messages, so its lastAt goes stale.",
       filter_refusals: "an unparsable --since is an error (bad_request), never a silent 'everything'",
+      paging: "pages are snapshots of a live cockpit: a session waking, being reaped, deleted or talking between calls can move rows and make an offset page repeat or skip one. Take `meta.next` promptly; re-run with --grep/--workspace to re-check a set you depend on.",
     },
     scope: {
       read: "every session the operator can see: live and cold, never 已归档",
@@ -210,7 +211,9 @@ export function sessionRow(
  *  DEFAULT here is the same as the tail's: an agent that lists the whole cockpit burns the operator's
  *  context on a workplace it is not working in. */
 export const LIST_LIMIT_DEFAULT = 20;
-export const LIST_LIMIT_MAX = 200;
+/** #121: a caller may ask for a deeper page; asking for MORE than this is refused by the route
+ *  instead of being silently clamped. Beyond this, `--offset` is the documented way through. */
+export const LIST_LIMIT_MAX = 1000;
 
 /** What `session list` may be asked to do. Every field is optional; the empty query is the default
  *  view (live first, then most recently active, 20 rows, archived excluded, self included but marked).
@@ -233,6 +236,9 @@ export interface ListQuery {
   grep?: string;
   sort?: "last" | "created" | "name";
   limit?: number;
+  /** #121: rows to SKIP after filtering and sorting. The way to walk a scope larger than one
+   *  page — `meta.next` is this value plus the rows actually returned. */
+  offset?: number;
   /** include 已归档 rows. They are out of scope by default, and that is a product rule, not a default */
   all?: boolean;
   /** include the caller's own row (marked `self`) — off shows only sessions it could talk to */
@@ -240,9 +246,9 @@ export interface ListQuery {
   /** bucket the page instead of returning it flat. `workspace` is the only dimension today because it
    *  is the one the operator's rail groups by — anything else would be an invented taxonomy. */
   by?: "workspace";
-  /** How many cold rows the caller's own page left out (issue #34). Set by the route from
-   *  `cockpitCold()`: absent/0 means "you are looking at everything", non-zero means the view is
-   *  partial and the answer must say so. Never a wire parameter. */
+  /** How many cold rows the caller's own page left out (issue #34). Kept as an INPUT so the pure
+   *  contract stays testable; the #121 route does NOT set it — `listSessions` now computes the real
+   *  number from the filtered pool (see `cold_omitted` below). */
   coldOmitted?: number;
   /** fixed clock for tests; never set by a caller over the wire */
   now?: number;
@@ -256,12 +262,15 @@ export interface ListResult {
   meta: {
     total: number;
     returned: number;
-    /** TRUE means "this is not the whole answer" — either the list limit cut it, or (`cold_omitted`)
-     *  the cold page itself did. Before #34 only the first was visible, so an agent could not tell a
-     *  complete view from a truncated one. */
+    /** TRUE means THERE ARE MORE ROWS, reachable by passing `meta.next` as --offset. Since #121
+     *  every omitted row is reachable, so "capped" no longer means "hidden forever" (v2). */
     capped: boolean;
-    /** cold rows that existed but never reached this function (0 = nothing was hidden) */
+    /** Cold rows AFTER this page — i.e. reachable via `next`, 0 on the last page (v2). A reader
+     *  on v1 interpreted a non-zero value as "permanently hidden"; schema_version now tells it
+     *  which contract it is reading. */
     cold_omitted: number;
+    /** #121: pass this back as `--offset` to walk the rest of the scope; null = last page. */
+    next: number | null;
     /** the filters that were actually applied, echoed back so a caller cannot misread an empty list
      *  as "there is nothing" when what happened is "your filter matched nothing" */
     applied: Record<string, string | number | boolean>;
@@ -359,14 +368,26 @@ export function listSessions(rows: CockpitSessionRow[], q: ListQuery = {}): List
     return b.lastAt - a.lastAt || b.createdAt - a.createdAt;
   });
 
+  // #121: the limit is no longer silently clamped. The ROUTE refuses anything above the max;
+  // this pure function still clamps defensively so a direct caller cannot make a giant slice.
   const limit = Math.max(1, Math.min(LIST_LIMIT_MAX, Math.round(q.limit ?? LIST_LIMIT_DEFAULT)));
   applied.limit = limit;
+  const offset = Number.isFinite(q.offset) ? Math.max(0, Math.floor(q.offset!)) : 0;
+  applied.offset = offset;
   const total = out.length;
-  const coldOmitted = Math.max(0, Math.floor(q.coldOmitted ?? 0));
-  // `capped` answers "can I trust this as the whole picture?", so a cold page that dropped rows counts
-  // even when the list limit itself did not bite (#34).
-  const capped = total > limit || coldOmitted > 0;
-  const page = out.slice(0, limit);
+  const page = out.slice(offset, offset + limit);
+  const next = offset + page.length < total ? offset + page.length : null;
+  // v2 (#121): count ONLY the cold rows AFTER this page, so a reader can say "N more cold rows are
+  // waiting behind `next`" and the last page reports 0. Counting the whole pool minus this page
+  // made the LAST page look like the biggest omission (review F1) — the exact opposite of useful.
+  const coldRemaining = out.slice(offset + limit).filter((r) => r.cold).length;
+  // Legacy QA-only injection: an override, never added to the live count, so reintroducing the old
+  // `cockpitCold().omitted` path can no longer double-count. The route never sets this.
+  const injected = q.coldOmitted === undefined ? null : Math.max(0, Math.floor(q.coldOmitted));
+  const coldOmitted = injected ?? coldRemaining;
+  // `capped` now mirrors `next` exactly. The injected legacy value keeps the old #34 QA assertion
+  // meaningful for pure callers; production has no injection and therefore no contradiction.
+  const capped = next !== null || (injected !== null && injected > 0);
 
   let groups: ListResult["groups"];
   if (q.by === "workspace") {
@@ -388,7 +409,18 @@ export function listSessions(rows: CockpitSessionRow[], q: ListQuery = {}): List
     }));
   }
 
-  return { rows: page, ...(groups ? { groups } : {}), meta: { total, returned: Math.min(total, limit), capped, cold_omitted: coldOmitted, applied } };
+  return {
+    rows: page,
+    ...(groups ? { groups } : {}),
+    meta: {
+      total,
+      returned: page.length,
+      capped,
+      cold_omitted: coldOmitted,
+      next,
+      applied,
+    },
+  };
 }
 
 function normPath(p: string): string {

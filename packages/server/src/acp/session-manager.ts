@@ -2202,17 +2202,18 @@ export class SessionManager {
 
   /** The same page plus `total`/`omitted`, so a caller can say "this is a partial view" instead of
    *  presenting a truncated list as the whole cockpit. */
-  coldPage(perWorkspace = COLD_PER_WORKSPACE, totalMax = COLD_TOTAL_MAX): ColdPage<SessionInfo> {
-    // #119: the two all-table snapshots are taken ONCE, and a full SessionInfo is built only
-    // for the rows that survive paging. #infoFromRow used to call lastActivityAt() (a full
-    // sessions×messages scan) once per row — 1260 scans on the operator's rail.
-    // Filter first: an all-live cockpit has no cold rows at all, and must not pay for two
-    // all-table snapshots on every sessions broadcast (review R1).
+  /** The ONE cold candidate feed, sorted newest-first, with the two all-table snapshots taken
+   *  once per call (#119). Both the legacy per-workspace page and the #121 full scope go through
+   *  here, so the two read paths can never drift on which rows exist or how they are ordered. */
+  #coldCandidates(): {
+    sorted: { row: SessionRow; workspace: string | null; cwd: string; lastAt: number; createdAt: number }[];
+    seqAll: Map<string, number>;
+  } {
     const candidates = this.#store
       .listSessions(true)
       // system rows are the cockpit's own (see list()): never offered as a slot to wake
       .filter((r) => r.archivedAt == null && !r.system && !this.#sessions.has(r.id));
-    if (candidates.length === 0) return { rows: [], total: 0, omitted: 0 };
+    if (candidates.length === 0) return { sorted: [], seqAll: new Map() };
     const lastAtAll = this.#store.lastActivityAt();
     const seqAll = this.#store.maxSeqAll();
     const sorted = candidates
@@ -2225,6 +2226,12 @@ export class SessionManager {
       }))
       // cold rows by the same rule as live ones (recent chat first), THEN take the page
       .sort(byActivity);
+    return { sorted, seqAll };
+  }
+
+  coldPage(perWorkspace = COLD_PER_WORKSPACE, totalMax = COLD_TOTAL_MAX): ColdPage<SessionInfo> {
+    const { sorted, seqAll } = this.#coldCandidates();
+    if (sorted.length === 0) return { rows: [], total: 0, omitted: 0 };
     const page = pageCold(sorted, perWorkspace, totalMax);
     return {
       ...page,
@@ -2233,6 +2240,25 @@ export class SessionManager {
         lastSeq: seqAll.get(x.row.id) ?? 0,
       })),
     };
+  }
+
+  /** #121: the FULL cold pool — no hidden per-workspace hard fold. Paging now belongs to the
+   *  consumer (`listSessions` applies filters BEFORE an offset/limit slice and returns `next`),
+   *  so an omitted row is always reachable by asking for the next page. Kept next to the legacy
+   *  `coldPage` on purpose: both read the same candidates, same order, same batch snapshots. */
+  scopeCold(): SessionInfo[] {
+    const { sorted, seqAll } = this.#coldCandidates();
+    return sorted.map((x) => this.#infoFromRow(x.row, {
+      lastAt: x.lastAt,
+      lastSeq: seqAll.get(x.row.id) ?? 0,
+    }));
+  }
+
+  /** The scope both read paths consume: live sessions + the full cold pool. The rail gets every
+   *  cold row its 展开其余 counter counts, and the cockpit CLI filters/sorts/pages THIS list —
+   *  there is no second, deeper "CLI cold page" any more (#121). */
+  scopeRows(): SessionInfo[] {
+    return [...this.list(), ...this.scopeCold()];
   }
 
   /** Full row for one id, regardless of liveness. The rail wire shape deliberately empties
@@ -3919,12 +3945,13 @@ export class SessionManager {
     // in index.ts), and the client replaces its lists wholesale from whatever arrives — so emitting
     // only `sessions` here meant every call site below (a resume, a close, an archive, and the idle
     // reaper) WIPED the operator's cold and archived rows off the rail until the next full event or
-    // a reload: 「刷新之后只看得见活着的会话」. `cold()`/`archived()` are this class's own lists —
-    // sending them costs nothing and is the only shape the client can safely consume.
+    // a reload: 「刷新之后只看得见活着的会话」. `scopeCold()` is the SAME full list the HTTP path
+    // and `sessionsEvent()` send (#121): using the old capped `cold()` here would silently put the
+    // hidden rows back after any background event, undoing the fix. Both snapshots cost nothing.
     this.#emit({
       t: "sessions",
       sessions: this.list(),
-      cold: wireSessions(this.cold()),
+      cold: wireSessions(this.scopeCold()),
       archived: wireSessions(this.archived()),
       pending: this.pendingPermissions(),
       background: this.backgroundSnapshots(),
