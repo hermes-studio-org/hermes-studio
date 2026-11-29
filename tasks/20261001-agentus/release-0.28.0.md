@@ -46,9 +46,9 @@ Builtin templates are now `builtin.quickstart` (快速体验 Demo, 3 nodes / 1 g
 
 发布回读（内部记录，不进入 Release 页面）：
 
-- tag:
-- tag object:
-- npm shasum:
-- CI:
-- 闸门:
-- Release:
+- tag: `v0.28.0` → `614c1c1`（注解对象）
+- tag object: `git cat-file -t v0.28.0` = `tag`
+- npm shasum: `f1a36c418592d1c03a30514d02bbd702dbcafc9a`（版本端点 200、根 packument latest=0.28.0 且 `time` 有该版本）
+- CI: run `46241131949` failure —— `voice-smoke` 一条断言仍钉旧出厂唤醒词 `hi, Tus`，与本版通话线改成「摇摇」冲突；上一版 run `46120249503` 全绿，属本版独有的测试契约漂移。修复已落本地分支 `fix/v0.28.0/voice-smoke-wake-default`（断言改「摇摇」+ 新增旧值迁移用例），本地 `voice-smoke` 80/80 PASS；未 merge main、未 push，等是否发 0.28.1 的指令。
+- 闸门: 建 Release 前 `SKIP_NET=1` 10 passed / 0 failed / 1 warn GREEN；建 Release 后完整闸门 13 passed / 0 failed / 1 warn GREEN。
+- Release: https://github.com/hermes-studio-org/hermes-studio/releases/tag/v0.28.0 （标题 `0.28.0`，非 draft）

@@ -743,8 +743,9 @@ try {
   killGroup(fourth.proc);
 
   // A row that sits at the CURRENT shipped numbers with an empty wake phrase is the shape every
-  // existing install has (the phrase is new): it must adopt 「hi, Tus」, otherwise Tus mode — which
-  // forces keyword interruption — stays inert on exactly the machines that already had settings.
+  // existing install has: it must adopt the shipped phrase 「摇摇」, otherwise keyword interruption
+  // stays inert on exactly the machines that already had settings. The retired starter 「hi, Tus」
+  // is treated as untouched too and migrates to the new shipped phrase.
   const phraseDir = mkdtempSync(path.join(tmpdir(), "agentus-phrase-"));
   fs.writeFileSync(
     path.join(phraseDir, "settings.json"),
@@ -757,8 +758,24 @@ try {
     return { status: res.status, body: await res.json().catch(() => null) };
   })();
   check("a call section at the CURRENT defaults still adopts the shipped wake phrase（空的就是没人设过）",
-    mig4.body?.call?.wakePhrase === "hi, Tus", JSON.stringify(mig4.body?.call));
+    mig4.body?.call?.wakePhrase === "摇摇", JSON.stringify(mig4.body?.call));
   killGroup(fifthP.proc);
+
+  // …the retired default is legacy, not an operator choice: the same untouched row migrates too.
+  const legacyPhrasePhraseDir = mkdtempSync(path.join(tmpdir(), "agentus-legacy-phrase-"));
+  fs.writeFileSync(
+    path.join(legacyPhrasePhraseDir, "settings.json"),
+    JSON.stringify({ call: { bargeSensitivity: 60, bargeMs: 300, silenceMs: 1500, minChars: 3, wakePhrase: "hi, Tus" }, updatedAt: 1 }),
+    { mode: 0o600 },
+  );
+  const legacyPhraseP = await boot(legacyPhrasePhraseDir, { HERMES_STUDIO_PORT: String(await freePort()) }, home2);
+  const migLegacyPhrase = await (async () => {
+    const res = await fetch(legacyPhraseP.base + "/api/settings", { headers: { ...H, authorization: `Bearer ${tokenFor(legacyPhrasePhraseDir)}` } });
+    return { status: res.status, body: await res.json().catch(() => null) };
+  })();
+  check("the retired 「hi, Tus」 default migrates to the shipped wake phrase",
+    migLegacyPhrase.body?.call?.wakePhrase === "摇摇", JSON.stringify(migLegacyPhrase.body?.call));
+  killGroup(legacyPhraseP.proc);
 
   // …but a phrase the operator typed is theirs, never overwritten by a new default
   const typedDir = mkdtempSync(path.join(tmpdir(), "agentus-typed-"));
