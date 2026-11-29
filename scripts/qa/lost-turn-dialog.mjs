@@ -11,6 +11,11 @@ import "../../packages/shared/src/env-alias.mjs"; // env-alias: mirror legacy AG
 //   ② it offers exactly one action, 「丢弃上一轮并继续」, and no delete;
 //   ③ pressing it acknowledges the lost turn through the backend's own CLI and the slot comes back
 //      ready, with the mode the row asks for.
+//   ④ SENDING to a live slot whose turn was lost does NOT dialog any more (#123): the server discards
+//      the lost turn and re-sends once, leaving a non-blocking meta notice in the stream; the words
+//      are delivered once with no red bubble and no orphaned queue row.
+//   (Resume/restart keep the dialog — that is an explicit recovery action, not a send. The dialog is
+//    also the fallback if auto-discard itself fails.)
 //
 // Usage: PORT=8957 CDP_URL=http://127.0.0.1:9222 node scripts/qa/lost-turn-dialog.mjs
 // (needs a server on PORT whose mock backend carries MOCK_LOST_TURN_FILE, and an Edge/Chrome with
@@ -184,53 +189,43 @@ check(typed.includes("撞上丢失的一轮"), "④ the sentence entered the com
 const enter = { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
 await send("Input.dispatchKeyEvent", enter);
 await send("Input.dispatchKeyEvent", { ...enter, type: "keyUp" });
-const promptDialog = await until(`(document.querySelector('.modal')?.textContent || '').includes('prompt 路径（自动删除）')`, 20000);
-check(promptDialog, "④ prompt refusal opens the same 「上一轮在重启时丢了」 dialog");
-const redText = await ev(`({
-  meta: [...document.querySelectorAll('.msg.meta .bubble')].map((x) => x.innerText)
-    .filter((t) => /Internal error|turn failed:/.test(t)),
-  modal: document.querySelector('.modal')?.innerText || ''
-})`);
-check(promptDialog && redText.meta.length === 0 && !/Internal error|turn failed:/.test(redText.modal),
+// #123: a send into a lost turn recovers silently — a non-blocking meta notice, NO dialog.
+const notice = await until(`document.body.innerText.includes('已自动丢弃并继续')`, 20000);
+check(notice, "④ send into a lost turn leaves a non-blocking auto-recover notice (no dialog)");
+const anyModal = await ev(`document.querySelector('.modal')?.innerText || ''`);
+check(!/上一轮在重启时丢了|丢弃上一轮并继续/.test(anyModal),
+  "④ …and does NOT open the discard dialog", JSON.stringify(anyModal).slice(0, 160));
+const redText = await ev(`[...document.querySelectorAll('.msg.meta .bubble')].map((x) => x.innerText)
+  .filter((t) => /Internal error|turn failed:/.test(t))`);
+check(redText.length === 0,
   "④ …with no raw `Internal error` / `turn failed` red bubble", JSON.stringify(redText).slice(0, 200));
-// Assert the persisted queue, not the rendered panel: the queue UI may be collapsed so the
-// row has no DOM node at all, but the sentence must still be in the operator's hands.
+// The server re-sent the words, so the client must NOT leave an orphaned unsure queue row.
 const qkey = JSON.stringify(`hermes-studio.queue.${sid2}`);
-const queuedOk = await until(`JSON.parse(localStorage.getItem(${qkey}) || '[]')
-  .some((r) => String(r.text || '').includes('撞上丢失的一轮'))`, 8000);
-check(promptDialog && queuedOk, "④ the refused sentence is kept in the queue, not lost");
-await ev(`(() => {
-  const b = [...document.querySelectorAll('.modal button')].find((x) => /丢弃上一轮并继续/.test(x.textContent || ''));
-  if (b) b.click();
-  return true;
-})()`);
-const echo = await until(`document.body.innerText.includes('撞上丢失的一轮') &&
-  !document.body.innerText.includes('上一轮在重启时丢了')`, 25000);
-check(echo, "⑤ after discarding, the held prompt is delivered once (mock echo appears)");
+const queued = await ev(`JSON.parse(localStorage.getItem(${qkey}) || '[]')
+  .map((r) => String(r.text || ''))`);
+check(!queued.some((t) => t.includes('撞上丢失的一轮')),
+  "④ …and the auto-resent sentence is not left in the queue", JSON.stringify(queued).slice(0, 160));
+const echo = await until(`document.body.innerText.includes('撞上丢失的一轮')`, 25000);
+check(echo, "⑤ the new words are delivered once with no manual Discard (auto-resend)");
 const ready2 = await until(`fetch('/api/sessions', { credentials: 'same-origin' }).then((r) => r.json())
   .then((x) => [...(x.live || []), ...(x.cold || [])].some((s) => s.id === ${JSON.stringify(sid2)} && s.status === 'ready'))`, 25000);
 check(ready2, "⑤ …and the session stays ready");
 
-// #122 cancel path: dismissing the refusal must NOT leave the refused sentence to be
-// auto-sent by a later session event (self-review guard).
+// #123: a SECOND lost turn on the same live slot also recovers automatically — the retry budget is
+// per-send, so a fresh message gets a fresh discard+resend. No dialog, no orphaned queue row, and
+// the words land. (The dialog's 取消 button is still pinned by ①②③ above, on the resume path.)
 fs.writeFileSync(MARKER, "unknown\n");
 await send("Page.bringToFront");
 await ev(`(document.querySelector('.composer textarea').focus(), 1)`);
-await send("Input.insertText", { text: "取消测试" });
+await send("Input.insertText", { text: "连续第二条" });
 await send("Input.dispatchKeyEvent", enter);
 await send("Input.dispatchKeyEvent", { ...enter, type: "keyUp" });
-const cancelDialog = await until(`!!document.querySelector('.modal button.cancel')`, 15000);
-check(cancelDialog, "⑥ a second refused prompt opens the dialog again");
-await ev(`(() => {
-  const b = [...document.querySelectorAll('.modal button')].find((x) => /^取消$/.test((x.textContent || '').trim()));
-  if (b) b.click();
-  return true;
-})()`);
-await new Promise((r) => setTimeout(r, 2500));
-const cancelledOk = await until(`!document.querySelector('.modal') &&
-  !JSON.parse(localStorage.getItem(${qkey}) || '[]').some((r) => String(r.text || '').includes('取消测试')) &&
-  !/Mock echo[^"]*取消测试/.test(document.body.textContent || '')`, 6000);
-check(cancelledOk, "⑥ dismissing the dialog withdraws the refused sentence (no surprise auto-send)");
+const secondNotice = await until(`document.body.innerText.includes('已自动丢弃并继续')`, 20000);
+check(secondNotice, "⑥ a second lost turn also recovers automatically (fresh send, fresh budget)");
+const secondEcho = await until(`document.body.textContent.includes('连续第二条')`, 25000);
+check(secondEcho, "⑥ …and the second message is delivered with no manual Discard");
+const secondNoModal = await ev(`document.querySelector('.modal')?.innerText || ''`);
+check(!/上一轮在重启时丢了/.test(secondNoModal), "⑥ …and still no dialog", JSON.stringify(secondNoModal).slice(0, 160));
 fs.rmSync(MARKER, { force: true });
 
 // cleanup

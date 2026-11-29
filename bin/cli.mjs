@@ -93,6 +93,7 @@ another one
                                        --wake also starts the target when it is cold;
                                        --interrupt cancels the turn it is running first (explicit)
   hermes-studio session wake <id>            start a cold session's process (same switch as send)
+  hermes-studio session discard-lost-turn <id>  acknowledge a turn lost in a restart (destructive)
   hermes-studio session create <cwd> [--backend <id>] [--title <text>]
                                        open a NEW session in that directory and answer with its row
                                        (same switch as send — it costs one agent process)
@@ -155,16 +156,23 @@ function inAgentTurn() {
  *  Read straight from argv because the refusal has to be raisable BEFORE any credential branch: the
  *  operator-only door is a property of the VERB, so an agent that ran out of identity must hear
  *  `agents_may_not_delete` rather than the generic `no_identity` — a model branches on the code. */
+/** Stable, branchable code for the operator-only door — a model switches on it. */
+function destructiveCode(verb) {
+  return verb === "delete" ? "agents_may_not_delete"
+    : verb === "discard-lost-turn" ? "agents_may_not_discard"
+    : "agents_may_not_archive";
+}
+
 function destructiveVerb() {
   const argv = process.argv.slice(2);
   if (argv[0] !== "session") return null;
   const verb = String(argv[1] ?? "");
-  return verb === "delete" || verb === "archive" || verb === "unarchive" ? verb : null;
+  return verb === "delete" || verb === "archive" || verb === "unarchive" || verb === "discard-lost-turn" ? verb : null;
 }
 
 /** One wording for the refusal, wherever it is raised from (pre-auth or in the verb's own branch). */
 function destructiveRefusal(verb) {
-  return `删历史/归档是操作员的动作，不开放给会话内的 agent —— 请以 operator 模式在终端执行（HERMES_STUDIO_DATA 指向这个驾驶舱，身份取自 auth.token）。usage: hermes-studio session ${verb} <id>`;
+  return `${verb === "discard-lost-turn" ? "丢弃丢失回合是操作员的动作" : "删历史/归档是操作员的动作"}，不开放给会话内的 agent —— 请以 operator 模式在终端执行（HERMES_STUDIO_DATA 指向这个驾驶舱，身份取自 auth.token）。usage: hermes-studio session ${verb} <id>`;
 }
 
 /** The rendezvous the cockpit publishes for gateway-owned runtimes — see `AGENT_SESSION_MARKERS`. */
@@ -222,7 +230,7 @@ function needAuth() {
     // property of the verb — see `destructiveVerb()`.
     const verb = destructiveVerb();
     if (verb && (AGENT || inAgentTurn())) {
-      fail(verb === "delete" ? "agents_may_not_delete" : "agents_may_not_archive", destructiveRefusal(verb));
+      fail(destructiveCode(verb), destructiveRefusal(verb));
     }
     fail(
       "no_identity",
@@ -331,7 +339,7 @@ if (cmd === "capabilities") {
   const id = args[0];
   // `hermes-studio session stop --close`（漏了 id）曾经被当成 id="--close" 打到服务端，回一个 404
   // out_of_scope —— 调用方以为"被拒"，其实是自己打错了（#73）。这一类在解析阶段就拒。
-  const TAKES_ID = new Set(["show", "messages", "plan", "send", "wake", "stop", "rename", "delete", "archive", "unarchive", "stage"]);
+  const TAKES_ID = new Set(["show", "messages", "plan", "send", "wake", "stop", "rename", "delete", "archive", "unarchive", "stage", "discard-lost-turn"]);
   if (id && id.startsWith("--") && TAKES_ID.has(verb)) {
     fail("bad_request", `expected a session id, got the flag "${id}" — flags come after the id (hermes-studio session ${verb} <id> …)`);
   }
@@ -526,6 +534,34 @@ if (cmd === "capabilities") {
           : "the target was already live: nothing was started.",
       },
     });
+  } else if (verb === "discard-lost-turn") {
+    // #123: the no-UI escape hatch, same destructive acknowledgement the editor's Discard button
+    // uses (server-side POST /api/sessions/<id>/discard-lost-turn → the agent's own `sessions discard
+    // --yes`). A lost turn is now usually settled automatically; this is the explicit, scriptable
+    // form for the cases where the operator wants to decide, and for troubleshooting.
+    if (!id) fail("bad_request", "usage: hermes-studio session discard-lost-turn <id>");
+    if (args.length > 1) fail("bad_request", `unexpected argument "${args[1]}" (usage: hermes-studio session discard-lost-turn <id>)`);
+    // #123 review: same operator-only door as delete/archive — an agent inside a turn gets a stable,
+    // branchable code, never a bare 401 from the generic auth gate.
+    if (AGENT || inAgentTurn()) fail(destructiveCode("discard-lost-turn"), destructiveRefusal("discard-lost-turn"));
+    if (!OPERATOR) fail("no_identity", destructiveRefusal("discard-lost-turn"));
+    // #123 review N4: use the operator credential and endpoint explicitly, exactly like delete/archive —
+    // a leftover HERMES_STUDIO_COCKPIT_TOKEN in the operator's shell must not make headers() send a
+    // session token to a machine-token-only route and get a bare 401.
+    const opHeaders = { "content-type": "application/json", authorization: `Bearer ${OPERATOR.token}` };
+    let res;
+    try {
+      res = await fetch(`${OPERATOR.endpoint}/api/sessions/${encodeURIComponent(id)}/discard-lost-turn`, {
+        method: "POST", headers: opHeaders, body: "{}",
+      });
+    } catch (e) {
+      fail("unreachable", `the cockpit did not answer: ${e?.message ?? e}`);
+    }
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      fail(String(body?.error ?? `http_${res.status}`), String(body?.message ?? body?.error ?? `the cockpit answered HTTP ${res.status}`));
+    }
+    out({ success: true, data: body, meta: { schema_version: 1 } });
   } else if (verb === "create") {
     // The FIRST positional is the directory, not an id: this is the one verb that makes an object
     // instead of acting on one. `~` is expanded HERE as well as server-side so the error a caller

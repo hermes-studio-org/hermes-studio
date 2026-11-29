@@ -778,41 +778,55 @@ function runPrompt(
     if (pid) emit({ t: "prompt-duplicate", sessionId, pid, rowId });
     return;
   }
-  void mgr.prompt(sessionId, text, attachments, { interrupt, pid }).catch((e: unknown) => {
-    const msg = describeAcpError(e);
-    // #122: a lost turn is already on its way to the page as `session-blocked` (the same dialog the
-    // resume path uses). A red "turn failed" bubble here would be the exact symptom being fixed.
-    const lostTurn = e instanceof SessionUnavailable && e.code === "lost_turn";
-    const tail = mgr.stderrTail(sessionId);
-    console.error(`[hermes-studio] prompt failed for ${sessionId}: ${msg}${tail ? `\n  agent stderr tail:\n  ${tail}` : ""}`);
-    // `rejectedPrompt` is the operator's own sentence, handed back with the refusal so the client can
-    // put it back in line instead of losing it with the red bubble (see state.ts, case "message").
-    // Only for the refusals that mean 「你的话我还没收到，不是它失败了」: a busy agent, and an agent that
-    // cannot take the picture the operator just attached (issue #17) — there the sentence is still
-    // worth keeping, it is the image that has to go.
-    const lost = msg === "turn already running" || msg === IMAGE_UNSUPPORTED || msg === SURFACE_UNSUPPORTED;
-    // 幂等键只在「这句话真的递交了」时才该留着（review D3）。runPrompt 的 catch 就是「没递交」的全集：
-    // 槽位刚好冷掉、spawn 失败、conn 断了、unknown session、home_mismatch……任何一条都意味着那句话还在
-    // 操作者手里，重排队那一份必须能跑；留着一个烧掉的键，重投会被回 `prompt-duplicate` 并被当成已送达，
-    // 那句话就永久消失了。所以这里**所有**失败都注销，不只那两条。
-    forgetPromptRow(sessionId, rowId);
-    if (!lostTurn) {
-      emit({ t: "message", message: {
-        seq: -1, sessionId, kind: "meta",
-        // `pid` rides along (issue #26) so the page can pair this refusal with the prompt it is still
-        // waiting to acknowledge: without it the refusal and the ack timeout both put the same sentence
-        // back in line, and the operator sees his message twice.
-        payload: { text: `turn failed: ${msg}`, ...(lost ? { rejectedPrompt: text } : {}), ...(pid ? { pid } : {}) },
-        createdAt: Date.now(),
-      } });
-      // `turn-end` is the frame that says A TURN IS OVER. For the two "nothing left the client" refusals
-      // there was no turn to end: the busy case still has the operator's ORIGINAL turn running (its own
-      // turn-end will come), and a refused image never started one. Emitting one anyway flipped the page
-      // to idle mid-turn — the stop button vanished while the agent was still working (measured 2026-10-17
-      // in `attachment-capability`, on the busy branch).
-      if (!lost) emit({ t: "turn-end", sessionId, error: msg });
-    }
-  });
+  // #123: a lost turn auto-recovers — discard + resend ONCE. The resend is fired from THIS catch,
+  // after mgr.prompt's `finally` has cleared busy, so it can't race the teardown (a recursive prompt
+  // from inside prompt()'s own catch would). `attempt` bounds it to one resend; rowId is dropped on
+  // the resend because this sentence was already registered once (a second registration would be a
+  // false #104 duplicate). The dialog fallback still opens if the discard failed or the retry also lost.
+  const fire = (attempt: number): void => {
+    void mgr.prompt(sessionId, text, attachments, {
+      interrupt,
+      pid,
+      // First send opts in to auto-recovery; the resend carries attempt:1 so a second lost turn stops.
+      autoRecover: { mode: "resend", ...(attempt === 0 ? {} : { attempt: 1 }) },
+      // The first delivery already logged the user row / turn-start; only the ACP submit is retried.
+      ...(attempt === 0 ? {} : { skipLog: true }),
+    }).catch((e: unknown) => {
+      const msg = describeAcpError(e);
+      // #122: a lost turn is already on its way to the page as `session-blocked` (the same dialog the
+      // resume path uses). A red "turn failed" bubble here would be the exact symptom being fixed.
+      const lostTurn = e instanceof SessionUnavailable && e.code === "lost_turn";
+      // #123: the server auto-discarded and asks us to resend once. Do it, then stop.
+      if (lostTurn && (e as SessionUnavailable).autoRecovered && !(e as SessionUnavailable).retried && attempt === 0) {
+        // #123 review M2: DO NOT forget the idempotency key here. The first delivery already wrote the
+        // user row and turn-start, and the resend will land — the words ARE in the transcript. Keeping
+        // the key is the only guard against a same-row redelivery (a half-open socket whose turn-start
+        // ack was lost puts the sentence back in the unsure queue with this same rowId). The key is
+        // forgotten below, only on a terminal failure where nothing was delivered and the queue copy
+        // must be allowed to run.
+        fire(1);
+        return;
+      }
+      const tail = mgr.stderrTail(sessionId);
+      console.error(`[hermes-studio] prompt failed for ${sessionId}: ${msg}${tail ? `\n  agent stderr tail:\n  ${tail}` : ""}`);
+      // `rejectedPrompt` is the operator's own sentence, handed back with the refusal so the client can
+      // put it back in line instead of losing it with the red bubble (see state.ts, case "message").
+      const lost = msg === "turn already running" || msg === IMAGE_UNSUPPORTED || msg === SURFACE_UNSUPPORTED;
+      // 幂等键只在「这句话真的递交了」时才该留着（review D3）。所有失败都注销：重排队那一份必须能跑。
+      // #123 review M2: this is now the ONLY forget on the lost-turn path — terminal failures (discard
+      // failed / retry also lost / no auto-recovery) leave nothing delivered, so the queue copy must run.
+      forgetPromptRow(sessionId, rowId);
+      if (!lostTurn) {
+        emit({ t: "message", message: {
+          seq: -1, sessionId, kind: "meta",
+          payload: { text: `turn failed: ${msg}`, ...(lost ? { rejectedPrompt: text } : {}), ...(pid ? { pid } : {}) },
+          createdAt: Date.now(),
+        } });
+        if (!lost) emit({ t: "turn-end", sessionId, error: msg });
+      }
+    });
+  };
+  fire(0);
 }
 
 // A single bad request must never take the cockpit down: one unhandled
@@ -1232,6 +1246,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           const turn = mgr.prompt(to, message, [], {
             interrupt: wantInterrupt,
             origin,
+            // #123: a cross-session / CLI send that hits a lost turn settles automatically (discard +
+            // a not-delivered receipt to the waiter) and is NEVER silently re-sent — the caller decides
+            // to retry with full knowledge. Editor / REST prompts use mode "resend" instead.
+            autoRecover: { mode: "settle" },
             // issue #120: provenance is model-bound metadata; `message` remains the user's words.
             ...(origin ? { surface: dispatchSurface(origin) } : {}),
             // 派活落一条边（拓扑面板）；操作者自己从页面发的普通消息 caller 为空，不记。
