@@ -738,8 +738,9 @@ try {
     const res = await fetch(fourth.base + "/api/settings", { headers: { ...H, authorization: `Bearer ${tokenFor(fossilDir)}` } });
     return { status: res.status, body: await res.json().catch(() => null) };
   })();
-  check("a call section still at the OLD defaults adopts the new ones (最少字数 1 → 3)",
-    mig2.body?.call?.minChars === 3 && mig2.body?.call?.bargeSensitivity === 60, JSON.stringify(mig2.body?.call));
+  check("a call section still at the OLD defaults adopts the new ones (最少字数 1 → 3, silence 1200 → 1500)",
+    mig2.body?.call?.minChars === 3 && mig2.body?.call?.bargeSensitivity === 60
+      && mig2.body?.call?.silenceMs === 1500, JSON.stringify(mig2.body?.call));
   killGroup(fourth.proc);
 
   // A row that sits at the CURRENT shipped numbers with an empty wake phrase is the shape every
@@ -761,11 +762,13 @@ try {
     mig4.body?.call?.wakePhrase === "摇摇", JSON.stringify(mig4.body?.call));
   killGroup(fifthP.proc);
 
-  // …the retired default is legacy, not an operator choice: the same untouched row migrates too.
+  // …the retired starter is legacy, but only the untouched-row reset path can migrate it. To guard
+  // the per-field normalization branch, keep one hand-tuned knob: the whole section is then treated
+  // as deliberate, so pickCall must walk field by field and still normalize just the retired phrase.
   const legacyPhrasePhraseDir = mkdtempSync(path.join(tmpdir(), "agentus-legacy-phrase-"));
   fs.writeFileSync(
     path.join(legacyPhrasePhraseDir, "settings.json"),
-    JSON.stringify({ call: { bargeSensitivity: 60, bargeMs: 300, silenceMs: 1500, minChars: 3, wakePhrase: "hi, Tus" }, updatedAt: 1 }),
+    JSON.stringify({ call: { bargeSensitivity: 75, bargeMs: 300, silenceMs: 1500, minChars: 3, wakePhrase: "hi, Tus" }, updatedAt: 1 }),
     { mode: 0o600 },
   );
   const legacyPhraseP = await boot(legacyPhrasePhraseDir, { HERMES_STUDIO_PORT: String(await freePort()) }, home2);
@@ -773,9 +776,61 @@ try {
     const res = await fetch(legacyPhraseP.base + "/api/settings", { headers: { ...H, authorization: `Bearer ${tokenFor(legacyPhrasePhraseDir)}` } });
     return { status: res.status, body: await res.json().catch(() => null) };
   })();
-  check("the retired 「hi, Tus」 default migrates to the shipped wake phrase",
-    migLegacyPhrase.body?.call?.wakePhrase === "摇摇", JSON.stringify(migLegacyPhrase.body?.call));
+  check("retired 「hi, Tus」 normalizes in the per-field path while a hand-tuned knob survives",
+    migLegacyPhrase.body?.call?.wakePhrase === "摇摇" && migLegacyPhrase.body?.call?.bargeSensitivity === 75,
+    JSON.stringify(migLegacyPhrase.body?.call));
   killGroup(legacyPhraseP.proc);
+
+  // The retired interrupt mode has the same two shapes: untouched rows reset in one shot, but a
+  // row with any deliberate knob must still stop handing `voice` to clients that have no such mode.
+  const retiredModeDir = mkdtempSync(path.join(tmpdir(), "agentus-retired-mode-"));
+  fs.writeFileSync(
+    path.join(retiredModeDir, "settings.json"),
+    JSON.stringify({ call: { bargeSensitivity: 60, bargeMs: 300, silenceMs: 1500, minChars: 3, interruptMode: "voice" }, updatedAt: 1 }),
+    { mode: 0o600 },
+  );
+  const retiredModeP = await boot(retiredModeDir, { HERMES_STUDIO_PORT: String(await freePort()) }, home2);
+  const migRetiredMode = await (async () => {
+    const res = await fetch(retiredModeP.base + "/api/settings", { headers: { ...H, authorization: `Bearer ${tokenFor(retiredModeDir)}` } });
+    return { status: res.status, body: await res.json().catch(() => null) };
+  })();
+  check("the retired 「voice」 mode on an untouched row becomes the shipped button mode",
+    migRetiredMode.body?.call?.interruptMode === "button", JSON.stringify(migRetiredMode.body?.call));
+  killGroup(retiredModeP.proc);
+
+  const tunedModeDir = mkdtempSync(path.join(tmpdir(), "agentus-tuned-mode-"));
+  fs.writeFileSync(
+    path.join(tunedModeDir, "settings.json"),
+    JSON.stringify({ call: { bargeSensitivity: 75, bargeMs: 300, silenceMs: 1500, minChars: 3, interruptMode: "voice" }, updatedAt: 1 }),
+    { mode: 0o600 },
+  );
+  const tunedModeP = await boot(tunedModeDir, { HERMES_STUDIO_PORT: String(await freePort()) }, home2);
+  const migTunedMode = await (async () => {
+    const res = await fetch(tunedModeP.base + "/api/settings", { headers: { ...H, authorization: `Bearer ${tokenFor(tunedModeDir)}` } });
+    return { status: res.status, body: await res.json().catch(() => null) };
+  })();
+  check("retired 「voice」 also normalizes next to a hand-tuned knob",
+    migTunedMode.body?.call?.interruptMode === "button" && migTunedMode.body?.call?.bargeSensitivity === 75,
+    JSON.stringify(migTunedMode.body?.call));
+  killGroup(tunedModeP.proc);
+
+  // caption:true alone is a real operator choice: even with every other knob at shipped values it
+  // must take the per-field path and survive (and the shipped wake phrase is applied at the same time).
+  const captionDir = mkdtempSync(path.join(tmpdir(), "agentus-caption-choice-"));
+  fs.writeFileSync(
+    path.join(captionDir, "settings.json"),
+    JSON.stringify({ call: { bargeSensitivity: 60, bargeMs: 300, silenceMs: 1500, minChars: 3, caption: true }, updatedAt: 1 }),
+    { mode: 0o600 },
+  );
+  const captionP = await boot(captionDir, { HERMES_STUDIO_PORT: String(await freePort()) }, home2);
+  const migCaption = await (async () => {
+    const res = await fetch(captionP.base + "/api/settings", { headers: { ...H, authorization: `Bearer ${tokenFor(captionDir)}` } });
+    return { status: res.status, body: await res.json().catch(() => null) };
+  })();
+  check("a stored caption:true is an operator choice, not a shipped value to reset",
+    migCaption.body?.call?.caption === true && migCaption.body?.call?.wakePhrase === "摇摇",
+    JSON.stringify(migCaption.body?.call));
+  killGroup(captionP.proc);
 
   // …but a phrase the operator typed is theirs, never overwritten by a new default
   const typedDir = mkdtempSync(path.join(tmpdir(), "agentus-typed-"));
