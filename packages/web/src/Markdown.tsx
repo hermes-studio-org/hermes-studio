@@ -21,6 +21,7 @@
 import { useEffect, useMemo, useRef } from "react";
 import { copyText } from "./clipboard";
 import { openLocalFile } from "./fileBus";
+import { attachImageLightbox } from "./ImageLightbox";
 import { enhanceTables } from "./tableSort";
 import { rawFileUrl } from "./state";
 import MarkdownIt from "markdown-it";
@@ -180,23 +181,35 @@ md.renderer.rules.link_open = linkOpen;
 // screenshot an agent wrote into a reply (`![shot](/Users/…/shot.png)`, or a relative
 // `![](screens/x.png)`) rendered as a broken image, because the browser asked the static
 // handler for /Users/… and the app has no such route.
+//
+// #124: local AND remote images now carry the same data-lightbox-src/alt pair and click into
+// the same viewer. Remote images are deliberately NOT wrapped in an anchor — doing so would
+// nest `<a>` inside a markdown link (`[![x](url)](target)`) and break that link. The delegated
+// handler skips images inside anchors, so a linked image still opens its link as before.
 md.renderer.rules.image = (tokens, idx, options, env, self) => {
   const src = String(tokens[idx].attrGet("src") ?? "");
   const local = src ? localTarget(src, baseOf(env)) : null;
+  // markdown-it keeps the alt text in token.children (token.content is empty for images), so
+  // without this the custom rule emits `<img alt="">` — Chrome draws no broken-image icon and
+  // no text for an empty alt, leaving only the 1px CSS border = a 2×2 "dot" when the file 404s.
+  // Mirror the stock image rule to fill alt (also fixes accessibility).
+  const alt = tokens[idx].children
+    ? self.renderInlineAsText(tokens[idx].children, options, env)
+    : (tokens[idx].content ?? "");
   if (local) {
-    tokens[idx].attrSet("src", rawFileUrl(local.path));
+    const url = rawFileUrl(local.path);
+    tokens[idx].attrSet("src", url);
     tokens[idx].attrSet("loading", "lazy");
     tokens[idx].attrSet("class", "md-img");
-    // markdown-it keeps the alt text in token.children (token.content is empty for images), so
-    // without this the custom rule emits `<img alt="">` — Chrome draws no broken-image icon and
-    // no text for an empty alt, leaving only the 1px CSS border = a 2×2 "dot" when the file 404s.
-    // Mirror the stock image rule to fill alt (also fixes accessibility).
-    const alt = tokens[idx].children
-      ? self.renderInlineAsText(tokens[idx].children, options, env)
-      : (tokens[idx].content ?? "");
-    tokens[idx].attrSet("alt", alt);
-    const html = self.renderToken(tokens, idx, options);
-    return `<a class="md-img-link" href="${md.utils.escapeHtml(rawFileUrl(local.path))}" target="_blank" rel="noopener noreferrer" title="${md.utils.escapeHtml(alt || local.path)}">${html}</a>`;
+    tokens[idx].attrSet("title", alt || local.path);
+  } else {
+    const cls = String(tokens[idx].attrGet("class") ?? "");
+    if (!cls.split(/\s+/).includes("md-img")) tokens[idx].attrSet("class", `${cls} md-img`.trim());
+  }
+  tokens[idx].attrSet("alt", alt);
+  if (src) {
+    tokens[idx].attrSet("data-lightbox-src", local ? rawFileUrl(local.path) : src);
+    tokens[idx].attrSet("data-lightbox-alt", alt);
   }
   return self.renderToken(tokens, idx, options);
 };
@@ -270,7 +283,7 @@ md.renderer.rules.fence = fence;
 export function renderMarkdown(text: string, base?: string): string {
   const html = md.render(String(text ?? ""), { base });
   return DOMPurify.sanitize(html, {
-    ADD_ATTR: ["target", "rel", "data-copy", "data-file-path", "data-file-line", "loading"],
+    ADD_ATTR: ["target", "rel", "data-copy", "data-file-path", "data-file-line", "loading", "data-lightbox-src", "data-lightbox-alt"],
     // hljs classes and our own wrappers
     ADD_TAGS: ["div", "span", "button", "table", "thead", "tbody", "tr", "th", "td"],
   });
@@ -291,6 +304,7 @@ export function Markdown({ text, base }: { text: string; base?: string }): JSX.E
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
+    const detachImages = attachImageLightbox(el);
     const onClick = (ev: MouseEvent): void => {
       const hit = ev.target as HTMLElement | null;
       const fileLink = hit?.closest<HTMLElement>("a.md-file-link");
@@ -314,7 +328,7 @@ export function Markdown({ text, base }: { text: string; base?: string }): JSX.E
       });
     };
     el.addEventListener("click", onClick);
-    return () => el.removeEventListener("click", onClick);
+    return () => { el.removeEventListener("click", onClick); detachImages(); };
   }, []);
 
   return <div className="md" ref={ref} dangerouslySetInnerHTML={{ __html: html }} />;

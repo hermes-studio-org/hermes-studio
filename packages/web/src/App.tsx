@@ -59,6 +59,7 @@ import type { ClientCommand, PermissionDecision, PermissionDiff, PermissionReque
 import { SESSION_STAGES, STAGE_LABEL } from "../../shared/src/index";
 import { IMAGE_TYPES, MAX_IMAGE_BYTES, attachmentError, draftToAttachment, linkDraft, needsPathUpload, uploadAttachment, type Draft } from "./attachmentDraft";
 import { installNoticeBridge, setNoticeOpener, unlockChime } from "./webNotify";
+import { ImageLightbox } from "./ImageLightbox";
 
 export function App(): JSX.Element {
   const snap = useSyncExternalStore(cockpit.subscribe, cockpit.getSnapshot);
@@ -186,6 +187,9 @@ export function App(): JSX.Element {
 
   return (
     <div className="app">
+      {/* #124: one lightbox for the whole app. It portals to document.body and renders nothing
+          until an image is clicked, so it cannot be clipped by the chat/panel scrollers. */}
+      <ImageLightbox />
       {drawer && <div className="scrim" onClick={() => setDrawer(false)} />}
       <Sidebar
         open={drawer}

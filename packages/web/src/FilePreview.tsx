@@ -20,6 +20,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cockpit, rawFileUrl } from "./state";
 import { renderMarkdown } from "./Markdown";
+import { attachImageLightbox, openImageLightbox } from "./ImageLightbox";
 import { enhanceTables } from "./tableSort";
 import { IconArrowLeft, IconDownload, IconExternal, IconFile } from "./Icons";
 
@@ -296,10 +297,20 @@ export function FilePreviewPane({ path, line, onClose }: {
 function RichBody({ file }: { file: Loaded }): JSX.Element {
   const url = rawFileUrl(file.path);
   if (file.kind === "image") {
+    // #124: the same viewer as a screenshot in chat. The header's “open raw” link stays the
+    // place for opening the bytes in a tab; the preview itself is the zoom affordance, and the
+    // viewer carries a secondary “open original in a new tab” button as well.
     return (
-      <a className="file-image-wrap" href={url} target="_blank" rel="noopener noreferrer" title="open full size">
-        <img className="file-image" src={url} alt={file.name} />
-      </a>
+      <div className="file-image-wrap">
+        <img
+          className="file-image"
+          src={url}
+          alt={file.name}
+          data-lightbox-src={url}
+          data-lightbox-alt={file.name}
+          onClick={() => openImageLightbox(url, file.name)}
+        />
+      </div>
     );
   }
   if (file.kind === "pdf") {
@@ -336,6 +347,9 @@ function TextBody({ file, line }: { file: Loaded; line?: number }): JSX.Element 
   useEffect(() => {
     if (!showSource) enhanceTables(mdRef.current);
   }, [showSource, file.content]);
+
+  // Images in a previewed .md open the same full-screen viewer as images in a reply.
+  useEffect(() => attachImageLightbox(mdRef.current), [showSource, file.content]);
 
   useEffect(() => {
     setShowSource(Boolean(line) || file.kind !== "markdown");

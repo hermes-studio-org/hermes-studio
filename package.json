@@ -124,6 +124,7 @@
     "live-speed-sweep": "node scripts/qa/live-speed-sweep.mjs",
     "stream-tokens": "tsx scripts/qa/stream-tokens.mts",
     "main-bot-sweep": "node scripts/qa/main-bot-sweep.mjs",
+    "image-lightbox-sweep": "node scripts/qa/image-lightbox-dom.mjs",
     "topology-units": "tsx scripts/qa/topology-units.mts",
     "topology-edges": "tsx scripts/qa/topology-edges.mts",
     "topology-board-dom": "node scripts/qa/topology-board-dom.mjs",
