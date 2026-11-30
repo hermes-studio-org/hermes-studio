@@ -1985,6 +1985,7 @@ body.pane-dragging-row * { cursor: row-resize !important; }
 /* the file as the browser draws it: image · pdf · audio · video */
 .file-image-wrap { display: flex; padding: 8px; align-items: flex-start; }
 .file-image { max-width: 100%; border-radius: 6px; border: 1px solid var(--line); }
+.file-image-wrap .file-image { cursor: zoom-in; }
 .file-frame { flex: 1; min-height: 260px; width: 100%; border: 0; background: var(--bg-raised); }
 .file-audio { width: calc(100% - 16px); margin: 8px; }
 .file-video { max-width: 100%; max-height: 100%; margin: 8px; }
@@ -2109,9 +2110,59 @@ body.pane-dragging-row * { cursor: row-resize !important; }
 }
 .md a.md-file-link:hover { background: rgba(var(--accent-rgb), 0.20); }
 .md-file-line { color: var(--text-dim); }
-/* an image the agent produced locally: rendered inline, click for full size */
-.md a.md-img-link { border-bottom: none; display: inline-block; max-width: 100%; }
-.md img.md-img { max-width: 100%; border-radius: 6px; border: 1px solid var(--line); display: block; margin: 6px 0; }
+/* images in a reply (local byte URLs or remote http URLs) are zoomable — see ImageLightbox.tsx */
+.md img.md-img { max-width: 100%; border-radius: 6px; border: 1px solid var(--line); display: block; margin: 6px 0; cursor: zoom-in; }
+/* #124 — the one full-screen image viewer. `studio-lightbox-*` is a private namespace: no other
+   rule in this global stylesheet may accidentally pick up a fixed full-viewport overlay.
+   Portalled to <body> and fixed, so overflow/transform ancestors of the chat cannot clip it. */
+.studio-lightbox {
+  position: fixed; inset: 0; z-index: 20000;
+  background: rgba(5, 8, 11, 0.93);
+  color: #e6edf2; font-family: var(--ui-font, inherit);
+  outline: none;
+}
+.studio-lightbox-stage {
+  position: absolute; inset: 0 0 54px;
+  overflow: hidden; touch-action: none; user-select: none;
+  cursor: grab;
+}
+.studio-lightbox-figure {
+  position: absolute; left: 50%; top: 50%;
+  max-width: none; max-height: none;
+  transform-origin: center center; will-change: transform;
+  box-shadow: 0 12px 50px rgba(0, 0, 0, 0.6);
+}
+.studio-lightbox-figure.loading { opacity: 0; }
+.studio-lightbox-figure.ready { opacity: 1; }
+.studio-lightbox-error {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  display: flex; flex-direction: column; align-items: center; gap: 12px;
+  padding: 20px 26px; border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 10px;
+  background: rgba(18, 24, 30, 0.9); color: #d7e2ea; font-size: 13px; text-align: center;
+}
+.studio-lightbox-bar {
+  position: absolute; left: 0; right: 0; bottom: 0; height: 54px;
+  display: flex; align-items: center; gap: 14px; padding: 0 16px;
+  background: rgba(12, 17, 22, 0.96); border-top: 1px solid rgba(255, 255, 255, 0.12);
+  font-size: 12px;
+}
+.studio-lightbox-hint { color: #9aa6ae; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.studio-lightbox-spacer { flex: 1; }
+.studio-lightbox-action {
+  color: #cfe3f5; text-decoration: none; border-bottom: 1px solid rgba(255, 255, 255, 0.35);
+  white-space: nowrap; cursor: pointer;
+}
+.studio-lightbox-action:hover { color: #fff; border-bottom-color: #fff; }
+.studio-lightbox-close {
+  padding: 5px 12px; border-radius: 6px; cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.2); background: transparent; color: #e6edf2;
+  font-size: 12px;
+}
+.studio-lightbox-close:hover { background: rgba(255, 255, 255, 0.12); }
+@media (max-width: 640px) {
+  .studio-lightbox-hint { display: none; }
+  .studio-lightbox-bar { justify-content: flex-end; }
+}
 .md hr { border: none; border-top: 1px solid var(--line); margin: 10px 0; }
 .md code {
   font-family: var(--mono); font-size: 12px; padding: 1px 4px; border-radius: 4px;
