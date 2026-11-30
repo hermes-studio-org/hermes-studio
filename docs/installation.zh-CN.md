@@ -421,6 +421,22 @@ npm i -g hermes-studio@latest            # 或者：npx hermes-studio@latest …
 用 `HERMES_STUDIO_INSTALL_DIR=~/.local` 装到了某个前缀，就用同一个前缀升级。启动时服务端会一次性接管
 既有会话 cookie，而不是把所有设备登出。
 
+### 自托管实例升级后要重启
+
+安装新包只替换磁盘上的文件，不会重启已经在跑的驾驶舱。只要这一版动了服务端、共享代码、启动脚本或
+根目录的 `package.json`，就必须重启 `:8788` 才会生效。跳过重启时，旧路由和旧前端包会继续服务：新 CLI
+动词会报 `unknown command`，新的界面行为也不会出现。
+
+默认端口上的源码 checkout 用项目自带启动器重启并复核：
+
+1. 停掉当前驾驶舱（或交给服务管理器重启）。
+2. 启动升级后的构建；checkout 场景用 `bash scripts/dev.sh promote v0.32.0`。
+3. 用 `curl -s --noproxy '*' http://127.0.0.1:8788/healthz` 确认返回 `ok: true`。
+4. 用 `curl -s --noproxy '*' http://127.0.0.1:8788/api/version` 确认 commit 已更新，再在浏览器里硬刷新
+   （Cmd+Shift+R）载入新的前端包。
+
+重启会短暂中断正在跑的会话，之后会自动恢复。这一版不涉及 gateway 和 Hermes fork，它们不需要重启。
+
 ## 卸载
 
 ```bash

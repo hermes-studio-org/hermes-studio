@@ -453,6 +453,24 @@ package, so an upgrade cannot delete it. If you installed into a prefix with
 `HERMES_STUDIO_INSTALL_DIR=~/.local`, upgrade with the same prefix. On startup the server adopts existing
 session cookies once instead of logging every device out.
 
+### Restart a self-hosted cockpit after upgrading
+
+Installing a new package replaces files on disk; it does not restart a cockpit that is already running.
+A release that changes the server, shared code, the start script or the root `package.json` only takes
+effect after `:8788` is restarted. Skipping the restart leaves the old routes and old web bundle in
+service — new CLI verbs answer `unknown command` and new UI behaviour is absent.
+
+For a source checkout on the default port, restart with the project's own launcher and verify the
+result:
+
+1. Stop the running cockpit (or let its service manager restart it).
+2. Start the upgraded build; for a checkout: `bash scripts/dev.sh promote v0.32.0`.
+3. Confirm `curl -s --noproxy '*' http://127.0.0.1:8788/healthz` returns `ok: true`.
+4. Confirm `curl -s --noproxy '*' http://127.0.0.1:8788/api/version` reports the new commit, then hard-refresh the browser (Cmd+Shift+R) so the new web bundle is loaded.
+
+The restart briefly interrupts sessions that are already running; they resume automatically afterwards.
+The gateway and the Hermes fork are not part of this particular release and need no restart.
+
 ## Uninstall
 
 ```bash
