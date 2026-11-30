@@ -4543,6 +4543,10 @@ export class SessionManager {
         configOptions: s.info.configOptions ?? row.configOptions ?? [],
         usage: s.info.usage ?? row.usage ?? null,
         commands: s.info.commands?.length ? s.info.commands : (row.commands ?? []),
+        // #125: the handshake model snapshot must survive a stop/restart too. Without this the
+        // upsert writes the row's OLD (usually null) `models` straight back, and a cold row loses
+        // both currentModelId and the remembered window keyed by it.
+        models: s.info.models ?? row.models ?? null,
       });
     }
   }
@@ -4859,7 +4863,7 @@ export class SessionManager {
    *  SDK's typed surface, so it goes through the generic request() overload (verified
    *  against hermes acp, which implements set_session_model). A cold slot has no agent
    *  to switch: resume it first, then pick (same rule as modes). */
-  async setModel(id: string, modelId: string, opts: { fromReplay?: boolean } = {}): Promise<SessionInfo> {
+  async setModel(id: string, modelId: string, opts: { fromReplay?: boolean; remember?: boolean } = {}): Promise<SessionInfo> {
     const live = this.#sessions.get(id);
     // 「能不能真的发出去」不是"map 里有没有这一条"，而是**进程还活着**：崩掉的槽位仍在 map 里、
     // conn 也还挂着，对它发请求只会得到 `ACP connection closed`。所以先问进程。
@@ -4940,7 +4944,10 @@ export class SessionManager {
     // #62-3：选定即成为 agent 的全局默认（设置里可关）。同样只在这一行之后 —— 被拒的模型不落盘。
     // **重放不算**：冷槽上留下的意图可能被一次无人值守的 completion 唤醒带上（resume <-
     // `this.resume(e.origin)`），那时代码里没有"操作者在选模型"这件事，不该改全局配置。
-    if (!opts.fromReplay && agentSettings().modelWriteBack) this.#writeBackModelDefault(s.info, modelId);
+    // #125: `remember` 是 CLI 显式要求的网页点选语义（写进模型记忆 / agent 配置）。不传时仍按全局
+    // 开关走，网页与其它既有调用方的行为一个字都没变。
+    const writeBack = opts.remember === true || (opts.remember === undefined && agentSettings().modelWriteBack);
+    if (!opts.fromReplay && writeBack) this.#writeBackModelDefault(s.info, modelId);
     // #112: a manual switch to a model that has a remembered window applies it right away, so the
     // usage row follows the model (each model keeps its own value). Replay is excluded — create()
     // applies the remembered window once, after the pending-model replay settles.

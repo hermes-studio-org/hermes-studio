@@ -128,6 +128,16 @@ export function capabilities(sendEnabled: boolean): Record<string, unknown> {
       { name: "session show", args: ["<id>"], returns: "one session in detail, including any approval it is waiting on" },
       { name: "session messages", args: ["<id>", "--tail N", "--role <k>", "--user"], returns: `the last N messages (default ${MESSAGES_TAIL_DEFAULT}, max ${MESSAGES_TAIL_MAX}), each cut to ${MESSAGE_CHARS} chars. --role keeps one kind (${MESSAGE_ROLES.join("|")}) and filters BEFORE the tail, so --user --tail 3 on a session whose last forty rows are tool output still answers three user messages; --user is --role user. meta reports asked/returned/available/filtered/role — filtered is the pool the tail came from, so an empty answer can be told apart from an empty session` },
       { name: "session plan", args: ["<id>"], returns: "the plan object the operator's card renders (title/items/explanation/terminal)" },
+      {
+        name: "session model",
+        args: ["<id>", "[<provider/model|choiceId>]", "[--remember]"],
+        returns: "one command, two modes. `session model <id>` READS the session's model; `session model <id> <provider/model|choiceId> [--remember]` SWITCHES it through mgr.setModel (the very method the web picker uses). --remember also writes the pick to the model's memory / agent config, exactly like the web click. The answer always carries model and context_budget (plus pending_model / available_models) so a script can read back what it just set. A BUSY session answers code:target_busy and nothing is queued; an unknown model answers unknown_model; a missing id/modelId answers bad_request",
+      },
+      {
+        name: "session context",
+        args: ["<id>", "[--256k|--512k|--1m|--auto]"],
+        returns: "one command, two modes. `session context <id>` READS the effective context window; `session context <id> --256k|--512k|--1m|--auto` WRITES it through mgr.setContextLimit (the same method the web gauge uses). The three fixed tiers are 262144 / 524288 / 1048576 tokens; --auto clears the session AND the model's remembered window (the web's forgetModel). Any other value is REFUSED with code:bad_budget (no silent clamp). The answer always carries model and context_budget (plus context_limit / model_context_limit / reported_window / budget_source). A BUSY session answers code:target_busy and nothing is queued",
+      },
       { name: "session send", args: ["<id>", "<text…>", "--wake", "--interrupt", "--reply-on-done"], returns: "deliver a message into another session (text after the id, or on stdin). A COLD target answers cold_target unless you pass --wake. A BUSY target answers target_busy unless you pass --interrupt, which cancels the running turn, waits for it to really stop and then starts yours — the answer then carries interrupted:true. Interrupting is never implicit: it takes a turn away from whoever started it. --reply-on-done answers AT ONCE (reply_on_done:true) instead of waiting for the target's turn to finish, and when that turn ends naturally the cockpit drops a 【完成回推】 notice into YOUR session and wakes you — so you can hand out work and stop polling session messages; the notice carries the duration and the target id, NOT the answer body, which you still read with session messages <id>. An interrupted or failed target turn reports that too. Combine with --interrupt to take the floor AND get told when it is done. `delivered:true` means the target agent started a turn — it does not mean the words were read or agreed. If the target's previous turn was lost in a restart, the cockpit discards it automatically: with --reply-on-done you get an explicit not-delivered receipt for this dispatch, so you can retry knowingly; without it this is fire-and-forget and the receipt lives in the target's stream" },
       { name: "session wake", args: ["<id>"], returns: "start a cold session's agent process — the same thing the operator's rail does when they open it; the session then accepts send. Gated by the same 驾驶舱互发消息 switch as send" },
       { name: "session discard-lost-turn", args: ["<id>"], returns: "OPERATOR form of the editor's Discard: acknowledge a turn the last restart lost (destructive, never replayed) through the agent's own non-interactive discard. A lost turn is normally settled automatically; this is the explicit/scriptable form for troubleshooting. Answers {discarded, detail}" },
@@ -172,6 +182,29 @@ export function capabilities(sendEnabled: boolean): Record<string, unknown> {
       waiting: "--waiting is the operator's queue: sessions with an approval outstanding. Do NOT use --since 5m for this — a session waiting on a human has no new messages, so its lastAt goes stale.",
       filter_refusals: "an unparsable --since is an error (bad_request), never a silent 'everything'",
       paging: "pages are snapshots of a live cockpit: a session waking, being reaped, deleted or talking between calls can move rows and make an offset page repeat or skip one. Take `meta.next` promptly; re-run with --grep/--workspace to re-check a set you depend on.",
+    },
+    model_context: {
+      bin: "hermes-studio session model|context <id> — read/write the model and context window of ONE session",
+      why_cockpit_routes: "/api/cockpit/session-model and /api/cockpit/session-context wrap the SAME SessionManager methods the browser uses (setModel / setContextLimit). The web keeps its WS + browser REST paths; the CLI uses these cockpit REST routes. No second state machine.",
+      fields: {
+        model: "the effective current model id — the live session's models.currentModelId, or a cold slot's pendingModelId",
+        context_budget: "the effective window in tokens: this session's declaration (context_limit) → the model's remembered window (model_context_limit) → the agent's usage_update.size (reported_window). null when none is known",
+        budget_source: "which of those three won: session | model | agent | none",
+      },
+      budget_tiers: { "--256k": 262144, "--512k": 524288, "--1m": 1048576, "--auto": null },
+      error_codes: {
+        malformed: ["bad_request", "bad_budget"],
+        conflict: ["target_busy"],
+        not_found: ["not_found", "out_of_scope"],
+        other: "unknown_model — the agent does not offer that id",
+      },
+      discipline: [
+        "read before you assert: `session model <id>` / `session context <id>` answer what the server holds NOW, not a cached guess",
+        "an invalid budget is REFUSED with bad_budget listing the three tiers — never clamped to the nearest one",
+        "a busy session answers code:target_busy and saw NOTHING: nothing was switched, nothing queued. Retry when it is idle",
+        "--remember on `session model` is the web picker's write-back: it also persists the pick as the model default. Without it only this session changes",
+        "--auto on `session context` is the web's forgetModel: it clears BOTH the session override and that model's remembered window",
+      ],
     },
     scope: {
       read: "every session the operator can see: live and cold, never 已归档",
@@ -223,6 +256,40 @@ export function capabilities(sendEnabled: boolean): Record<string, unknown> {
       "rate_limited means STOP and tell the operator — two agents can otherwise spin forever",
       "a rename is a claim about what a session IS, and it is attributed: the row records titleBy, so the operator can see an agent named their conversation",
     ],
+  };
+}
+
+/** `session model` / `session context` (issue #125) — one pure projection of the two numbers an
+ *  operator reads off the web panel. Exactly the precedence the UsageRow renders: session
+ *  declaration → the window remembered for this model → the agent's own usage_update.size. Kept here
+ *  so the REST route, the CLI and capabilities all read ONE answer instead of three drifting copies. */
+export function modelContextOf(info: SessionInfo): {
+  model: string | null;
+  pending_model: string | null;
+  context_budget: number | null;
+  budget_source: "session" | "model" | "agent" | "none";
+  context_limit: number | null;
+  model_context_limit: number | null;
+  reported_window: number | null;
+  available_models: string[];
+} {
+  const declared = info.contextLimit && info.contextLimit > 0 ? info.contextLimit : null;
+  const remembered = info.modelContextLimit && info.modelContextLimit > 0 ? info.modelContextLimit : null;
+  const reported = info.usage?.size && info.usage.size > 0 ? info.usage.size : null;
+  const pending = info.pendingModelId ?? null;
+  return {
+    // A cold slot has no agent to ask. Its handshake snapshot (`models.currentModelId`) is a fact
+    // about the LAST run, not about the model an operator just picked: setModel on a cold row only
+    // writes `pendingModelId`, so prefer that pending pick here (same source the resume replay uses).
+    // Live slots keep the snapshot-first order — a pending pick there is still in flight.
+    model: info.cold ? (pending ?? info.models?.currentModelId ?? null) : (info.models?.currentModelId ?? pending ?? null),
+    pending_model: pending,
+    context_budget: declared ?? remembered ?? reported,
+    budget_source: declared ? "session" : remembered ? "model" : reported ? "agent" : "none",
+    context_limit: declared,
+    model_context_limit: remembered,
+    reported_window: reported,
+    available_models: (info.models?.availableModels ?? []).map((m) => m.modelId).filter(Boolean),
   };
 }
 
@@ -561,4 +628,6 @@ export const COCKPIT_ERRORS = {
   wakeFailed: "wake_failed",
   rateLimited: "rate_limited",
   badRequest: "bad_request",
+  /** #125: a context budget outside the three fixed tiers (no clamp). */
+  badBudget: "bad_budget",
 } as const;

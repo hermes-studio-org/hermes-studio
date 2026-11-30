@@ -5,7 +5,7 @@ import "../packages/shared/src/env-alias.mjs"; // env-alias: mirror legacy AGENT
  * cross-session `send`. Dispatched by `bin/hermes-studio.mjs`, which is also what the cockpit hands agents
  * as `HERMES_STUDIO_COCKPIT_BIN`, so there is exactly one command and one spelling everywhere.
  *
- * SHAPE: noun, then verb — `hermes-studio session list|show|messages|plan|send|wake|create|stop`
+ * SHAPE: noun, then verb — `hermes-studio session list|show|model|context|messages|plan|send|wake|create|stop`
  * The five things an agent needs are all about ONE object (a session), so the noun is not decoration:
  * it keeps `list` from meaning "list what?" and leaves the top level free for the two commands that
  * are NOT about a session — `capabilities` (this CLI's contract) and `skill` (its manual). The
@@ -74,6 +74,15 @@ another one
         --table           print a HUMAN table instead of JSON (for people, not for pipes)
   hermes-studio session rename <id> <title…> | --auto    name it (attributed to you)
   hermes-studio session show <id>           one session in detail, with any approval it is waiting on
+  hermes-studio session model <id> [<provider/model|choiceId>] [--remember]
+                                       no pick = read the current model; with a pick = switch it
+                                       through the same method the web picker uses. --remember also
+                                       writes the pick to the model's memory / agent config.
+  hermes-studio session context <id> [--256k|--512k|--1m|--auto]
+                                       no flag = read the current window; a flag sets one of the
+                                       three fixed tiers (262144 / 524288 / 1048576 tokens).
+                                       --auto clears it. Anything else is refused (bad_budget),
+                                       never silently clamped to the nearest tier.
   hermes-studio session messages <id> [--tail N] [--role K] [--user]
                                       the last N messages, each cut to the documented size.
                                       --role keeps one kind (user|agent|tool|thought|plan) and
@@ -457,7 +466,7 @@ if (cmd === "capabilities") {
   const id = args[0];
   // `hermes-studio session stop --close`（漏了 id）曾经被当成 id="--close" 打到服务端，回一个 404
   // out_of_scope —— 调用方以为"被拒"，其实是自己打错了（#73）。这一类在解析阶段就拒。
-  const TAKES_ID = new Set(["show", "messages", "plan", "send", "wake", "stop", "rename", "delete", "archive", "unarchive", "stage", "discard-lost-turn"]);
+  const TAKES_ID = new Set(["show", "model", "context", "messages", "plan", "send", "wake", "stop", "rename", "delete", "archive", "unarchive", "stage", "discard-lost-turn"]);
   if (id && id.startsWith("--") && TAKES_ID.has(verb)) {
     fail("bad_request", `expected a session id, got the flag "${id}" — flags come after the id (hermes-studio session ${verb} <id> …)`);
   }
@@ -528,6 +537,38 @@ if (cmd === "capabilities") {
     // that is fine for its flag-only surface, wrong for one that takes ids).
     if (args.length > 1) fail("bad_request", `unexpected argument "${args[1]}" (usage: hermes-studio session show <id>)`);
     const data = await call(`/api/cockpit/session?id=${q(id)}`);
+    out({ success: true, data, meta: meta(data) });
+  } else if (verb === "model") {
+    // #125: one verb, read when no pick is given and write when one is. Both answers carry `model`
+    // and `context_budget` so a script can read back what it just set without a second command.
+    const usage = "usage: hermes-studio session model <id> [<provider/model|choiceId>] [--remember]";
+    if (!id) fail("bad_request", usage);
+    const restArgs = args.slice(1);
+    const remember = restArgs.includes("--remember");
+    const picks = restArgs.filter((a) => a !== "--remember");
+    for (const a of picks) if (a.startsWith("--")) fail("bad_request", `unknown flag ${a} (${usage})`);
+    if (picks.length > 1) fail("bad_request", `unexpected argument "${picks[1]}" (${usage})`);
+    const modelId = picks[0];
+    if (modelId === undefined && remember) fail("bad_request", `--remember needs a model id to pick (${usage})`);
+    const data = modelId === undefined
+      ? await call(`/api/cockpit/session-model?id=${q(id)}`)
+      : await postJSON("/api/cockpit/session-model", { id, modelId, remember });
+    out({ success: true, data, meta: meta(data) });
+  } else if (verb === "context") {
+    const usage = "usage: hermes-studio session context <id> [--256k|--512k|--1m|--auto]";
+    if (!id) fail("bad_request", usage);
+    const restArgs = args.slice(1);
+    const TIERS = { "--256k": 262144, "--512k": 524288, "--1m": 1048576, "--auto": null };
+    // Anything other than the three fixed tiers (or --auto) is a REFUSAL, not a clamp to the nearest
+    // one. The same rule is enforced server-side for a raw REST caller (#125).
+    const badBudget = (got) => fail("bad_budget",
+      `context budget must be --256k (262144), --512k (524288), --1m (1048576) or --auto; got ${JSON.stringify(got)} (${usage})`);
+    for (const a of restArgs) if (!Object.hasOwn(TIERS, a)) badBudget(a);
+    if (restArgs.length > 1) badBudget(restArgs);
+    const flag = restArgs[0];
+    const data = flag === undefined
+      ? await call(`/api/cockpit/session-context?id=${q(id)}`)
+      : await postJSON("/api/cockpit/session-context", { id, budget: TIERS[flag] });
     out({ success: true, data, meta: meta(data) });
   } else if (verb === "messages") {
     const USAGE = "usage: hermes-studio session messages <id> [--tail N] [--role user|agent|tool|thought|plan] [--user]";
