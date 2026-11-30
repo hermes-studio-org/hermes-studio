@@ -52,6 +52,9 @@ Commands (client side — they need the identity the cockpit gives an agent it s
                                    Run \`hermes-studio workflow\` for the full command list.
   hermes-studio session list                 who you are + every session in scope
   hermes-studio session show <id>            one session in detail + any approval it waits on
+  hermes-studio session model <id> [<provider/model>] [--remember]
+  hermes-studio session context <id> [--256k|--512k|--1m|--auto]
+                                   read or set the session's model / context window (issue #125)
   hermes-studio session messages <id> [--tail N]
   hermes-studio session plan <id>
   hermes-studio session send <id> <text…>    deliver a message into another session (operator-gated);

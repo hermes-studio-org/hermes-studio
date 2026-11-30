@@ -54,7 +54,7 @@ import type {
 } from "../../shared/src/index.js";
 import {
   COCKPIT_ERRORS, COCKPIT_SCHEMA_VERSION, LIST_LIMIT_MAX, MESSAGES_TAIL_DEFAULT, MESSAGE_ROLES,
-  capabilities, isMessageRole, listSessions, parseSince, sendAllowed, sessionRow, tailMessages,
+  capabilities, isMessageRole, listSessions, modelContextOf, parseSince, sendAllowed, sessionRow, tailMessages,
   type ListQuery,
 } from "./cockpit/api.js";
 import {
@@ -1360,6 +1360,78 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           pending: waiting,
           messages: tailMessages(mgr.messages(id, -1, 500), 0).meta,
         });
+      }
+      // ---- #125: CLI 的模型 / 上下文动作 ------------------------------------------
+      // 网页继续走 WS 与浏览器 REST；这两条 cockpit 路由只做「鉴权 + 投影 + 稳定错误码」，真正改状态
+      // 仍然只有 mgr.setModel / mgr.setContextLimit 两个方法。绝不在这里另起状态机。
+      const MODEL_ROUTE = "/api/cockpit/session-model";
+      const CONTEXT_ROUTE = "/api/cockpit/session-context";
+      /** The ONLY budgets the web picker offers (issue #125). No "nearest tier" fallback: a caller
+       *  that asked for 400k and got 512k would happily believe the wrong number was applied. */
+      const CONTEXT_TIERS = [262144, 524288, 1048576] as const;
+      const badBudget = (raw: unknown) => send(res, 400, {
+        error: COCKPIT_ERRORS.badBudget,
+        message: `context budget must be --256k (262144), --512k (524288), --1m (1048576) or --auto; got ${JSON.stringify(raw)}`,
+        accepted: [...CONTEXT_TIERS],
+      });
+      /** Both routes read the SAME projection the web panel renders, and both answer the same envelope. */
+      const modelContextAnswer = (id: string, info: SessionInfo) => send(res, 200, {
+        schema_version: COCKPIT_SCHEMA_VERSION, id, ...modelContextOf(info),
+      });
+      if (url.pathname === MODEL_ROUTE && req.method === "GET") {
+        const id = url.searchParams.get("id") ?? "";
+        if (!rowOf(id)) return refuseScope(id);
+        // rowOf only authorises; its rail projection omits fields like modelContextLimit that the
+        // budget priority needs. fullInfo() is the same object the web detail panel reads.
+        return modelContextAnswer(id, mgr.fullInfo(id) ?? rowOf(id)!);
+      }
+      if (url.pathname === MODEL_ROUTE && req.method === "POST") {
+        const body = await readJson(req).catch(() => null);
+        if (!body) return send(res, 400, { error: COCKPIT_ERRORS.badRequest, message: "malformed JSON body" });
+        const id = String(body.id ?? "");
+        const modelId = String(body.modelId ?? "").trim();
+        if (!id || !modelId) return send(res, 400, { error: COCKPIT_ERRORS.badRequest, message: "id and modelId are required" });
+        if (!rowOf(id)) return refuseScope(id);
+        // A model switch mid-turn would change the agent underneath a running prompt. Same idle-only
+        // rule as `send`: answer target_busy, never queue the pick for "later".
+        if (mgr.isBusy(id)) return send(res, 409, targetBusyBody(id, false));
+        try {
+          const info = await mgr.setModel(id, modelId, { remember: body.remember === true });
+          return modelContextAnswer(id, info);
+        } catch (e) {
+          const msg = describeAcpError(e);
+          if (/no such session/.test(msg)) return send(res, 404, { error: COCKPIT_ERRORS.notFound, message: msg });
+          return send(res, 400, {
+            error: /unknown model|not found in this provider/i.test(msg) ? "unknown_model" : COCKPIT_ERRORS.badRequest,
+            message: msg,
+          });
+        }
+      }
+      if (url.pathname === CONTEXT_ROUTE && req.method === "GET") {
+        const id = url.searchParams.get("id") ?? "";
+        if (!rowOf(id)) return refuseScope(id);
+        // Same as MODEL GET: rowOf authorises, fullInfo supplies modelContextLimit for cold rows.
+        return modelContextAnswer(id, mgr.fullInfo(id) ?? rowOf(id)!);
+      }
+      if (url.pathname === CONTEXT_ROUTE && req.method === "POST") {
+        const body = await readJson(req).catch(() => null);
+        if (!body) return send(res, 400, { error: COCKPIT_ERRORS.badRequest, message: "malformed JSON body" });
+        const id = String(body.id ?? "");
+        if (!id) return send(res, 400, { error: COCKPIT_ERRORS.badRequest, message: "id is required" });
+        // `null` is --auto (clear); anything that is not one of the three tiers is refused here AND
+        // in the CLI — the server must stay safe for a raw REST caller that never ran our CLI.
+        const raw = body.budget;
+        if (raw !== null && !CONTEXT_TIERS.some((t) => t === raw)) return badBudget(raw);
+        if (!rowOf(id)) return refuseScope(id);
+        if (mgr.isBusy(id)) return send(res, 409, targetBusyBody(id, false));
+        try {
+          const info = mgr.setContextLimit(id, raw as number | null, raw === null ? { forgetModel: true } : { remember: true });
+          return modelContextAnswer(id, info);
+        } catch (e) {
+          const msg = String((e as Error)?.message ?? e);
+          if (/no such session/.test(msg)) return send(res, 404, { error: COCKPIT_ERRORS.notFound, message: msg });
+          return send(res, 400, { error: COCKPIT_ERRORS.badRequest, message: msg });
+        }
       }
       if (url.pathname === "/api/cockpit/messages" && req.method === "GET") {
         const id = url.searchParams.get("id") ?? "";
@@ -3108,10 +3180,12 @@ function attachmentOf(filePath: string): string {
 
 /** 忙的出口只有两条（#93-1）：稍后重试，或者确认要抢占话头。只回一个 `target_busy` 码，调用方
  *  （多数是另一个 agent）只会盲试 —— 实测连试 11 次。文案是给人/给模型读的，所以写全。 */
-const targetBusyBody = (to: string): Record<string, unknown> => ({
+const targetBusyBody = (to: string, interruptible = true): Record<string, unknown> => ({
   error: COCKPIT_ERRORS.targetBusy,
-  message: `目标会话 ${to} 正在跑一个回合。要么稍后重试；要么确认要抢占话头，重发这条时加 --interrupt。`,
-  hint: "retry_later | resend with --interrupt to take the floor",
+  message: interruptible
+    ? `目标会话 ${to} 正在跑一个回合。要么稍后重试；要么确认要抢占话头，重发这条时加 --interrupt。`
+    : `目标会话 ${to} 正在跑一个回合。请稍后重试；这个动作不支持抢占，重复发送也不会排队。`,
+  hint: interruptible ? "retry_later | resend with --interrupt to take the floor" : "retry_later",
 });
 
 /** 面板操作哪个 hermes 目标：`?backend=<id>` 指定，否则第一个 kind=hermes 的 backend 行。
