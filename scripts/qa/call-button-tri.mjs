@@ -117,6 +117,15 @@ const ev = async (expr, to = 30000) => {
   if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? "eval failed");
   return r.result.value;
 };
+/** Physical right Option: code=/location=2 distinguish it from left Option (both report key=Alt). */
+const rightOption = (type, extra = {}) => send("Input.dispatchKeyEvent", {
+  type, key: "Alt", code: "AltRight", windowsVirtualKeyCode: 18, location: 2, ...extra,
+});
+const tapRightOption = async () => {
+  await rightOption("keyDown");
+  await sleep(60);                          // < 250ms = short press, before the hold timer
+  await rightOption("keyUp");
+};
 async function click(selector) {
   const box = await ev(`(() => { const el = document.querySelector(${JSON.stringify(selector)});
     if (!el) return null; el.scrollIntoView({ block: 'center' });
@@ -197,14 +206,22 @@ try {
   check("idle: the left button says 开始说话", f.btns[0]?.text === "开始说话", JSON.stringify(f.btns[0]));
   check("idle: the right button is still 按住说话 (unchanged)", f.btns[1]?.text === "按住说话", JSON.stringify(f.btns[1]));
   check("idle: the hint says how the mic opens", /开始说话|按住圆球/.test(f.hint ?? ""), String(f.hint));
+  check("idle: the hint no longer promises the Space shortcut", /快捷键/.test(f.hint ?? "") && !/空格/.test(f.hint ?? ""), String(f.hint));
   check("both buttons keep their thumb size", f.btns.every((b) => b.w >= 44 && b.h >= 44), JSON.stringify(f.btns.map((b) => [b.w, b.h])));
+  await send("Input.dispatchKeyEvent", { type: "keyDown", key: " ", code: "Space", windowsVirtualKeyCode: 32, text: " " });
+  await send("Input.dispatchKeyEvent", { type: "keyUp", key: " ", code: "Space", windowsVirtualKeyCode: 32 });
+  await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Control", code: "ControlLeft", windowsVirtualKeyCode: 17 });
+  await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Control", code: "ControlLeft", windowsVirtualKeyCode: 17 });
+  await sleep(300);
+  f = await ev(FLOOR);
+  check("Space and Ctrl no longer open the mic in a call", f.btns[0]?.text === "开始说话" && f.phase === "idle", JSON.stringify({ t: f.btns[0]?.text, p: f.phase }));
   await shot("call-button-tri-1-idle");
 
   // ---- 1b. 语音打断退役（2026-11-21）：这一排只有关键词 / 按键两档，设置里也没有放回来的钩子 ---
   const modesRow = () => ev(`(() => { const b = document.querySelector('.call-modes');
     return b ? [...b.querySelectorAll('.call-mode-btn')].map((x) => x.textContent.trim()) : null; })()`);
-  check("只有两档：这一排只剩「关键词打断 / 按键打断」，语音打断不再出现",
-    JSON.stringify(await modesRow()) === JSON.stringify(["关键词打断", "按键打断"]), JSON.stringify(await modesRow()));
+  check("只有两档：这一排只剩「按键打断 / 关键词打断」，语音打断不再出现",
+    JSON.stringify(await modesRow()) === JSON.stringify(["按键打断", "关键词打断"]), JSON.stringify(await modesRow()));
   await click(".call-gear");
   await sleep(500);
   check("通话设置里不再有「在通话页显示语音打断」的勾选框",
@@ -215,12 +232,12 @@ try {
   await click(".call-sheet-x");
   await sleep(400);
 
-  // ---- 2. 点「开始说话」：真开麦 + 文案变「结束」 -------------------------------------------
+  // ---- 2. 短按右 Option：等同点「开始说话」—— 真开麦 + 文案变「结束」 -----------------------
   await ev(`window.__asFeed = { level: 0.45, text: '这是我说的一句话', interim: '' }; true`);
-  await click(".call-floor-row .call-floor.is-take");
+  await tapRightOption();
   await sleep(900);
   f = await ev(FLOOR);
-  check("after one click the left button says 结束", f.btns[0]?.text === "结束", JSON.stringify(f.btns[0]));
+  check("after one short right-Option tap the left button says 结束", f.btns[0]?.text === "结束", JSON.stringify(f.btns[0]));
   check("…and the button is marked pressed (this is the operator's own listening turn)",
     f.btns[0]?.pressed === "true", String(f.btns[0]?.pressed));
   check("…and the call is listening, not dead (the 点完没反应 bug)",
@@ -229,15 +246,17 @@ try {
   check("…and the hint, when it is on screen, is the one for this state",
     f.hint === null || /结束/.test(f.hint), String(f.hint));
 
-  // ---- 2b. 点按收音进行中误触空格（review 第 2 条：半句话消失的竞态） ------------------------
-  // 旧代码：keydown 走 pttStart（清掉 manual、抢话筒），keyup 的 <150ms 分支再 cancel + 回到 listening，
-  // 这一轮就没了。现在按键模式在 manual 进行中完全不看空格。
-  await send("Input.dispatchKeyEvent", { type: "keyDown", key: " ", code: "Space", windowsVirtualKeyCode: 32, text: " " });
+  // ---- 2b. 按住快捷键时夹别的键（Option+E 死键 / 组合键）：取消这次，不结束本轮 ------------
+  // 旧代码里 Space 误触会在 manual 进行中抢话筒；现在快捷键默认右 Option，短按本身就是合法的
+  // 「结束」，所以真正的误触判据是**按住期间夹了另一个键**——那必须整段作废。
+  await rightOption("keyDown");
   await sleep(60);
-  await send("Input.dispatchKeyEvent", { type: "keyUp", key: " ", code: "Space", windowsVirtualKeyCode: 32 });
+  await send("Input.dispatchKeyEvent", { type: "keyDown", key: "e", code: "KeyE", windowsVirtualKeyCode: 69, text: "e" });
+  await sleep(50);
+  await rightOption("keyUp");
   await sleep(400);
   f = await ev(FLOOR);
-  check("点按收音时误触空格：这一轮还在（仍是「结束」，还在听）",
+  check("按住右 Option 时夹一个字母：这一轮还在（仍是「结束」，还在听）",
     f.btns[0]?.text === "结束" && f.phase === "listening", JSON.stringify({ t: f.btns[0]?.text, p: f.phase }));
   check("…也没有把半句话发出去", !/这是我说的一句话/.test(await transcript(SID)));
 
@@ -248,14 +267,14 @@ try {
     !/这是我说的一句话/.test(await transcript(SID)), "still unsent");
   check("…and nothing reached it before we even started waiting", !/这是我说的一句话/.test(before));
 
-  // ---- 4. 再点一次：结束并发出去 -------------------------------------------------------------
-  await click(".call-floor-row .call-floor.is-take");
+  // ---- 4. 再短按一次右 Option：结束并发出去（和点「结束」同一条路） -------------------------
+  await tapRightOption();
   let sentAt = -1;
   for (let i = 0; i < 40; i++) {
     if (/这是我说的一句话/.test(await transcript(SID))) { sentAt = i * 200; break; }
     await sleep(200);
   }
-  check("the SECOND click is the send: the sentence is on the wire", sentAt >= 0, `${sentAt}ms`);
+  check("the SECOND right-Option tap is the send: the sentence is on the wire", sentAt >= 0, `${sentAt}ms`);
   f = await ev(FLOOR);
   check("…and the left button is back to 开始说话", f.btns[0]?.text === "开始说话" || f.btns[0]?.text === "打断",
     JSON.stringify(f.btns[0]));
@@ -312,6 +331,43 @@ try {
   }
 
   await shot("call-button-tri-3-interrupt");
+
+  // ---- 6. 长按右 Option：按住说话，松开发送（与点「按住说话」圆球同语义） --------------------
+  {
+    const holdText = "这是长按快捷键说出的话";
+    check("长按前这句还没上线路", !(await transcript(SID)).includes(holdText));
+    await ev(`window.__asFeed = { level: 0.45, text: ${JSON.stringify(holdText)}, interim: '' }; true`);
+    await rightOption("keyDown");
+    await sleep(500);                         // > 250ms：越过长按阈值才开麦
+    await rightOption("keyUp");
+    let sent = false;
+    for (let i = 0; i < 40; i++) {
+      if ((await transcript(SID)).includes(holdText)) { sent = true; break; }
+      await sleep(200);
+    }
+    check("长按右 Option 松手：整句话被发出去", sent);
+  }
+
+  // ---- 7. 快捷键三段循环：它说话时短按=打断并开始收音，再短按=结束 -------------------------
+  let takeByKey = false;
+  for (let i = 0; i < 80; i++) {
+    const cur = await ev(FLOOR);
+    if (cur.btns?.[0]?.text === "打断") { takeByKey = true; break; }
+    await sleep(150);
+  }
+  check("long-hold send brings the agent back to a interruptible turn", takeByKey);
+  if (takeByKey) {
+    await tapRightOption();
+    await sleep(900);
+    f = await ev(FLOOR);
+    check("short right-Option tap while it speaks takes the floor and opens the mic",
+      f.btns[0]?.text === "结束" && f.phase === "listening", JSON.stringify({ t: f.btns[0]?.text, p: f.phase }));
+    await tapRightOption();
+    await sleep(900);
+    f = await ev(FLOOR);
+    check("the next short tap ends the listening turn instead of sending an empty prompt",
+      f.btns[0]?.text !== "结束" && f.phase !== "listening", JSON.stringify({ t: f.btns[0]?.text, p: f.phase }));
+  }
 } finally {
   console.log(`\n${pass} passed, ${fail} failed`);
   try { killGroup(proc); } catch { /* gone */ }

@@ -22,6 +22,7 @@ import {
   dictation, getVoicePrefs, loadVoiceCaps, NO_CAPS, playBlob, unlockAudio, useDictation,
   useVoicePrefs, voiceCaps, type VoiceCaps, type VoicePrefs,
 } from "./voice";
+import { VOICE_HOTKEYS, hotkeyOf } from "./voiceHotkey";
 
 /**
  * The settings surface is a category list, not one long scroll (the shape AionUi's settings menu
@@ -1822,6 +1823,17 @@ export function SettingsPage({ onClose, sessionId }: { onClose: () => void; sess
               <option value="server">服务端批量上传</option>
             </select>
           </div>
+          <div className="set-row">
+            <label>按住说话快捷键</label>
+            <select
+              className="set-select"
+              value={hotkeyOf(prefs)}
+              onChange={(e) => setPrefs({ hotkey: e.target.value as VoicePrefs["hotkey"] })}
+            >
+              {VOICE_HOTKEYS.map((h) => <option key={h.value} value={h.value}>{h.label}</option>)}
+            </select>
+          </div>
+          <p className="set-hint">聊天：短按开/停录音，长按说话、松开发送。通话：短按等于点左键（打断并开始收音 / 再短按结束发送），长按说话、松开发送。按住时夹了别的键就取消，不吞组合键；聊天输入框有焦点时修饰键仍可用、空格让位（空格只在没聚焦输入框时可用）。鼠标长按（麦克风按钮 / 输入框）始终保留。</p>
           <div className="set-row">
             <label>测试识别</label>
             <div className="set-pair">

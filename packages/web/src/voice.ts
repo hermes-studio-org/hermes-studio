@@ -41,9 +41,13 @@ export interface VoicePrefs {
   /** "auto" = the configured streaming endpoint when there is one (it is the thing the
    *  operator paid for and configured hotwords on), else the browser, else batch upload */
   stt: "auto" | "browser" | "stream" | "server";
+  /** one key holds-to-talk in the chat composer AND in a call; "off" disables the key path.
+   *  Pointer hold (mic button / composer left-button long press) is always available. */
+  hotkey?: "AltRight" | "ControlLeft" | "Space" | "off";
 }
 
 const PREFS_KEY = "hermes-studio.voice";
+const HOTKEYS = new Set(["AltRight", "ControlLeft", "Space", "off"]);
 
 const DEFAULT_PREFS: VoicePrefs = {
   autoRead: false,
@@ -55,6 +59,7 @@ const DEFAULT_PREFS: VoicePrefs = {
   lang: typeof navigator !== "undefined" && navigator.language ? navigator.language : "en-US",
   serverTts: false,
   stt: "auto",
+  hotkey: "AltRight",
 };
 
 export function loadVoicePrefs(): VoicePrefs {
@@ -67,6 +72,8 @@ export function loadVoicePrefs(): VoicePrefs {
       ...DEFAULT_PREFS,
       ...parsed,
       rate: Number.isFinite(rate) ? Math.min(2, Math.max(0.5, rate)) : DEFAULT_PREFS.rate,
+      // A stale/garbled localStorage value must not leave the key path dead or bind the wrong key.
+      hotkey: HOTKEYS.has(parsed.hotkey as string) ? parsed.hotkey : DEFAULT_PREFS.hotkey,
     };
   } catch {
     return { ...DEFAULT_PREFS };
@@ -2543,7 +2550,11 @@ export async function loadServerVoicePrefs(): Promise<void> {
       void pushVoicePrefs();
       return;
     }
-    if (PREFS_FIELDS.some((k) => prefsState[k] !== server[k])) applyVoicePrefs(server);
+    if (PREFS_FIELDS.some((k) => prefsState[k] !== server[k])) {
+      // hotkey is deliberately browser-local (not in PREFS_FIELDS / server pickPrefs): a server
+      // sync must never silently reset the operator's keyboard choice to the default.
+      applyVoicePrefs({ ...server, hotkey: prefsState.hotkey ?? "AltRight" });
+    }
   } catch {
     /* offline / not logged in: the cached copy stands */
   }

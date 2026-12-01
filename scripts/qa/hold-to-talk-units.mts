@@ -7,6 +7,7 @@
 import {
   createHoldToTalk, holdHintText, HOLD_MOVE_TOLERANCE_PX, HOLD_TO_TALK_MS, type HoldGesture,
 } from "../../packages/web/src/holdToTalk.ts";
+import { hotkeyOf, HOT_KEY_HOLD_MS, isHotkeyDown, isHotkeyUp, VOICE_HOTKEYS } from "../../packages/web/src/voiceHotkey.ts";
 
 let pass = 0, fail = 0;
 const check = (name: string, ok: boolean, detail = ""): void => {
@@ -93,6 +94,41 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
   check("手机只有麦克风那句", !/输入框/.test(holdHintText(false)) && /按住麦克风/.test(holdHintText(false)), holdHintText(false));
   check("桌面端多一句输入框长按", /输入框里长按鼠标左键/.test(holdHintText(true)), holdHintText(true));
   check("默认阈值就是 480ms（与仓里那套相同）", HOLD_TO_TALK_MS === 480, String(HOLD_TO_TALK_MS));
+}
+
+// ---- 6. 快捷键：默认右 Option，左右不混，组合键不吞 --------------------------------------
+{
+  const ev = (o: Record<string, unknown>): KeyboardEvent => o as unknown as KeyboardEvent;
+  check("没存过偏好时默认右 Option", hotkeyOf({} as Parameters<typeof hotkeyOf>[0]) === "AltRight");
+  check("设置项四个值齐全（含关闭）", VOICE_HOTKEYS.map((h) => h.value).join(",") === "AltRight,ControlLeft,Space,off");
+  check("长按阈值是 250ms", HOT_KEY_HOLD_MS === 250);
+  check("AltRight 的 keydown 被接受", isHotkeyDown(ev({ code: "AltRight", altKey: true, repeat: false }), "AltRight"));
+  check("AltLeft 不冒充右 Option", !isHotkeyDown(ev({ code: "AltLeft", altKey: true, repeat: false }), "AltRight"));
+  check("repeat 被忽略", !isHotkeyDown(ev({ code: "AltRight", altKey: true, repeat: true }), "AltRight"));
+  check("Option 组合键（带 Cmd）不吞", !isHotkeyDown(ev({ code: "AltRight", altKey: true, metaKey: true, repeat: false }), "AltRight"));
+  check("keyup 只认选中的键", isHotkeyUp(ev({ code: "AltRight", repeat: false }), "AltRight")
+    && !isHotkeyUp(ev({ code: "Space", repeat: false }), "AltRight"));
+  check("关闭后不认任何键", !isHotkeyDown(ev({ code: "AltRight", repeat: false }), "off")
+    && !isHotkeyUp(ev({ code: "AltRight", repeat: false }), "off"));
+}
+
+// ---- 7. 服务端设置同步不能把浏览器本地快捷键重置回默认 -------------------------------------
+{
+  const store = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); } },
+  });
+  const globalFields = { speakMode: "off", voiceURI: "", rate: 1.5, lang: "en-US", serverTts: false, stt: "auto" };
+  Object.defineProperty(globalThis, "fetch", {
+    configurable: true,
+    value: async () => ({ ok: true, json: async () => ({ prefs: globalFields, prefsDefaults: { ...globalFields, rate: 1 } }) }),
+  });
+  const v = await import("../../packages/web/src/voice.ts");
+  v.updateVoicePrefs({ hotkey: "Space" });
+  await v.loadServerVoicePrefs();
+  check("服务端同步保留本地选的空格快捷键", v.getVoicePrefs().hotkey === "Space", String(v.getVoicePrefs().hotkey));
+  check("服务端同步仍然拉到了改过的全局字段", v.getVoicePrefs().rate === 1.5, String(v.getVoicePrefs().rate));
 }
 
 console.log(`\nhold-to-talk-units: ${pass} passed, ${fail} failed`);

@@ -52,6 +52,7 @@ import { DictLevel } from "./DictLevel";
 import { describeSpeakable } from "./speakable";
 import { settledReplies, type SpeakMode } from "./autoRead";
 import { createHoldToTalk, finePointer, holdHintText, HOLD_HINT_KEY, type HoldToTalk } from "./holdToTalk";
+import { hotkeyAllowed, hotkeyOf, HOT_KEY_HOLD_MS, isHotkeyDown, isHotkeyUp } from "./voiceHotkey";
 import { IconActivity, IconArrowDown, IconArrowLeft, IconArrowUp, IconArchive, IconCheck, IconChevronDown, IconChevronRight, IconClose, IconCopy, IconDot, IconDotsV, IconDownload, IconEye, IconFile, IconFolder, IconFolderOpen, IconGauge, IconChip, IconFork, IconHome, IconMenu, IconMic, IconPaperclip, IconPencil, IconPhone, IconPlus, IconPower, IconRefresh, IconResume, IconSearch, IconSend, IconSettings, IconShield, IconStop, IconVolume, IconVolumeOff, IconBrain, IconUsers, IconStar, IconClock, IconWorkflow } from "./Icons";
 import { PANES, headPanes, readPair, useIdeStatus, useWide, type ViewTab } from "./panes";
 import { stripEmoTags } from "./tusMood";
@@ -5502,56 +5503,77 @@ function Composer({ v, call, tus, onCloseCall }: { v: SessionView; call: boolean
     ta.current?.focus();
   }, [dict.status, dict.text, call]);
 
-  // 按住 Ctrl 说话（#51）：手在键盘上时不必去够那个麦克风按钮。按住 Control 停一下就开始听，
-  // 松开照常走上面那条听写 → 输入框的通道落字。中间夹了别的键（Ctrl+C、Ctrl+A……）就不算说话，
-  // 所以起点有 250ms 的门。
+  // 按住快捷键说话：默认右 Option（#51 的 Ctrl / 通话的空格已按操作者拍板移除）。
+  // 短按 = 开/停切换；按住越过 HOT_KEY_HOLD_MS = 立刻开麦，松手发送。修饰键类在聊天输入框有焦点时
+  // 照样放行（单按不打字），Space 只在没聚焦输入框时可用；按住期间夹了别的键就取消，这样 Option+E
+  // 之类的组合键仍是输入法的死键，不会被抢成半句听写。
   useEffect(() => {
     if (call) return;                        // 通话中麦克风归通话
+    const key = hotkeyOf(prefs);
+    if (key === "off") return;
     let timer: number | null = null;
-    let armed = false;
+    let armed = false;                 // 长按已过阈值、录音已开
+    let tapped: number | null = null;  // 短按起点：抬起时做开/停切换
     const clear = (): void => {
       if (timer !== null) {
         window.clearTimeout(timer);
         timer = null;
       }
     };
-    const down = (e: KeyboardEvent): void => {
-      if (e.key !== "Control") {
-        if (timer !== null) clear();         // 组合键：这不是按住说话
-        return;
+    const cancel = (): void => {
+      clear();
+      tapped = null;
+      if (armed) {
+        armed = false;
+        if (dictation.owns("chat")) dictation.stop();
       }
-      if (e.repeat || timer !== null || armed) return;
-      if (document.activeElement !== ta.current) return;
+    };
+    const down = (e: KeyboardEvent): void => {
+      if (e.repeat) return;
+      if (e.code !== key) { cancel(); return; }   // 组合键：这不是按住说话
+      if (!isHotkeyDown(e, key)) return;
+      if (document.activeElement !== ta.current && key !== "Space") return;
+      if (!hotkeyAllowed(e.target, key, "chat")) return;
+      e.preventDefault();
+      if (timer !== null || armed || tapped !== null) return;
+      tapped = Date.now();
       timer = window.setTimeout(() => {
         timer = null;
         armed = true;
         dictation.cancel();
         void dictation.start(prefs, v.info.id);
         hintOnce();
-      }, 250);
+      }, HOT_KEY_HOLD_MS);
     };
     const up = (e: KeyboardEvent): void => {
-      if (e.key !== "Control") return;
-      clear();
-      if (!armed) return;
-      armed = false;
-      if (dictation.owns("chat")) dictation.stop();
-    };
-    const blur = (): void => {
+      if (!isHotkeyUp(e, key)) return;
       clear();
       if (armed) {
         armed = false;
         if (dictation.owns("chat")) dictation.stop();
+        return;
+      }
+      const wasTapped = tapped !== null;
+      tapped = null;
+      if (!wasTapped) return;
+      // 短按 = 抬手时还没越过长按阈值；不按停顿猜句子什么时候结束，人自己决定。
+      const snap = dictation.getSnapshot();
+      if (dictation.owns("chat") && (snap.status !== "idle" || snap.text)) {
+        dictation.stop();
+      } else {
+        dictation.cancel();
+        void dictation.start(prefs, v.info.id);
+        hintOnce();
       }
     };
     window.addEventListener("keydown", down);
     window.addEventListener("keyup", up);
-    window.addEventListener("blur", blur);
+    window.addEventListener("blur", cancel);
     return () => {
-      clear();
+      cancel();
       window.removeEventListener("keydown", down);
       window.removeEventListener("keyup", up);
-      window.removeEventListener("blur", blur);
+      window.removeEventListener("blur", cancel);
     };
   }, [call, prefs, v.info.id]);
 
@@ -5660,7 +5682,7 @@ function Composer({ v, call, tus, onCloseCall }: { v: SessionView; call: boolean
   const listening = dict.status === "listening" || dict.status === "recording" || dict.status === "requesting";
 
   // ---- 按住说话 (issue #82) ---------------------------------------------------
-  // 语音输入原来只有「按住 Ctrl」一条路，鼠标/触控板用户走不到：聊天页那颗麦克风是点击切换，
+  // 语音输入的键盘通道默认右 Option，鼠标/触控板用户走不到：聊天页那颗麦克风是点击切换，
   // 要两次点击。这里给它补指针等价物：按住按钮 or 在输入框里按住左键，松手就是「我说完了」。
   // 短按仍然是原来的点击切换（`pressFired` 那套语义），别让老用法消失。
   const [holdHint, setHoldHint] = useState("");
@@ -5700,7 +5722,7 @@ function Composer({ v, call, tus, onCloseCall }: { v: SessionView; call: boolean
       },
     });
   }
-  // 输入框里长按左键那一路（P1）：只有 focus 已经在框里才 arm，与按住 Ctrl 同一前提。
+  // 输入框里长按左键那一路（P1）：只有 focus 已经在框里才 arm，与快捷键通道同一前提。
   // 位移超阈值 / 出现选区 → 放弃本次手势，让原生拖选照常工作。
   const areaHold = useRef<HoldToTalk | null>(null);
   const areaArmed = useRef(false);
@@ -6030,7 +6052,7 @@ function Composer({ v, call, tus, onCloseCall }: { v: SessionView; call: boolean
             rows={1}
             className={tokenLive ? "tokenized" : undefined}
             value={text}
-            /* 输入框里按住左键 = 按住说话 (issue #82 P1)。只在 focus 已经在框里（与 Ctrl 通道同一前提）、
+            /* 输入框里按住左键 = 按住说话 (issue #82 P1)。只在 focus 已经在框里（与快捷键通道同一前提）、
                且是鼠标/笔的时候 arm；**不 preventDefault**（点一下把光标放到某个字中间必须照旧可用），
                拖选靠位移阈值和 selectionchange 让位。 */
             onPointerDown={(e) => {
@@ -6278,7 +6300,7 @@ function Composer({ v, call, tus, onCloseCall }: { v: SessionView; call: boolean
             <span className="head-spacer" />
             <button
               className={`icon-btn ${listening ? "on rec dict-mic" : ""}`}
-              title={dict.error ? dict.error : listening ? "stop dictation（或松开 Ctrl）" : "dictate a prompt（按压住说话 / 按住 Ctrl）"}
+              title={dict.error ? dict.error : listening ? "stop dictation（松开快捷键）" : "dictate a prompt（按住快捷键说话）"}
               aria-label="dictate"
               ref={micBtnRef}
               onPointerDown={(e) => {
@@ -6777,7 +6799,7 @@ function StartPage({ cwd: initialCwd, onClose, onSubmit, showAttachments = true,
                 {/* Dictation: the same control, and it needs no session to record into this box. */}
                 <button
                   className={`icon-btn ${listening ? "on rec dict-mic" : ""}`}
-                  title={dict.error ? dict.error : listening ? "stop dictation（或松开 Ctrl）" : "dictate a prompt（或按住 Ctrl 说话）"}
+                  title={dict.error ? dict.error : listening ? "stop dictation（松开快捷键）" : "dictate a prompt（按住快捷键说话）"}
                   aria-label="dictate"
                   ref={micBtnRef}
                   onClick={() => {

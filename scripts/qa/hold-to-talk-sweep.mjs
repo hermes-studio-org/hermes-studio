@@ -84,7 +84,7 @@ const ev = async (expr, to = 25000) => {
 };
 
 const STUB = `(() => {
-  try { localStorage.setItem("agentus.voice", JSON.stringify({ serverTts: false, rate: 1, lang: "zh-CN", autoRead: false, stt: "browser" })); } catch {}
+  try { localStorage.setItem("hermes-studio.voice", JSON.stringify({ serverTts: false, rate: 1, lang: "zh-CN", autoRead: false, stt: "browser" })); } catch {}
   // 一个永远不会自己结束的"识别器"：这一轮关心的是**手势有没有接到收音入口**，不是识别质量。
   // 用浏览器那条通道（stt: "browser"）是为了不必依赖这台实例上有 ASR 端点。
   window.__recStarts = 0;
@@ -115,12 +115,23 @@ await sleep(2200);
 const box = async (sel) => ev(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); if (!el) return null; const r = el.getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; })()`);
 const press = (x, y, type = "mousePressed") => send("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1, pointerType: "mouse" });
 const move = (x, y) => send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "left", buttons: 1, pointerType: "mouse" });
+/** Physical right Option: code + location=2, distinct from left Option (both report key=Alt). */
+const rightOption = (type, extra = {}) => send("Input.dispatchKeyEvent", {
+  type, key: "Alt", code: "AltRight", windowsVirtualKeyCode: 18, location: 2, ...extra,
+});
+const tapRightOption = async () => {
+  await rightOption("keyDown");
+  await sleep(60);                          // < 250ms = short press
+  await rightOption("keyUp");
+};
 const chip = async () => ev(`(() => { const c = document.querySelector(".dict-chip"); return c ? c.textContent.replace(/\\s+/g, " ").trim() : ""; })()`);
 const hint = async () => ev(`(() => { const c = document.querySelector('[data-hold-hint]'); return c ? c.textContent.replace(/\\s+/g, " ").trim() : ""; })()`);
 
 const MIC = '.composer .icon-btn[aria-label="dictate"]';
 const micPos = await box(MIC);
 check("the session composer's microphone button is on screen", Boolean(micPos), JSON.stringify(micPos));
+const micTitle = await ev(`document.querySelector(${JSON.stringify(MIC)})?.title ?? ''`);
+check("the mic tooltip advertises the configurable key, not Ctrl", /快捷键/.test(micTitle) && !/Ctrl/.test(micTitle), micTitle);
 
 // ---- 1. 按住麦克风：够久就开始收音
 await press(micPos.x, micPos.y);
@@ -196,6 +207,70 @@ check("dragging inside the textarea does NOT start recording", (await ev("window
 const selText = await ev(`(() => { const ta = document.querySelector(".composer textarea"); ta.value = "选择这段文字"; ta.focus(); ta.setSelectionRange(0, 2); const s = window.getSelection(); return document.activeElement === ta; })()`);
 await press(taPos.x, taPos.y, "mouseReleased");
 check("selection inside the textarea survives (native drag-select untouched)", selText === true);
+await sleep(400);
+
+// ---- 7. 右 Option 快捷键（默认）：短按开/停，长按说话松手发送，组合键取消 --------------------
+await ev(`document.querySelector(".composer textarea").focus()`);
+await sleep(200);
+const beforeKey = await ev("window.__recStarts");
+await tapRightOption();                    // 短按 = 激活录音
+await sleep(500);
+check("short right-Option tap starts dictation in the composer", Boolean(await chip()) && (await ev("window.__recStarts")) === beforeKey + 1,
+  `${beforeKey} -> ${await ev("window.__recStarts")}`);
+const beforeStop = await ev("window.__recStops");
+await tapRightOption();                    // 再短按 = 停止发送
+await sleep(500);
+check("a second short tap stops dictation", (await ev("window.__recStops")) === beforeStop + 1,
+  `${beforeStop} -> ${await ev("window.__recStops")}`);
+await sleep(500);
+
+const beforeHold = await ev("window.__recStarts");
+await rightOption("keyDown");
+await sleep(500);                          // > 250ms
+check("holding right Option starts dictation", Boolean(await chip()) && (await ev("window.__recStarts")) === beforeHold + 1);
+const beforeHoldStop = await ev("window.__recStops");
+await rightOption("keyUp");
+await sleep(500);
+check("releasing right Option stops dictation", (await ev("window.__recStops")) === beforeHoldStop + 1);
+await sleep(500);
+
+const beforeCombo = await ev("window.__recStarts");
+await rightOption("keyDown");
+await sleep(60);
+await send("Input.dispatchKeyEvent", { type: "keyDown", key: "e", code: "KeyE", windowsVirtualKeyCode: 69, text: "e" });
+await rightOption("keyUp");
+await sleep(400);
+check("right Option + another key is not treated as hold-to-talk", (await ev("window.__recStarts")) === beforeCombo,
+  `${beforeCombo} -> ${await ev("window.__recStarts")}`);
+
+// 旧键不再默认触发：Ctrl / 空格 都不该开麦（即使焦点在聊天输入框里）。
+await ev(`document.querySelector(".composer textarea").focus()`);
+await sleep(150);
+const beforeOld = await ev("window.__recStarts");
+await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Control", code: "ControlLeft", windowsVirtualKeyCode: 17 });
+await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Control", code: "ControlLeft", windowsVirtualKeyCode: 17 });
+await send("Input.dispatchKeyEvent", { type: "keyDown", key: " ", code: "Space", windowsVirtualKeyCode: 32, text: " " });
+await send("Input.dispatchKeyEvent", { type: "keyUp", key: " ", code: "Space", windowsVirtualKeyCode: 32 });
+await sleep(400);
+check("Ctrl and Space no longer start dictation", (await ev("window.__recStarts")) === beforeOld,
+  `${beforeOld} -> ${await ev("window.__recStarts")}`);
+
+// ---- 8. 设置页：默认右 Option，四个选项齐全，关掉后写进浏览器偏好 --------------------------
+await ev(`document.querySelector('.rail-gear')?.click()`);
+await sleep(600);
+await ev(`[...document.querySelectorAll('.set-nav-cat')].find(b => b.textContent.trim() === '语音')?.click()`);
+await sleep(400);
+const hotkeySelect = `[...document.querySelectorAll('#set-browser .set-row')].find(r => r.querySelector('label')?.textContent.includes('按住说话快捷键'))?.querySelector('select')`;
+const hk = await ev(`(() => { const row = [...document.querySelectorAll('#set-browser .set-row')].find(r => r.querySelector('label')?.textContent.includes('按住说话快捷键')); const s = row?.querySelector('select'); return s ? { value: s.value, options: [...s.options].map(o => o.value), hint: row?.nextElementSibling?.textContent ?? '' } : null; })()`);
+check("设置页有快捷键项，默认右 Option", hk?.value === "AltRight", JSON.stringify(hk?.value));
+check("…四个选项含关闭", hk?.options.join(",") === "AltRight,ControlLeft,Space,off", JSON.stringify(hk?.options));
+check("…提示写明短按/长按与鼠标保留", /短按/.test(hk?.hint ?? "") && /长按/.test(hk?.hint ?? "") && /鼠标长按/.test(hk?.hint ?? ""), hk?.hint ?? "");
+await ev(`(() => { const s = ${hotkeySelect}; if (!s) return false; s.value = 'off'; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+await sleep(300);
+check("…选择关闭写进偏好", (await ev(`JSON.parse(localStorage.getItem('hermes-studio.voice') || '{}').hotkey`)) === "off");
+await ev(`(() => { const s = ${hotkeySelect}; if (!s) return false; s.value = 'AltRight'; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+await sleep(300);
+await ev(`document.querySelector('button[aria-label="back"]')?.click()`);
 await sleep(400);
 
 cleanup();

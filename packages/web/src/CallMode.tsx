@@ -28,6 +28,7 @@ import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from
 import { createPortal } from "react-dom";
 import { busyNow, cockpit, type MsgView } from "./state";
 import { dictation, micEchoCancelled, micInfo, pausePlayback, playbackLevel, playbackRms, playbackWave, resumePlayback, setCallActive, speaker, useSpeaker, useVoicePrefs } from "./voice";
+import { hotkeyAllowed, hotkeyOf, HOT_KEY_HOLD_MS, isHotkeyDown, isHotkeyUp } from "./voiceHotkey";
 import { audioCtx as sfxCtx, bedAvailable, loadSfx, playCut as playCutSound, setBed, setWork, ready as sfxReadyBufs, sfxStatus, unlockAudio } from "./sfx";
 import { MiniMarkdown } from "./MiniMarkdown";
 import { turnUsageText } from "./tokens";
@@ -1553,52 +1554,80 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
     sendHeard();
   };
 
-  // ---- 空格：按住说话，轻点打断 ----------------------------------------------------------
-  // 手放在键盘上的时候，圆球离手指很远。按住空格是打电话的人最熟的手势，而「轻点一下」在通话里
-  // 只有一个意思：轮到我说了 / 你别说了。两个动作占用同一个键，用按住时长区分（<150ms = 轻点）。
-  // 正在往输入框里打字时不管 —— 那里空格就是个空格（#51）。
-  const spaceRef = useRef<{ at: number } | null>(null);
-  const keyActsRef = useRef({ pttStart, pttEnd, backToListening });
-  keyActsRef.current = { pttStart, pttEnd, backToListening };
+  // ---- 快捷键：短按 = 左键三段开关，长按 = 按住说话 ----------------------------------------
+  // 默认右 Option（空格已按操作者拍板移除）。短按跟点左键完全同语义，按当前状态决定这一步是
+  // 「打断并开始收音」还是「结束发送」；长按越过 HOT_KEY_HOLD_MS 才开麦，松手发送。按住期间夹了
+  // 别的键就取消，Option+E 之类仍是输入法的死键，不会被当成半句话。
+  const keyRef = useRef<{ at: number; armed: boolean; code: string } | null>(null);
+  const hotkeyRef = useRef(hotkeyOf(prefs));
+  const hotkeyStateRef = useRef({ canTake: false, dictating: false });
+  hotkeyRef.current = hotkeyOf(prefs);
+  const keyActsRef = useRef({ pttStart, pttEnd, manualStart, manualStop, bargeIn, sendHeard, backToListening });
+  keyActsRef.current = { pttStart, pttEnd, manualStart, manualStop, bargeIn, sendHeard, backToListening };
   useEffect(() => {
-    const typing = (target: EventTarget | null): boolean => {
-      const el = target as HTMLElement | null;
-      if (!el || !el.tagName) return false;
-      return el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable;
+    let timer: number | null = null;
+    const clear = (): void => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+    };
+    const cancel = (): void => {
+      clear();
+      if (!keyRef.current) return;
+      const armed = keyRef.current.armed;
+      keyRef.current = null;
+      if (!armed) return;
+      pttRef.current = false;
+      setHolding(false);
+      dictation.cancel();
+      void keyActsRef.current.backToListening(false);
     };
     const down = (e: KeyboardEvent): void => {
-      if (e.code !== "Space" || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (!aliveRef.current || typing(e.target)) return;
-      e.preventDefault();            // 空格默认会滚动页面 / 按到当前聚焦的按钮
-      // 点按式收音进行中，空格完全不参与：否则误触一下，keydown 会走 pttStart（清掉 manual、抢话筒），
-      // keyup 的轻点分支再 cancel + backToListening —— 半句话就没了。这条路径的两个动作都在左键上。
-      if (cfgRef.current.interruptMode === "button" && manualRef.current) return;
-      if (spaceRef.current) return;
-      spaceRef.current = { at: Date.now() };
-      void keyActsRef.current.pttStart();
+      const key = hotkeyRef.current;
+      if (key === "off" || e.repeat) return;
+      if (e.code !== key) { cancel(); return; }   // 组合键 / 别的键落下：这次按住作废
+      if (!isHotkeyDown(e, key) || !aliveRef.current) return;
+      if (!hotkeyAllowed(e.target, key, "call")) return;
+      e.preventDefault();
+      if (keyRef.current) return;
+      keyRef.current = { at: Date.now(), armed: false, code: e.code };
+      timer = window.setTimeout(() => {
+        timer = null;
+        if (!keyRef.current || keyRef.current.armed) return;
+        // 设置可能在按住途中改成 off/别的键：这次手势直接作废，不留下没收的 PTT。
+        if (hotkeyRef.current === "off" || hotkeyRef.current !== keyRef.current.code) { cancel(); return; }
+        keyRef.current.armed = true;
+        void keyActsRef.current.pttStart();
+      }, HOT_KEY_HOLD_MS);
     };
     const up = (e: KeyboardEvent): void => {
-      if (e.code !== "Space" || !spaceRef.current) return;
-      const held = Date.now() - spaceRef.current.at;
-      spaceRef.current = null;
+      if (!keyRef.current) return;
+      const pressed = keyRef.current.code;
+      if (!isHotkeyUp(e, pressed)) return;
+      const { armed } = keyRef.current;
+      keyRef.current = null;
+      clear();
       e.preventDefault();
-      if (held < 150) {
-        // 刚按下就松开 = 没说任何话。打断这件事 pttStart 已经做了（停播 + 取消回合），所以这里**不再**
-        // 走 tapOrb：在已经空闲的会话上再发一次 cancel 会留下一个待生效的硬打断，下一个回合会死在
-        // turn-lease 准入上（见文件顶部那条注释）。只把「轮到你说」摆回来。
-        pttRef.current = false;
-        setHolding(false);
-        dictation.cancel();
-        void keyActsRef.current.backToListening(false);
-        return;
+      if (armed) { keyActsRef.current.pttEnd(); return; }
+      // 短按跟点当前那一排的左键同语义：按键模式是三段开关；其它模式是「打断」/「说完了」。
+      if (cfgRef.current.interruptMode === "button") {
+        if (manualRef.current) keyActsRef.current.manualStop();
+        else void keyActsRef.current.manualStart();
+      } else if (hotkeyStateRef.current.canTake) {
+        void keyActsRef.current.bargeIn();
+      } else if (hotkeyStateRef.current.dictating) {
+        keyActsRef.current.sendHeard();
       }
-      keyActsRef.current.pttEnd();
     };
     window.addEventListener("keydown", down);
     window.addEventListener("keyup", up);
+    window.addEventListener("blur", cancel);
     return () => {
+      clear();
       window.removeEventListener("keydown", down);
       window.removeEventListener("keyup", up);
+      window.removeEventListener("blur", cancel);
     };
   }, []);
 
@@ -1920,10 +1949,10 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
       // 一律读 effCfg：Tus 模式把打断方式强制成 keyword，读存储值会说出与实际开麦方式相反的提示。
       : muted ? "麦克风已静音"
         : effCfg.interruptMode === "button"
-          ? manual ? "正在听你说，说完点「结束」" : "点「开始说话」，或按住圆球/空格说话"
+          ? manual ? "正在听你说，说完点「结束」" : "点「开始说话」，或按住圆球/快捷键说话"
           : (kwHint || "说点什么…"))
     : phase === "idle" ? (effCfg.interruptMode === "button"
-      ? "空闲 · 点「开始说话」，或按住圆球/空格说话"
+      ? "空闲 · 点「开始说话」，或按住圆球/快捷键说话"
       : "空闲 · 说点什么…")
     : phase === "speaking" ? (effCfg.interruptMode === "voice" ? "说一句就能打断它，点圆球也可以"
       : effCfg.interruptMode === "keyword" ? `${kwHint} · 说唤醒词打断`
@@ -1951,6 +1980,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
    *  NOT collapsed while PTT is held: replacing a button mid-press would drop the pointer and lose
    *  the hold — the held button keeps its own label (松开发送) instead. */
   const dictating = phase === "listening" && !holding && heard.trim().length > 0;
+  hotkeyStateRef.current = { canTake, dictating };
   /** One definition, two states: the same DOM node must survive a press (see above). */
   const pttButton = (
     <button
