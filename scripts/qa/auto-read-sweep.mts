@@ -9,6 +9,7 @@
 //
 //   node_modules/.bin/tsx scripts/qa/auto-read-sweep.mts
 import { settledReplies, AUTO_READ_FRESH_MS } from "../../packages/web/src/autoRead";
+import { shouldAutoRead } from "../../packages/web/src/voice";
 import { createSpeakQueue } from "../../packages/web/src/speakQueue";
 
 let pass = 0;
@@ -104,6 +105,23 @@ check(
   "exactly at the freshness edge is still fresh",
   settledReplies(view([user("u1", "x"), agent("a1", "y")], { lastAt: NOW - AUTO_READ_FRESH_MS }), NOW)?.length === 1,
 );
+
+// ---- the cold-slot reply-on-done replay: same text, NEW anon@N key ----------------------------
+// The wake rebuilds the whole transcript; an id-less row gets a fresh anon@N key, so the key guard
+// alone cannot see that the paragraph was already read before the rebuild. `shouldAutoRead` must
+// also remember the SPOKEN TEXT (after stripEmoTags) and refuse the replayed copy.
+{
+  const replayText = "回推前最后一条输出-0350-replay";
+  const first = shouldAutoRead("anon@2", `[emo:happy] ${replayText}`, true, true);
+  check("replay fixture: the original paragraph is read once", first);
+  const afterReplay = settledReplies(view([user("u1", "继续"), agent("anon@7", replayText)]), NOW);
+  check("replay fixture: settledReplies sees the rebuilt id-less row", afterReplay?.length === 1
+    && afterReplay[0].key === "anon@7" && afterReplay[0].text === replayText, JSON.stringify(afterReplay));
+  check("after a full replay renumbers the old row, its text is NOT read again",
+    afterReplay !== null && shouldAutoRead(afterReplay[0].key, afterReplay[0].text, true, true) === false);
+  check("a genuinely new paragraph after the replay is still read",
+    shouldAutoRead("a-new", "这是一条全新的答复-0350", true, true) === true);
+}
 
 // ---- the queue: never cut what is playing, keep only the newest waiting segment ---------------
 // The operator's rule: 1 is being read aloud; 2 and 3 arrive while 1 is still playing; when 1 ends,
