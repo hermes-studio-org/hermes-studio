@@ -12,6 +12,7 @@
 // (the early-dev isolation guard is gone).
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { IconClose } from "./Icons";
 import { cockpit, type BackendInspect, type BackendInput, type BackendView } from "./state";
 
 const EMPTY: BackendInput = {
@@ -129,7 +130,40 @@ function HandshakeLine({ row }: { row: BackendView }): JSX.Element | null {
   );
 }
 
-export function BackendsPanel(): JSX.Element {
+/** 重启确认框。明确说清「共用 gateway」——按钮挂在某一行上，但重启的不是那一行。 */
+function GatewayConfirmModal({ row, onCancel, onConfirm }: {
+  row: BackendView; onCancel: () => void; onConfirm: () => void;
+}): JSX.Element {
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null;
+    cancelRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onCancel(); };
+    window.addEventListener("keydown", onKey);
+    return () => { window.removeEventListener("keydown", onKey); opener?.focus(); };
+  }, [onCancel]);
+  return (
+    <div className="modal-bg" onClick={onCancel}>
+      <div className="modal narrow" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="确认重启 Gateway">
+        <div className="modal-head">
+          <h3>确认重启 Gateway</h3>
+          <button className="icon-btn" onClick={onCancel} aria-label="close"><IconClose size={13} /></button>
+        </div>
+        <p className="set-hint">
+          <b>重启的是所有 Hermes 会话共用的那个 gateway，不是只重启这一行（{row.id}）。</b>
+          <br />正在跑的回合可能被排空（最多约 60 秒）后被中断，也可能被立即中断；会话变冷，需要点 resume 恢复。
+          <br />30 秒内不可重复重启。取消不会发任何请求。
+        </p>
+        <div className="row">
+          <button ref={cancelRef} className="cancel" onClick={onCancel}>取消</button>
+          <button className="go danger" onClick={onConfirm}>确定重启</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function BackendsPanel({ authOk }: { authOk: boolean }): JSX.Element {
   const [rows, setRows] = useState<BackendView[]>([]);
   const [draft, setDraft] = useState<BackendInput | null>(null);
   const [editing, setEditing] = useState<string | null>(null); // row id being edited (null = creating)
@@ -137,6 +171,57 @@ export function BackendsPanel(): JSX.Element {
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
   const [inspect, setInspect] = useState<{ id: string; data: BackendInspect } | null>(null);
+  // ---- gateway 重启：按钮只长在 hermes 行上，但重启的是所有 Hermes 会话共用的那个 gateway ----
+  // 一次只允许一个重启在飞；状态挂在被点那一行上，不谎报成功。
+  const [gwConfirmId, setGwConfirmId] = useState<string | null>(null);
+  const [gwBusyId, setGwBusyId] = useState<string | null>(null);
+  // State updates are async; a same-frame double-click would otherwise read the stale `gwBusyId`
+  // from the closure and send two restarts. This ref is the synchronous source of truth.
+  const gwBusyRef = useRef<string | null>(null);
+  const [gwStatus, setGwStatus] = useState<{
+    id: string; phase: "restarting" | "done" | "error"; msg: string; pid: number | null;
+  } | null>(null);
+
+  const confirmGatewayRestart = useCallback(async (id: string): Promise<void> => {
+    setGwConfirmId(null);
+    if (gwBusyRef.current) return; // 双重点击 / 另一行已在跑：不再发第二个请求
+    gwBusyRef.current = id;
+    setGwBusyId(id);
+    setGwStatus({ id, phase: "restarting", msg: "gateway 正在重启，会话会短暂不可用，正在恢复…", pid: null });
+    try {
+      // 服务端只认 ?backend= 选目标；非 hermes 行拿不到有效目标，所以前端只给 hermes 行开按钮。
+      const res = await fetch(`/api/gateway/restart?backend=${encodeURIComponent(id)}`, {
+        method: "POST", credentials: "same-origin",
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean; out?: string; pid?: number; code?: string; command?: string;
+      };
+      if (res.status === 429) {
+        setGwStatus({ id, phase: "error", msg: "30 秒内不可重复重启 gateway", pid: null });
+        return;
+      }
+      if (!res.ok || !data.ok) {
+        setGwStatus({
+          id, phase: "error", pid: null,
+          msg: data.out || `重启失败（HTTP ${res.status}）${data.code ? ` · ${data.code}` : ""}`,
+        });
+        return;
+      }
+      setGwStatus({
+        id, phase: "done", pid: data.pid ?? null,
+        msg: data.command === "kickstart"
+          ? "已用兜底方式重启：正在跑的回合会立即中断，会话需点 resume 恢复。"
+          : "已优雅重启，会话会短暂不可用，正在恢复（可点 resume）。",
+      });
+    } catch (e) {
+      setGwStatus({ id, phase: "error", msg: String((e as Error)?.message ?? e), pid: null });
+    } finally {
+      gwBusyRef.current = null;
+      setGwBusyId(null);
+    }
+  }, []);
+
+  const confirmRow = gwConfirmId ? rows.find((r) => r.id === gwConfirmId) ?? null : null;
 
   const load = useCallback(async (): Promise<boolean> => {
     try {
@@ -360,8 +445,26 @@ export function BackendsPanel(): JSX.Element {
               {(row.warnings ?? []).map((w, i) => <div key={i} className="hint-warn">{w}</div>)}
               <HealthLine row={row} />
               <HandshakeLine row={row} />
+              {gwStatus?.id === row.id ? (
+                <span data-testid="gateway-restart-status" className={`gw-status ${gwStatus.phase}`}>
+                  {gwStatus.msg}{gwStatus.pid ? `（新 PID ${gwStatus.pid}）` : ""}
+                </span>
+              ) : null}
             </div>
             <div className="be-row-actions">
+              {row.kind === "hermes" ? (
+                <button
+                  type="button"
+                  data-testid="gateway-restart"
+                  className="set-mini danger"
+                  disabled={!authOk || Boolean(gwBusyId)}
+                  title={authOk ? "重启所有 Hermes 会话共用的 gateway（需二次确认，不是只重启这一行）" : "请先登录"}
+                  aria-label={`重启所有 Hermes 会话共用的 gateway（后端 ${row.id}，需二次确认）`}
+                  onClick={() => { setGwStatus(null); setGwConfirmId(row.id); }}
+                >
+                  {gwBusyId === row.id ? "重启中…" : "重启 gateway"}
+                </button>
+              ) : null}
               <button className="set-mini" onClick={() => void probe(row)} disabled={busy === `probe:${row.id}`}>
                 {busy === `probe:${row.id}` ? "探测中…" : "探测"}
               </button>
@@ -572,6 +675,17 @@ export function BackendsPanel(): JSX.Element {
                 </div>
               </div>
             </div>,
+            document.body,
+          )
+        : null}
+
+      {confirmRow
+        ? createPortal(
+            <GatewayConfirmModal
+              row={confirmRow}
+              onCancel={() => setGwConfirmId(null)}
+              onConfirm={() => void confirmGatewayRestart(confirmRow.id)}
+            />,
             document.body,
           )
         : null}
