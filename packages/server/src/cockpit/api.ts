@@ -177,6 +177,12 @@ export function capabilities(sendEnabled: boolean): Record<string, unknown> {
       { name: "workflow node transcript", args: ["<instanceId>", "[--tail N]"], returns: "raw StoredMessage[] replay of the instance's shared session (default 2000 tail, max 5000), with sessionId and hasOlder. For an existing instance whose session is not created yet, answers 200 with no_session:true and an empty replay — NOT instance_not_found" },
       { name: "workflow node approve", args: ["<instanceId>", "<nodeId>", "[--comment <text>]", "[--decision-id <id>]"], returns: "pass an awaiting_gate node: node becomes done, instance goes back to running and advances. decisionId is echoed in the response; pass it back via --decision-id on a retry to get an idempotent answer (a fresh id on an already-decided node answers not_awaiting_gate)" },
       { name: "workflow node reject", args: ["<instanceId>", "<nodeId>", "[--reason <text>]", "[--mode rerun|terminate]", "[--decision-id <id>]"], returns: "reject an awaiting_gate node. --mode rerun (default) feeds the reason back into this node and re-runs it; --mode terminate skips all pending nodes and rejects the whole instance (reason optional). decisionId is echoed in the response; pass it back via --decision-id on a retry to get an idempotent answer" },
+
+      // ---- 语音识别热词（ASR hotwords，纠正识别错的词）（0.35.0）—— agent 可读写 ----
+      { name: "voice-hotwords list", args: ["[--session <id>]", "[--effective]"], returns: "manage speech recognition (ASR) voice hotwords — correct words the recogniser gets wrong. Lists the FIXED ASR hotwords: `fixed` is the stored string array and is ALWAYS returned; it is the CAS token for add/remove/set. --effective adds the exact `words[]` [{word,weight,origin}] the next ASR request would carry, plus `dynamic[]`, `contextTurns` and `context` mined from the session transcript. Read this before a write" },
+      { name: "voice-hotwords add", args: ["<词|词=权重>…", "[--file <path>]", "[--dry-run]", "[--replace]"], returns: "manage speech recognition (ASR) voice hotwords — correct words the recogniser gets wrong by adding fixed words to the ASR vocabulary. Words come from positional args, --file (one per line), or stdin (when neither args nor --file are given); an `@path` is read as a file ONLY if that file really exists, otherwise it is a literal word. Weight 1..5 or 50 (super-hotword), default 4; at most 60 chars; deduped case-insensitively. Idempotent by default (a word already present → added:0); --replace allows changing an existing word's weight. Prints before -> after plus added/removed/duplicates. --dry-run prints the change WITHOUT writing. CAS: GET first then PUT with `expected`; a concurrent settings-page write answers code:conflict (no silent retry). OPEN TO AGENTS — no operator-only gate" },
+      { name: "voice-hotwords remove", args: ["<词>…", "[--file <path>]", "[--dry-run]"], returns: "manage speech recognition (ASR) voice hotwords — correct words the recogniser gets wrong by removing fixed words BY NAME (weight ignored) and reporting `removed`. Same word sources, dedupe, CAS/conflict, --dry-run and before -> after contract as `voice-hotwords add`. OPEN TO AGENTS" },
+      { name: "voice-hotwords set", args: ["<词|词=权重>…", "[--file <path>]", "[--dry-run]"], returns: "manage speech recognition (ASR) voice hotwords — correct words the recogniser gets wrong by REPLACING the whole fixed list with the given words. Same word sources, validation, CAS/conflict, --dry-run and before -> after contract as `voice-hotwords add`. OPEN TO AGENTS" },
     ],
     truncation: {
       messages: `complete text for every returned message — no per-message character cut; truncated:false is kept only for schema compatibility. meta.chars prices what you are about to paste`,
@@ -186,6 +192,7 @@ export function capabilities(sendEnabled: boolean): Record<string, unknown> {
     auth: {
       how: "environment only: HERMES_STUDIO_COCKPIT_ENDPOINT / HERMES_STUDIO_COCKPIT_TOKEN / HERMES_STUDIO_COCKPIT_SESSION are set by the cockpit when it spawns you; HERMES_STUDIO_COCKPIT_BIN is the hermes-studio launcher itself, so every call is \"$HERMES_STUDIO_COCKPIT_BIN\" session <verb>",
       operator: "outside a session the CLI also works for the operator: it reads <DATA_DIR>/auth.token (the machine token scripts already use) and talks to HERMES_STUDIO_ENDPOINT or 127.0.0.1:HERMES_STUDIO_PORT. In that mode there is no `self`, and a rename records no author (NULL title_by = the operator).",
+      voice_hotwords: "OPEN TO AGENTS: `voice-hotwords list|add|remove|set` (speech-recognition hotwords that correct words the recogniser gets wrong) is writable with the agent cockpit token — it is not gated by the operator-only delete/archive door and there is no operator-only write gate for it.",
       rule: "never print, echo, export or pass those variables anywhere — they identify your session",
     },
     session_list: {
@@ -232,6 +239,7 @@ export function capabilities(sendEnabled: boolean): Record<string, unknown> {
         ? "ENABLED (same switch as send): `session wake <id>` starts a cold row, or `session send <id> --wake` wakes then delivers (answer carries delivered_after_wake). Rows carry `wakeable` — a cold, non-archived session. Wake sparingly: each one costs a process."
         : "DISABLED: 驾驶舱互发消息 is off; wake answers code:sends_disabled (wake+send are one intent).",
       cold_targets: "`session send` to a cold session answers code:target_cold — that is NOT a refusal of the conversation, only of the implicit process. Check `wakeable` on the row.",
+      voice_hotwords: "OPEN TO AGENTS — unlike delete/archive, all four `voice-hotwords` verbs (list/add/remove/set) are writable with the agent cockpit token. They only change speech-recognition hotwords (words the recogniser gets wrong); they never touch history or processes. Writes are CAS-checked against the settings page and answer code:conflict on a concurrent edit.",
     },
     workflow: {
       bin: "hermes-studio workflow <template|instance|node> <verb> — Agent工作流, one noun deeper than session",
@@ -262,6 +270,22 @@ export function capabilities(sendEnabled: boolean): Record<string, unknown> {
         "decisionId replay is idempotent ONLY when you pass the same --decision-id (echoed in the response); a CLI call without it generates a fresh id and a retry after a timeout will answer not_awaiting_gate",
         "node chat appends to chat[] only; output is the last agent text and is never overwritten by chat",
       ],
+    },
+    voice_hotwords: {
+      bin: "hermes-studio voice-hotwords list|add|remove|set — manage speech recognition (ASR) voice hotwords: fixed words that correct words the recogniser gets wrong (`词` or `词=权重`, weight 1..5 or 50, default 4, <=60 chars, case-insensitive dedupe)",
+      why_cockpit_routes: "/api/cockpit/voice-hotwords wraps the SAME settings.voice.hotwords the web settings page writes, so the ASR engine and both UIs read one list. The route sits behind the same loopback + token gate as the other cockpit data commands.",
+      auth: "OPEN TO AGENTS: these only bias ASR recognition — they are not history or process control, so the operator-only delete/archive gate does NOT apply. An agent cockpit token and the operator machine token both work.",
+      write_shape: {
+        route: "PUT /api/cockpit/voice-hotwords",
+        body: "{ words: string[], expected: string[], dry_run?: boolean }",
+        expected: "the `fixed` array from GET — REQUIRED; the server answers code:conflict (409) if it no longer matches (no silent retry)",
+        normalization: "server-side normalizeFixedHotwords is the single source: trim, weight 1..5 or >=50 -> 50, default 4, <=60 chars, lowercase dedupe; ANY invalid entry rejects the WHOLE batch with code:invalid_hotword + field",
+        receipt: "before -> after plus added / removed / duplicates; --dry-run prints the change without writing",
+      },
+      error_codes: {
+        malformed: ["bad_request", "invalid_hotword"],
+        conflict: ["conflict"],
+      },
     },
     discipline: [
       "read before you assert: call `context` instead of trusting your memory of another session",
@@ -649,4 +673,8 @@ export const COCKPIT_ERRORS = {
   badRequest: "bad_request",
   /** #125: a context budget outside the three fixed tiers (no clamp). */
   badBudget: "bad_budget",
+  /** 0.35.0: a `voice-hotwords` batch failed validation; `field` names the offending entry. */
+  invalidHotword: "invalid_hotword",
+  /** 0.35.0: a `voice-hotwords` write lost its compare-and-swap race with the settings page. */
+  conflict: "conflict",
 } as const;

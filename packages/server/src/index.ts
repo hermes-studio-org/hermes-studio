@@ -32,7 +32,7 @@ import { createFrameGate } from "./ws-order.js";
 import * as ide from "./ide/proxy.js";
 import { terms } from "./term.js";
 import { VoiceError, listVoiceModels, setHotwordSource, synthesize, transcribe, voiceCapabilities } from "./voice.js";
-import { dictationContext, hotwordsFor, vocabularyOf } from "./hotwords.js";
+import { dictationContext, hotwordsFor, normalizeFixedHotwords, vocabularyOf } from "./hotwords.js";
 import { DashscopeTtsConnection, openDashscopeStream, summarizeForSpeech, summaryReasoningEffort } from "./dashscope.js";
 import { bridgeTitle, buildBridgeEnvelope } from "./bridge.js";
 import {
@@ -1201,6 +1201,81 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const sendOk = sendAllowed(agentSettings().cockpitSend);
       if (url.pathname === "/api/cockpit/capabilities" && req.method === "GET") {
         return send(res, 200, capabilities(sendOk));
+      }
+      // ---- 语音识别热词（ASR hotwords）的 CLI 数据面（0.35.0）----
+      // 和网页设置页写同一份 settings.voice.hotwords，ASR 引擎只读这一处。放在 cockpit 闸门内，
+      // 但与 send / delete / archive 不同：热词只影响识别（纠正识别错的词），agent 可读写。
+      if (url.pathname === "/api/cockpit/voice-hotwords") {
+        const sp = url.searchParams;
+        const sid = sp.get("sessionId") || undefined;
+        const effective = sp.get("effective") === "1" || sp.get("effective") === "true";
+        const fixed = getSettings().voice.hotwords;
+        if (req.method === "GET") {
+          if (!effective) return send(res, 200, { schema_version: COCKPIT_SCHEMA_VERSION, fixed });
+          const words = hotwordsFor(store, sid);
+          const context = dictationContext(store, sid);
+          return send(res, 200, {
+            schema_version: COCKPIT_SCHEMA_VERSION,
+            fixed,
+            words: words.map((h) => ({ word: h.word, weight: h.weight, origin: h.origin })),
+            dynamic: words.filter((h) => h.origin === "dynamic").map((h) => ({ word: h.word, weight: h.weight, origin: h.origin })),
+            contextTurns: context.length,
+            context: context.map((c) => ({ role: c.role, text: c.text.slice(0, 80) })),
+          });
+        }
+        if (req.method === "PUT") {
+          let body: Record<string, unknown>;
+          try {
+            body = await readJson(req);
+          } catch {
+            return send(res, 400, { error: COCKPIT_ERRORS.badRequest, code: COCKPIT_ERRORS.badRequest, message: "malformed JSON body" });
+          }
+          // `expected` is a CAS token, not a truthy value — an EMPTY fixed list must be sendable too.
+          if (!("expected" in body) || !Array.isArray(body.expected)) {
+            return send(res, 400, {
+              error: COCKPIT_ERRORS.badRequest,
+              code: COCKPIT_ERRORS.badRequest,
+              message: "expected (string[]) is required — GET first, then send the fixed array back",
+            });
+          }
+          const before = getSettings().voice.hotwords;
+          if (JSON.stringify(body.expected) !== JSON.stringify(before)) {
+            return send(res, 409, {
+              error: COCKPIT_ERRORS.conflict,
+              code: COCKPIT_ERRORS.conflict,
+              before,
+              message: "voice hotwords changed since you read them — GET again and retry",
+            });
+          }
+          let normalized: ReturnType<typeof normalizeFixedHotwords>;
+          try {
+            normalized = normalizeFixedHotwords(body.words);
+          } catch (e) {
+            const field = (e as { field?: unknown })?.field;
+            return send(res, 400, {
+              error: COCKPIT_ERRORS.invalidHotword,
+              code: COCKPIT_ERRORS.invalidHotword,
+              ...(typeof field === "string" ? { field } : {}),
+              message: String((e as Error)?.message ?? e),
+            });
+          }
+          const after = normalized.words;
+          // dry_run runs the full validation + CAS and shows the real before -> after, but never saves.
+          if (body.dry_run !== true) saveSettings({ hotwords: after });
+          return send(res, 200, {
+            schema_version: COCKPIT_SCHEMA_VERSION,
+            ok: true,
+            before,
+            after,
+            duplicates: normalized.duplicates,
+            ...(body.dry_run === true ? { dry_run: true } : {}),
+          });
+        }
+        return send(res, 405, {
+          error: COCKPIT_ERRORS.badRequest,
+          code: COCKPIT_ERRORS.badRequest,
+          message: `${req.method} is not supported on /api/cockpit/voice-hotwords`,
+        });
       }
       // Issue #84: the 主 agent is the operator's stand-in — it may hand work out even while
       // 驾驶舱互发消息 is switched OFF. Exactly ONE session can carry that role (see

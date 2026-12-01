@@ -1,6 +1,6 @@
 ---
 name: hermes-studio-cockpit
-description: "Use when you need to see other sessions in the Hermes Studio cockpit — their state, transcript, or plan — or to hand a message to one of them, or to drive Agent工作流 (templates, instances, DAG nodes, human gates). Runs as a CLI; read this before your first call."
+description: "Use when you need to see other sessions in the Hermes Studio cockpit — their state, transcript, or plan — or to hand a message to one of them, or to drive Agent工作流 (templates, instances, DAG nodes, human gates), or to manage speech recognition (ASR) voice hotwords (correct words the recogniser gets wrong). Runs as a CLI; read this before your first call."
 author: Hermes Studio
 license: MIT
 version: 1.1.0
@@ -14,7 +14,8 @@ metadata:
 
 You are running inside an Hermes Studio session, which means there is a cockpit around you: the operator's
 screen with other sessions on it. This skill is how you look at that cockpit from the inside —
-read-only, plus one gated write.
+read-only over sessions, plus one gated write (`send`), plus `voice-hotwords` (ASR hotwords that
+correct words the recogniser gets wrong), which agents may write.
 
 **Call `capabilities` before anything else.** The CLI is self-describing, and its answers are the
 contract: field names, truncation sizes, and whether `send` is currently allowed come from the
@@ -59,6 +60,37 @@ commands that are *not* about a session sit at the top level.
 
 `session list` is the cheap one: one call, one row per session, enough to answer "what is the
 operator working on besides me". Reach for `messages` only when a specific session matters.
+
+### 语音识别热词（voice-hotwords — ASR hotwords）
+
+Another top-level noun — **not** about a session. These are the fixed **speech-recognition (ASR) voice
+hotwords**: words that correct words the recogniser gets wrong (a product name it always mistranscribes,
+a person's name, a technical term). All four verbs are **OPEN TO AGENTS** — the operator-only
+delete/archive door does not apply, because writes only change the ASR vocabulary, never history or
+processes.
+
+```bash
+"$HERMES_STUDIO_COCKPIT_BIN" voice-hotwords list [--session <id>] [--effective]   # fixed[] always; --effective adds words[] / dynamic / contextTurns / context
+"$HERMES_STUDIO_COCKPIT_BIN" voice-hotwords add <词|词=权重>… [--file <path>] [--replace] [--dry-run]
+"$HERMES_STUDIO_COCKPIT_BIN" voice-hotwords remove <词>… [--file <path>] [--dry-run]
+"$HERMES_STUDIO_COCKPIT_BIN" voice-hotwords set <词|词=权重>… [--file <path>] [--dry-run]
+```
+
+- **Word sources**: positional args, `--file <path>` (one word per line), or stdin when neither args
+  nor `--file` is given. An `@path` reads a file ONLY if that file exists; otherwise it is a literal
+  word (so `@mentions` stay words). Weight is `词=权重`: `1..5` or `50` (super-hotword), default `4`;
+  a word is at most 60 chars; dedupe is case-insensitive and duplicates are reported in the receipt.
+- **Read before you write.** Every write GETs `fixed` first, computes the next list, then PUTs with
+  that array as `expected`. If the operator edits hotwords in the settings page between your GET and
+  PUT, the write is refused with `code:conflict` — nothing is overwritten and the CLI does NOT retry
+  silently. GET again, re-decide, then write.
+- **The receipt is `before -> after`** plus `added`, `removed`, `duplicates`. `add` is idempotent
+  (`added:0` for a word already present); `--replace` lets you change an existing word's weight;
+  `remove` matches by word (weight ignored); `set` replaces the whole fixed list.
+- **`--dry-run` prints the change WITHOUT writing** — check the normalised `after` before committing.
+- Any invalid entry (bad weight, empty or >60-char word) rejects the WHOLE batch with
+  `code:invalid_hotword` + `field`; a failed write is non-zero and never claims it wrote anything.
+- This is a brand-new noun: there is **no `hotwords` alias** — the old spelling returns `bad_request`.
 
 ### Agent工作流（template / instance / node）
 

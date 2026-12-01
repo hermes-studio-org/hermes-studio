@@ -30,6 +30,14 @@ const STOP = new Set([
   "using", "useful", "here", "there", "when", "what", "which", "while", "please", "thanks",
 ]);
 
+/** The ONE weight rule for every entry point: 1..5, or 50 for the super-hotword (anything >=50
+ *  collapses to 50). Kept as a single function so the ASR read path (`parseHotword`) and the CLI
+ *  write path (`normalizeFixedHotwords`) can never drift into two answers for the same word. */
+export function normalizeHotwordWeight(raw: number): number {
+  if (!Number.isFinite(raw)) return 4;
+  return raw >= 50 ? 50 : Math.min(5, Math.max(1, Math.round(raw)));
+}
+
 /** Parse "词" or "词=4" (weight 1..5, or the super-hotword 50). */
 export function parseHotword(raw: string): Hotword | null {
   const t = raw.trim();
@@ -37,10 +45,77 @@ export function parseHotword(raw: string): Hotword | null {
   const m = /^(.*?)(?:\s*=\s*(\d+))?$/s.exec(t);
   const word = (m?.[1] ?? t).trim();
   if (!word) return null;
-  let weight = Number(m?.[2] ?? 4);
-  if (!Number.isFinite(weight)) weight = 4;
-  weight = weight >= 50 ? 50 : Math.min(5, Math.max(1, Math.round(weight)));
+  const weight = normalizeHotwordWeight(Number(m?.[2] ?? 4));
   return { word, weight, origin: "fixed" };
+}
+
+/** A rejected batch names the exact entry that failed, the same `field` shape the settings validator
+ *  uses — a caller can say `words[2] is too long` instead of blaming the whole request. */
+export class HotwordValidationError extends Error {
+  constructor(public readonly field: string, message: string) {
+    super(message);
+    this.name = "HotwordValidationError";
+  }
+}
+
+export interface NormalizedHotwords {
+  words: string[];
+  duplicates: string[];
+}
+
+/**
+ * Validate and canonicalise a WHOLE batch of fixed speech-recognition (ASR) hotwords. Each entry is
+ * `词` or `词=权重`: a trimmed, non-empty word of at most 60 chars, with a weight that is a positive
+ * integer 1..5 or >=50 (collapses to 50, the super-hotword; default 4). Weight semantics are shared
+ * with the ASR read path through `normalizeHotwordWeight`.
+ *
+ * Entries are deduped case-insensitively (the first spelling/weight wins); the later spellings are
+ * reported in `duplicates`. ANY invalid entry rejects the WHOLE batch — a partial write would leave
+ * the operator's ASR vocabulary in a state nobody asked for. This is the single validation source
+ * the cockpit PUT route uses for `voice-hotwords add|remove|set`.
+ */
+export function normalizeFixedHotwords(raw: unknown): NormalizedHotwords {
+  if (!Array.isArray(raw)) throw new HotwordValidationError("words", "words must be an array of strings");
+  const words: string[] = [];
+  const duplicates: string[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < raw.length; i += 1) {
+    const entry = raw[i];
+    const field = `words[${i}]`;
+    if (typeof entry !== "string") throw new HotwordValidationError(field, `${field} must be a string`);
+    const t = entry.trim();
+    if (!t) throw new HotwordValidationError(field, `${field} must not be empty`);
+    const eq = t.indexOf("=");
+    let word: string;
+    let weight = 4;
+    if (eq >= 0) {
+      word = t.slice(0, eq).trim();
+      const weightRaw = t.slice(eq + 1).trim();
+      const bad = !/^\d+$/.test(weightRaw) || !Number.isSafeInteger(Number(weightRaw)) || Number(weightRaw) < 1;
+      if (bad) {
+        throw new HotwordValidationError(field, `${field} has an invalid weight "${weightRaw}" (want 1-5, or >=50 for the super-hotword)`);
+      }
+      weight = normalizeHotwordWeight(Number(weightRaw));
+    } else {
+      word = t;
+    }
+    if (!word) throw new HotwordValidationError(field, `${field} has an empty word`);
+    if (word.length > 60) throw new HotwordValidationError(field, `${field} is too long (max 60 chars): ${word}`);
+    const canonical = weight === 4 ? word : `${word}=${weight}`;
+    // The stored string is what the settings validator checks (<=60 chars), so the canonical form
+    // with its weight must fit too — reject here with our stable field instead of a generic throw.
+    if (canonical.length > 60) {
+      throw new HotwordValidationError(field, `${field} is too long with its weight (max 60 chars): ${canonical}`);
+    }
+    const key = word.toLowerCase();
+    if (seen.has(key)) {
+      duplicates.push(word);
+      continue;
+    }
+    seen.add(key);
+    words.push(canonical);
+  }
+  return { words, duplicates };
 }
 
 const WORD_RE = /[A-Za-z][A-Za-z0-9_+.-]{2,}|[一-龥]{2,8}/g;

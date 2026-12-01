@@ -184,6 +184,31 @@ try {
   check("…and states the send gate the operator's setting currently has",
     String(caps?.scope?.send ?? "").startsWith(before ? "ENABLED" : "DISABLED"), String(caps?.scope?.send));
 
+  // 0.35.0: the ASR voice-hotwords noun is registered under its NEW name only, with ASR wording.
+  const capNames = (caps?.commands ?? []).map((c) => c.name);
+  const VH = ["voice-hotwords list", "voice-hotwords add", "voice-hotwords remove", "voice-hotwords set"];
+  check("capabilities registers all four voice-hotwords ASR verbs",
+    VH.every((c) => capNames.includes(c)), JSON.stringify(capNames.filter((n) => n.includes("hotwords"))));
+  check("…and describes them as speech recognition (ASR) voice hotwords that correct mis-recognised words",
+    VH.every((c) => String((caps?.commands ?? []).find((x) => x.name === c)?.returns ?? "")
+      .includes("manage speech recognition (ASR) voice hotwords — correct words the recogniser gets wrong")),
+    JSON.stringify((caps?.commands ?? []).filter((x) => x.name.startsWith("voice-hotwords"))
+      .map((x) => String(x.returns).slice(0, 96))));
+  check("…and does NOT register the retired `hotwords` noun (no compatibility alias)",
+    capNames.every((n) => !n.startsWith("hotwords ")),
+    JSON.stringify(capNames.filter((n) => n.startsWith("hotwords"))));
+  let oldNoun = null;
+  try {
+    execFileSync(process.execPath, [path.join(REPO, "bin/cli.mjs"), "hotwords", "list"], {
+      cwd: REPO, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, ...env },
+    });
+  } catch (e) {
+    const o = String(e.stdout ?? "");
+    oldNoun = o ? JSON.parse(o) : null;
+  }
+  check("the old `hotwords` noun is refused with bad_request",
+    oldNoun?.error?.code === "bad_request", JSON.stringify(oldNoun?.error));
+
   // ---- the skill document: the manual an agent reads on demand, not in every prompt ----
   const skillDoc = execFileSync(process.execPath, [BIN, "skill"], { cwd: REPO, encoding: "utf8" });
   check("`skill` serves the bundled document (issue: agents need the manual, not a paste)",
