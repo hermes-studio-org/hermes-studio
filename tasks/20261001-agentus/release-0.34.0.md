@@ -18,7 +18,7 @@
 
 ## Notes
 
-- **New fork build**: integration build pin moves from `studio/v0.23.0/merge-20261130-0940` to `<FORK_TAG>` on Hermes `v0.23.0`. The fork carries only the queued-cancel addressing fix; no base cutover.
+- **New fork build**: integration build pin moves from `studio/v0.23.0/merge-20261130-0940` to `studio/v0.23.0/merge-20261201-1913` on Hermes `v0.23.0`. The fork carries only the queued-cancel addressing fix; no base cutover.
 - **No live deployment was performed for this release.** It ships as a Release + package only.
 - `nothing_to_stop` is surfaced on the gateway side; ACP `session/cancel` is a notification, so an editor may not display it. A generation replaced between the receipt read and the interrupt is intentionally a no-op — the same one-shot fence used for foreign turns — rather than retargeting a successor turn.
 - Install: `npx hermes-studio@0.34.0` / `npm i -g hermes-studio@0.34.0`.
