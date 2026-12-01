@@ -134,9 +134,9 @@ export function capabilities(sendEnabled: boolean): Record<string, unknown> {
         returns: "one command, two modes. `session model <id>` READS the session's model; `session model <id> <provider/model|choiceId> [--remember]` SWITCHES it through mgr.setModel (the very method the web picker uses). --remember also writes the pick to the model's memory / agent config, exactly like the web click. The answer always carries model and context_budget (plus pending_model / available_models) so a script can read back what it just set. A BUSY session answers code:target_busy and nothing is queued; an unknown model answers unknown_model; a missing id/modelId answers bad_request",
       },
       {
-        name: "session context",
+        name: "session context-window",
         args: ["<id>", "[--256k|--512k|--1m|--auto]"],
-        returns: "one command, two modes. `session context <id>` READS the effective context window; `session context <id> --256k|--512k|--1m|--auto` WRITES it through mgr.setContextLimit (the same method the web gauge uses). The three fixed tiers are 262144 / 524288 / 1048576 tokens; --auto clears the session AND the model's remembered window (the web's forgetModel). Any other value is REFUSED with code:bad_budget (no silent clamp). The answer always carries model and context_budget (plus context_limit / model_context_limit / reported_window / budget_source). A BUSY session answers code:target_busy and nothing is queued",
+        returns: "one command, two modes. `session context-window <id>` READS the effective context window; `session context-window <id> --256k|--512k|--1m|--auto` WRITES it through mgr.setContextLimit (the same method the web gauge uses). The three fixed tiers are 262144 / 524288 / 1048576 tokens; --auto clears the session AND the model's remembered window (the web's forgetModel). Any other value is REFUSED with code:bad_budget (no silent clamp). The answer always carries model and context_budget (plus context_limit / model_context_limit / reported_window / budget_source). A BUSY session answers code:target_busy and nothing is queued",
       },
       { name: "session send", args: ["<id>", "<text…>", "--wake", "--interrupt", "--reply-on-done"], returns: "deliver a message into another session (text after the id, or on stdin). A COLD target answers cold_target unless you pass --wake. A BUSY target answers target_busy unless you pass --interrupt, which cancels the running turn, waits for it to really stop and then starts yours — the answer then carries interrupted:true. Interrupting is never implicit: it takes a turn away from whoever started it. --reply-on-done answers AT ONCE (reply_on_done:true) instead of waiting for the target's turn to finish, and when that turn ends naturally the cockpit drops a 【完成回推】 notice into YOUR session and wakes you — so you can hand out work and stop polling session messages; the notice carries the duration and the target id, NOT the answer body, which you still read with session messages <id>. An interrupted or failed target turn reports that too. Combine with --interrupt to take the floor AND get told when it is done. `delivered:true` means the target agent started a turn — it does not mean the words were read or agreed. If the target's previous turn was lost in a restart, the cockpit discards it automatically: with --reply-on-done you get an explicit not-delivered receipt for this dispatch, so you can retry knowingly; without it this is fire-and-forget and the receipt lives in the target's stream" },
       { name: "session wake", args: ["<id>"], returns: "start a cold session's agent process — the same thing the operator's rail does when they open it; the session then accepts send. Gated by the same 驾驶舱互发消息 switch as send" },
@@ -184,7 +184,7 @@ export function capabilities(sendEnabled: boolean): Record<string, unknown> {
       paging: "pages are snapshots of a live cockpit: a session waking, being reaped, deleted or talking between calls can move rows and make an offset page repeat or skip one. Take `meta.next` promptly; re-run with --grep/--workspace to re-check a set you depend on.",
     },
     model_context: {
-      bin: "hermes-studio session model|context <id> — read/write the model and context window of ONE session",
+      bin: "hermes-studio session model|context-window <id> — read/write the model and context window of ONE session",
       why_cockpit_routes: "/api/cockpit/session-model and /api/cockpit/session-context wrap the SAME SessionManager methods the browser uses (setModel / setContextLimit). The web keeps its WS + browser REST paths; the CLI uses these cockpit REST routes. No second state machine.",
       fields: {
         model: "the effective current model id — the live session's models.currentModelId, or a cold slot's pendingModelId",
@@ -199,11 +199,11 @@ export function capabilities(sendEnabled: boolean): Record<string, unknown> {
         other: "unknown_model — the agent does not offer that id",
       },
       discipline: [
-        "read before you assert: `session model <id>` / `session context <id>` answer what the server holds NOW, not a cached guess",
+        "read before you assert: `session model <id>` / `session context-window <id>` answer what the server holds NOW, not a cached guess",
         "an invalid budget is REFUSED with bad_budget listing the three tiers — never clamped to the nearest one",
         "a busy session answers code:target_busy and saw NOTHING: nothing was switched, nothing queued. Retry when it is idle",
         "--remember on `session model` is the web picker's write-back: it also persists the pick as the model default. Without it only this session changes",
-        "--auto on `session context` is the web's forgetModel: it clears BOTH the session override and that model's remembered window",
+        "--auto on `session context-window` is the web's forgetModel: it clears BOTH the session override and that model's remembered window",
       ],
     },
     scope: {
@@ -259,7 +259,7 @@ export function capabilities(sendEnabled: boolean): Record<string, unknown> {
   };
 }
 
-/** `session model` / `session context` (issue #125) — one pure projection of the two numbers an
+/** `session model` / `session context-window` (issue #125) — one pure projection of the two numbers an
  *  operator reads off the web panel. Exactly the precedence the UsageRow renders: session
  *  declaration → the window remembered for this model → the agent's own usage_update.size. Kept here
  *  so the REST route, the CLI and capabilities all read ONE answer instead of three drifting copies. */

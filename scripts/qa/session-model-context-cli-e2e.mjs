@@ -1,5 +1,5 @@
 /**
- * Issue #125 — `session model` / `session context`, end to end.
+ * Issue #125 — `session model` / `session context-window`, end to end.
  *
  * Self-contained: its OWN port, OWN data dir, OWN HOME, a real server (tsx, in place) and real CLI
  * subprocesses through BOTH entry points (`bin/hermes-studio.mjs` launcher and `bin/cli.mjs`).
@@ -152,18 +152,20 @@ console.log("\n[capabilities + launcher]");
 const caps = ok(["capabilities"]);
 const named = new Set((caps.commands ?? []).map((c) => c.name));
 check("capabilities registers session model", named.has("session model"));
-check("capabilities registers session context", named.has("session context"));
+check("capabilities registers session context-window", named.has("session context-window"));
+check("capabilities no longer registers session context", !named.has("session context"));
 check("capabilities documents bad_budget + the three tiers",
   JSON.stringify(caps.model_context?.error_codes ?? {}).includes("bad_budget")
   && JSON.stringify(caps.model_context?.budget_tiers ?? {}).includes("262144"));
-check("launcher help lists the new verbs", cli(["--help"]).out.includes("session context"));
+check("launcher help lists the new verbs", cli(["--help"]).out.includes("session context-window"));
 check("launcher routes session model to the CLI", cli(["session", "model", ID]).json?.success === true);
-check("direct cli.mjs entry also answers", run(CLI, ["session", "context", ID]).json?.success === true);
+check("direct cli.mjs entry also answers", run(CLI, ["session", "context-window", ID]).json?.success === true);
+check("old session context verb is gone (no alias)", codeOf(["session", "context", ID]) === "bad_request");
 
 // --- reads ---------------------------------------------------------------------
 console.log("\n[read-back]");
 const m0 = ok(["session", "model", ID]);
-const c0 = ok(["session", "context", ID]);
+const c0 = ok(["session", "context-window", ID]);
 check("model read carries model + context_budget", typeof m0.model === "string" && "context_budget" in m0,
   JSON.stringify(m0));
 check("context read carries model + context_budget", "model" in c0 && "context_budget" in c0, JSON.stringify(c0));
@@ -188,12 +190,12 @@ check("unknown model is refused with a stable code", codeOf(["session", "model",
 // --- context tiers -------------------------------------------------------------
 console.log("\n[context tiers]");
 for (const [flag, expected] of [["--256k", 262144], ["--512k", 524288], ["--1m", 1048576]]) {
-  const d = ok(["session", "context", ID, flag]);
+  const d = ok(["session", "context-window", ID, flag]);
   check(`${flag} sets ${expected}`, d.context_budget === expected && d.context_limit === expected, JSON.stringify(d));
-  check(`${flag} is readable back`, ok(["session", "context", ID]).context_budget === expected);
+  check(`${flag} is readable back`, ok(["session", "context-window", ID]).context_budget === expected);
   check(`${flag} answers model too`, typeof d.model === "string", JSON.stringify(d.model));
 }
-const cleared = ok(["session", "context", ID, "--auto"]);
+const cleared = ok(["session", "context-window", ID, "--auto"]);
 check("--auto clears the session override AND the model memory",
   cleared.context_limit === null && cleared.model_context_limit === null, JSON.stringify(cleared));
 check("--auto is not silently left at a tier", cleared.budget_source !== "session" && cleared.budget_source !== "model",
@@ -202,23 +204,23 @@ check("--auto is not silently left at a tier", cleared.budget_source !== "sessio
 // --- bad_budget (no clamp) -----------------------------------------------------
 console.log("\n[bad_budget]");
 for (const bad of ["--400k", "--64k", "262144", "--0"]) {
-  const r = cli(["session", "context", ID, bad]);
+  const r = cli(["session", "context-window", ID, bad]);
   check(`${bad} => bad_budget`, r.code !== 0 && r.json?.error?.code === "bad_budget", JSON.stringify(r.json?.error));
   const msg = String(r.json?.error?.message ?? "");
   check(`${bad} message lists all three tiers`,
     ["262144", "524288", "1048576"].every((n) => msg.includes(n)), msg);
 }
-check("two tiers at once => bad_budget", codeOf(["session", "context", ID, "--256k", "--512k"]) === "bad_budget");
+check("two tiers at once => bad_budget", codeOf(["session", "context-window", ID, "--256k", "--512k"]) === "bad_budget");
 const rawBad = await api(`/api/cockpit/session-context`, {
   method: "POST", body: JSON.stringify({ id: ID, budget: 400000 }),
 });
 check("raw REST caller also gets bad_budget (server-side guard)",
   rawBad.status === 400 && rawBad.body?.error === "bad_budget", JSON.stringify(rawBad.body));
-check("the refused budget did not change the session", ok(["session", "context", ID]).context_limit === null);
+check("the refused budget did not change the session", ok(["session", "context-window", ID]).context_limit === null);
 
 // --- busy => target_busy, no queue ---------------------------------------------
 console.log("\n[busy => target_busy]");
-ok(["session", "context", ID, "--256k"]);
+ok(["session", "context-window", ID, "--256k"]);
 const beforeBusy = ok(["session", "model", ID]);
 check("pre-busy baseline is mock:vision / 262144",
   beforeBusy.model === "mock:vision" && beforeBusy.context_budget === 262144, JSON.stringify(beforeBusy));
@@ -227,7 +229,7 @@ await sleep(1400);
 const busyErr = cli(["session", "model", ID, "mock:fast"]).json?.error;
 check("model switch on a busy session => target_busy", busyErr?.code === "target_busy");
 check("busy hint never suggests a nonexistent --interrupt flag", !/--interrupt/.test(JSON.stringify(busyErr ?? {})), JSON.stringify(busyErr));
-check("context write on a busy session => target_busy", codeOf(["session", "context", ID, "--1m"]) === "target_busy");
+check("context write on a busy session => target_busy", codeOf(["session", "context-window", ID, "--1m"]) === "target_busy");
 const during = ok(["session", "model", ID]);
 check("nothing changed while busy", during.model === "mock:vision" && during.context_budget === 262144, JSON.stringify(during));
 // Explicitly settle the turn, then confirm no deferred write fired: that is the "no new queue" proof.
@@ -296,7 +298,7 @@ check("cold write reads back through a fresh CLI call", ok(["session", "model", 
 const coldRead = ok(["session", "model", COLD]);
 check("cold read reports both current and pending ids", coldRead.model === "mock:deep" && coldRead.pending_model === "mock:deep",
   JSON.stringify(coldRead));
-const coldCtx = ok(["session", "context", COLD]);
+const coldCtx = ok(["session", "context-window", COLD]);
 check("cold context uses the remembered model window (full info, not rail projection)",
   coldCtx.context_budget === 524288 && coldCtx.budget_source === "model" && coldCtx.model_context_limit === 524288,
   JSON.stringify(coldCtx));

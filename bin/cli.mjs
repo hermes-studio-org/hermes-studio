@@ -78,7 +78,7 @@ another one
                                        no pick = read the current model; with a pick = switch it
                                        through the same method the web picker uses. --remember also
                                        writes the pick to the model's memory / agent config.
-  hermes-studio session context <id> [--256k|--512k|--1m|--auto]
+  hermes-studio session context-window <id> [--256k|--512k|--1m|--auto]
                                        no flag = read the current window; a flag sets one of the
                                        three fixed tiers (262144 / 524288 / 1048576 tokens).
                                        --auto clears it. Anything else is refused (bad_budget),
@@ -466,7 +466,7 @@ if (cmd === "capabilities") {
   const id = args[0];
   // `hermes-studio session stop --close`（漏了 id）曾经被当成 id="--close" 打到服务端，回一个 404
   // out_of_scope —— 调用方以为"被拒"，其实是自己打错了（#73）。这一类在解析阶段就拒。
-  const TAKES_ID = new Set(["show", "model", "context", "messages", "plan", "send", "wake", "stop", "rename", "delete", "archive", "unarchive", "stage", "discard-lost-turn"]);
+  const TAKES_ID = new Set(["show", "model", "context-window", "messages", "plan", "send", "wake", "stop", "rename", "delete", "archive", "unarchive", "stage", "discard-lost-turn"]);
   if (id && id.startsWith("--") && TAKES_ID.has(verb)) {
     fail("bad_request", `expected a session id, got the flag "${id}" — flags come after the id (hermes-studio session ${verb} <id> …)`);
   }
@@ -554,8 +554,8 @@ if (cmd === "capabilities") {
       ? await call(`/api/cockpit/session-model?id=${q(id)}`)
       : await postJSON("/api/cockpit/session-model", { id, modelId, remember });
     out({ success: true, data, meta: meta(data) });
-  } else if (verb === "context") {
-    const usage = "usage: hermes-studio session context <id> [--256k|--512k|--1m|--auto]";
+  } else if (verb === "context-window") {
+    const usage = "usage: hermes-studio session context-window <id> [--256k|--512k|--1m|--auto]";
     if (!id) fail("bad_request", usage);
     const restArgs = args.slice(1);
     const TIERS = { "--256k": 262144, "--512k": 524288, "--1m": 1048576, "--auto": null };
