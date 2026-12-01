@@ -89,8 +89,10 @@ function check(name: string, cond: boolean, detail = ""): void {
     MESSAGE_ROLES.join(","));
   const msgCmd = (capabilities(false).commands as { name: string; args: string[] }[])
     .find((c) => c.name === "session messages");
-  check("B capabilities advertises --full as the explicit complete-read exit",
-    Boolean(msgCmd?.args.includes("--full")), JSON.stringify(msgCmd?.args));
+  check("B capabilities no longer advertises --full",
+    Boolean(msgCmd) && !msgCmd!.args.includes("--full"), JSON.stringify(msgCmd?.args));
+  check("B default tailMessages never truncates a single message",
+    cap.rows.every((r) => r.truncated === false) && cap.meta.full === undefined);
 }
 
 // ───────────────────────────────────────────────────────────── C. 两态触发语 + 同句丢弃

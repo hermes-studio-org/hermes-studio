@@ -27,11 +27,12 @@ import {
  *  adoption used). */
 export const COCKPIT_SCHEMA_VERSION = 2;
 
-/** How many messages `messages --tail` may return at most. The tail is for "what is it doing NOW",
- *  not for mirroring a transcript into another agent's context — an agent that pastes 400 messages
- *  into its own prompt has spent the operator's tokens on history nobody asked for. */
+/** How many messages `messages --tail` may return at most, and the default when --tail is absent.
+ *  v0.34.1: the operator set the default to 40 (it used to be 10). The tail is for "what is it doing
+ *  NOW", not for mirroring a transcript into another agent's context — an agent that pastes 400
+ *  messages into its own prompt has spent the operator's tokens on history nobody asked for. */
 export const MESSAGES_TAIL_MAX = 40;
-export const MESSAGES_TAIL_DEFAULT = 10;
+export const MESSAGES_TAIL_DEFAULT = 40;
 
 /** `messages --role` / `--user` (issue #76).
  *
@@ -50,15 +51,12 @@ export function isMessageRole(v: string): v is MessageRole {
   return (MESSAGE_ROLES as readonly string[]).includes(v);
 }
 
-/** How many characters of ONE message are returned. Long replies (a full file dump, a 2000-line
- *  stack trace) are exactly what a reader wants a glimpse of, not a copy of. */
-export const MESSAGE_CHARS = 600;
-
-/** #127: the two tail budgets are configurable, but only by an OPERATOR who owns the token bill.
- *  Both are read on every call so a running server can be tuned without a restart; anything that is
- *  not a positive integer falls back to the shipped default (never NaN / 0 / Infinity into `slice`). */
+/** #127 → v0.34.1: the ROW cap is kept because `session messages` is an agent-facing read: an
+ *  unbounded tail is the easiest way to blow a prompt budget. Per-message character cut is GONE —
+ *  the operator asked for complete single messages by default, so no second budget is exposed.
+ *  Read on every call so a running server can be tuned without a restart; anything that is not a
+ *  positive integer falls back to the shipped default (never NaN / 0 / Infinity into `slice`). */
 const ENV_MESSAGES_TAIL_MAX = "HERMES_STUDIO_MESSAGES_TAIL_MAX";
-const ENV_MESSAGE_CHARS = "HERMES_STUDIO_MESSAGE_CHARS";
 function positiveIntEnv(name: string, fallback: number): number {
   const raw = process.env[name];
   if (typeof raw !== "string" || !/^\d+$/.test(raw.trim())) return fallback;
@@ -67,9 +65,6 @@ function positiveIntEnv(name: string, fallback: number): number {
 }
 export function messagesTailMax(): number {
   return positiveIntEnv(ENV_MESSAGES_TAIL_MAX, MESSAGES_TAIL_MAX);
-}
-export function messageChars(): number {
-  return positiveIntEnv(ENV_MESSAGE_CHARS, MESSAGE_CHARS);
 }
 
 /** Room name of the send gate in the operator's settings (`agent.cockpitSend`). Named in one place
@@ -121,9 +116,9 @@ export type CockpitMessageRow = {
   seq: number;
   kind: string;
   at: number;
-  /** TRUNCATED: see `truncation` in `capabilities`. A cut message ends with `…`. */
+  /** COMPLETE text of one stored message; no per-message character cut in v0.34.1. */
   text: string;
-  /** the text was longer than the budget */
+  /** Kept for schema compatibility only — always false now that single messages are never cut. */
   truncated: boolean;
 };
 
@@ -144,7 +139,7 @@ export function capabilities(sendEnabled: boolean): Record<string, unknown> {
       },
       { name: "session rename", args: ["<id>", "<title…>", "--auto"], returns: "name a session (--auto clears back to the generated name)" },
       { name: "session show", args: ["<id>"], returns: "one session in detail, including any approval it is waiting on" },
-      { name: "session messages", args: ["<id>", "--tail N", "--role <k>", "--user", "--full"], returns: `the last N messages (default ${MESSAGES_TAIL_DEFAULT}, max ${messagesTailMax()}; both budgets are operator-tunable via HERMES_STUDIO_MESSAGES_TAIL_MAX / HERMES_STUDIO_MESSAGE_CHARS), each cut to ${messageChars()} chars. --full is the EXPLICIT complete-read exit: it ignores the tail maximum and the per-message cut, reads the whole transcript (not just the bounded 2000-row default window) and never sets truncated; --full and --tail contradict each other. --role keeps one kind (${MESSAGE_ROLES.join("|")}) and filters BEFORE the tail, so --user --tail 3 on a session whose last forty rows are tool output still answers three user messages; --user is --role user and combines with --full. meta reports asked/returned/available/filtered/role/full/chars — chars is the sum of the returned text lengths, so you can price the prompt BEFORE pasting it; filtered is the pool the tail came from, so an empty answer can be told apart from an empty session` },
+      { name: "session messages", args: ["<id>", "--tail N", "--role <k>", "--user"], returns: `the last N messages (default ${MESSAGES_TAIL_DEFAULT}, max ${messagesTailMax()} — operator override: HERMES_STUDIO_MESSAGES_TAIL_MAX), each returned COMPLETE (no per-message cut). --role keeps one kind (${MESSAGE_ROLES.join("|")}) and filters BEFORE the tail, so --user --tail 3 answers three user messages even after forty tool rows; --user is --role user. meta reports asked/returned/available/filtered/role/capped/chars: capped means a bigger --tail would return more rows, available is the pool this call read, filtered is the pool the tail came from, and chars is the exact sum of returned text lengths so you can price the prompt BEFORE pasting it` },
       { name: "session plan", args: ["<id>"], returns: "the plan object the operator's card renders (title/items/explanation/terminal)" },
       {
         name: "session model",
@@ -184,8 +179,8 @@ export function capabilities(sendEnabled: boolean): Record<string, unknown> {
       { name: "workflow node reject", args: ["<instanceId>", "<nodeId>", "[--reason <text>]", "[--mode rerun|terminate]", "[--decision-id <id>]"], returns: "reject an awaiting_gate node. --mode rerun (default) feeds the reason back into this node and re-runs it; --mode terminate skips all pending nodes and rejects the whole instance (reason optional). decisionId is echoed in the response; pass it back via --decision-id on a retry to get an idempotent answer" },
     ],
     truncation: {
-      messages: `by default each message's text is cut to ${messageChars()} characters; a cut one ends with … and reports truncated:true. --full turns the cut OFF and reads the whole transcript; meta.chars prices what you are about to paste`,
-      tail: `by default at most ${messagesTailMax()} messages per call (operator override: HERMES_STUDIO_MESSAGES_TAIL_MAX; per-message budget: HERMES_STUDIO_MESSAGE_CHARS). --full is the explicit unbounded read and never reports capped`,
+      messages: `complete text for every returned message — no per-message character cut; truncated:false is kept only for schema compatibility. meta.chars prices what you are about to paste`,
+      tail: `at most ${messagesTailMax()} messages per call (operator override: HERMES_STUDIO_MESSAGES_TAIL_MAX); meta.capped says when a bigger --tail would return more`,
       plan_items: "not truncated — a plan is short by construction (it is a step list)",
     },
     auth: {
@@ -564,25 +559,22 @@ function normPath(p: string): string {
   return p.replace(/\/+$/, "") || "/";
 }
 
-/** A transcript row in the CLI's vocabulary: the payload is normalised to TEXT and cut, because an
- *  agent's reader is a prompt, not a renderer. Unknown payload shapes are stringified rather than
- *  dropped — "something happened here that I cannot read" is better than a silent gap.
+/** A transcript row in the CLI's vocabulary: the payload is normalized to TEXT, because an agent's
+ *  reader is a prompt, not a renderer. Unknown payload shapes are stringified rather than dropped —
+ *  "something happened here that I cannot read" is better than a silent gap.
  *
- *  #127: `chars` is the per-message budget. `Infinity` is the explicit `--full` read: no cut, no
- *  ellipsis, `truncated:false` whatever the payload shape. */
-export function messageRow(m: StoredMessage, chars = messageChars()): CockpitMessageRow {
-  const raw = textOf(m, chars);
-  const cut = Number.isFinite(chars) && raw.length > chars;
+ *  v0.34.1: single messages are COMPLETE. `truncated:false` stays for schema compatibility only. */
+export function messageRow(m: StoredMessage): CockpitMessageRow {
   return {
     seq: m.seq,
     kind: m.kind,
     at: m.createdAt,
-    text: cut ? `${raw.slice(0, chars - 1)}…` : raw,
-    truncated: cut,
+    text: textOf(m),
+    truncated: false,
   };
 }
 
-function textOf(m: StoredMessage, chars = MESSAGE_CHARS): string {
+function textOf(m: StoredMessage): string {
   const p = (m.payload ?? null) as
     | { content?: { text?: unknown }; text?: unknown; entries?: { content?: unknown }[]; _meta?: unknown }
     | null;
@@ -592,48 +584,40 @@ function textOf(m: StoredMessage, chars = MESSAGE_CHARS): string {
   if (typeof p.text === "string") return p.text;
   // plan frames and tool rows: the text a reader wants is the steps / the title
   if (Array.isArray(p.entries)) return p.entries.map((e) => `- ${String(e.content ?? "")}`).join("\n");
-  // Unknown shapes are stringified. The 2× guard kept a malformed row from flooding the default
-  // reader; in FULL mode `Infinity * 2` keeps the whole thing (the caller asked for the cost).
-  return JSON.stringify(p).slice(0, chars * 2);
+  // Unknown shapes are stringified in full. The text is what the caller came to read.
+  return JSON.stringify(p);
 }
 
 /** The tail of a transcript. `tail` is clamped rather than refused: a caller asking for 500 gets the
  *  documented maximum, and `meta.capped` says so — a silent short answer reads as "there was
- *  less".
+ *  less". Filtering still happens BEFORE the slice — `--user --tail 3` must answer three user rows
+ *  even when the end of the transcript is all tool output.
  *
- *  #127: `full` is the opt-in complete read. It takes the WHOLE filtered pool (no clamp, no default
- *  tail), leaves each message whole, and reports `meta.chars` = the exact length sum of the returned
- *  texts so a caller can price the prompt before sending it. Filtering still happens BEFORE the
- *  slice — `--full --role agent` means "all agent rows", not "all rows after filtering the tail". */
+ *  v0.34.1: the tail cap is the ONLY budget. Every returned message carries its complete text. */
 export function tailMessages(
   rows: readonly StoredMessage[],
   tail: number,
   role?: MessageRole,
-  full = false,
 ): { rows: CockpitMessageRow[]; meta: Record<string, unknown> } {
   const want = Number.isFinite(tail) ? Math.max(1, Math.floor(tail)) : MESSAGES_TAIL_DEFAULT;
-  const max = full ? Number.POSITIVE_INFINITY : messagesTailMax();
+  const max = messagesTailMax();
   const capped = Math.min(max, want);
-  // Filter FIRST, then take the tail. The other order answers "there is nothing" whenever the end
-  // of the transcript happens to be tool rows — and an empty answer is indistinguishable from an
-  // empty session.
   const pool = role ? rows.filter((m) => m.kind === role) : rows;
-  const slice = full ? pool : pool.slice(-capped);
-  const out = slice.map((m) => messageRow(m, full ? Number.POSITIVE_INFINITY : messageChars()));
+  const slice = pool.slice(-capped);
+  const out = slice.map((m) => messageRow(m));
   return {
     rows: out,
     meta: {
-      asked: full ? pool.length : want,
+      asked: want,
       returned: out.length,
       available: rows.length,
       // `filtered` is the pool the tail was taken from. 「只剩 2 条」 must be readable as 「这个池子里
       // 只有 2 条」, never as 「整段只有 2 条」 — the same discipline as `capped`.
       filtered: pool.length,
       role: role ?? null,
-      capped: !full && want > capped,
-      full,
-      // The bill, in characters of returned TEXT — not an internal accounting field: the reason
-      // --full exists is that a caller can see what it is about to put in a prompt.
+      capped: want > capped,
+      // The bill, in characters of returned TEXT: a caller can see what it is about to put in a
+      // prompt before pasting it. Complete messages make this number the real cost.
       chars: out.reduce((sum, row) => sum + row.text.length, 0),
     },
   };
