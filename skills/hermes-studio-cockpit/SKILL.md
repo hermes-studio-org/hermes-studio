@@ -47,7 +47,7 @@ commands that are *not* about a session sit at the top level.
 "$HERMES_STUDIO_COCKPIT_BIN" session list [flags]                  # who you are (self) + the sessions in scope
 "$HERMES_STUDIO_COCKPIT_BIN" session rename <id> "…name…" | --auto # name a session (attributed to you)
 "$HERMES_STUDIO_COCKPIT_BIN" session show <id>                     # one session in detail, plus any approval it waits on
-"$HERMES_STUDIO_COCKPIT_BIN" session messages <id> --tail 20       # recent transcript, each message cut to the documented size
+"$HERMES_STUDIO_COCKPIT_BIN" session messages <id> --tail 20       # recent transcript, each message COMPLETE (only the row count is capped)
 "$HERMES_STUDIO_COCKPIT_BIN" session model <id> [<provider/model>] [--remember]  # read or switch the session's model
 "$HERMES_STUDIO_COCKPIT_BIN" session context-window <id> [--256k|--512k|--1m|--auto]  # read or set the context window
 "$HERMES_STUDIO_COCKPIT_BIN" session plan <id>                     # the plan object the operator's card renders

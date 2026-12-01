@@ -1436,11 +1436,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (url.pathname === "/api/cockpit/messages" && req.method === "GET") {
         const id = url.searchParams.get("id") ?? "";
         if (!rowOf(id)) return send(res, 404, { error: COCKPIT_ERRORS.noSuchSession });
-        // #127: `--full` is one explicit complete-read mode. Two contradictory budgets in one call
-        // would be a caller guessing, so refuse instead of picking one (the CLI refuses too).
-        const full = url.searchParams.get("full") === "1";
-        if (full && url.searchParams.has("tail")) {
-          return send(res, 400, { error: COCKPIT_ERRORS.badRequest, message: "full=1 cannot be combined with tail" });
+        // v0.34.1: the only budget is the tail. `--full` is gone; reject the old REST spelling
+        // instead of silently honouring a flag callers should stop using.
+        if (url.searchParams.has("full")) {
+          return send(res, 400, { error: COCKPIT_ERRORS.badRequest, message: "full is no longer supported; messages are complete by default" });
         }
         const tail = Number(url.searchParams.get("tail") ?? MESSAGES_TAIL_DEFAULT);
         // `role`/`user` (issue #76): the reader asks for a KIND, not the last N rows of anything.
@@ -1448,11 +1447,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (rawRole && !isMessageRole(rawRole)) {
           return send(res, 400, { error: COCKPIT_ERRORS.badRequest, message: `unknown role "${rawRole}" (one of ${MESSAGE_ROLES.join(", ")})` });
         }
-        // The default reader stays inside the old 2000-row window. FULL really reads the transcript:
-        // a 2000-row hard limit here would make the "complete" answer silently incomplete.
-        const sourceLimit = full ? Number.MAX_SAFE_INTEGER : 2000;
+        // The tail cap is at most 40 by default, so the existing 2000-row read window is enough.
+        // Role filtering happens inside that window, as it always has; `meta.filtered` reports the
+        // pool actually seen so an empty answer can be told apart from an empty session.
         const out = tailMessages(
-          mgr.messages(id, -1, sourceLimit), tail, rawRole && isMessageRole(rawRole) ? rawRole : undefined, full,
+          mgr.messages(id, -1, 2000), tail, rawRole && isMessageRole(rawRole) ? rawRole : undefined,
         );
         return send(res, 200, { schema_version: COCKPIT_SCHEMA_VERSION, messages: out.rows, meta: out.meta });
       }
