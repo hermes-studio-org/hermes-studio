@@ -12,7 +12,7 @@
 
 ## Fixes
 
-- Auto-read deduplicated only by message key. Waking a cold session after a reply-on-done rebuilds the transcript from a full replay and gives id-less rows fresh `anon@N` keys, so the already-spoken last paragraph was read again. `shouldAutoRead` now also remembers the bounded set of recently spoken texts after `stripEmoTags`, so a replayed paragraph is skipped while genuinely new text is still read. The regression assertion is red on the previous implementation and green on this one.
+- Auto-read deduplicated only by message key. Waking a cold session after a reply-on-done rebuilds the transcript from a full replay and gives id-less rows fresh `anon@N` keys, so the already-spoken last paragraph was read again. `shouldAutoRead` now also remembers a bounded set of recently spoken texts **for id-less rows only** (after `stripEmoTags`), so a replayed paragraph is skipped while stable-keyed messages still read normally — even when two turns or two sessions happen to say the same thing. The regression assertion is red on the previous implementation and green on this one.
 
 ## Notes
 
