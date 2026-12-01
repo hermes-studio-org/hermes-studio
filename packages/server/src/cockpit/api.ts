@@ -160,6 +160,18 @@ export function capabilities(sendEnabled: boolean): Record<string, unknown> {
       { name: "session archive", args: ["<id>"], returns: "OPERATOR ONLY. Hides the session from the rail; archiving a LIVE session also stops its process" },
       { name: "session unarchive", args: ["<id>"], returns: "OPERATOR ONLY. Puts an archived session back in the rail" },
 
+      // ---- backend 默认权限模式（0.36.0）—— operator-only；agent 一律拒 ----
+      {
+        name: "backend list",
+        args: [],
+        returns: "OPERATOR ONLY — an in-session agent is refused with code:agents_may_not_configure_backend before auth is even considered. GET /api/backends answers one row per backend with id / label / kind / defaultMode (null = the agent's own default) and availableModes [{id,name}]. The tiers come ONLY from that row's handshake cache: `row.handshake.modes.available` for the ids and `row.handshake.modes.names` for the human names — nothing is hard-coded by the CLI (no default/accept_edits/dont_ask). An empty availableModes means that backend has not handshaken yet.",
+      },
+      {
+        name: "backend mode",
+        args: ["<id>", "<档位|--clear>"],
+        returns: "OPERATOR ONLY (agent refused with code:agents_may_not_configure_backend). Set ONE backend row's `defaultMode` — the permission mode a NEW session from that row starts in. `<档位>` MUST be in that row's handshake cache (`handshake.modes.available`), otherwise code:invalid_mode with the available tiers listed in the message; `--clear` writes null. SEMANTICS: this ONLY changes the default for FUTURE sessions — it does NOT override a mode a session has already chosen. The CLI GETs /api/backends/:id for before + tier validation, then writes via PATCH /api/backends/:id with a body of `{ defaultMode }` ONLY (POST /api/backends is create-only and answers 409 on an existing id), then GETs again for the after receipt. The server merges with coerceRow({...body,id}, existing), so cmd/args/env/home/profile/cwd/notes/builtin/health/handshake all survive; GET projects `home` to plan.home and that projection is never written back. A failed write is non-zero, never reported as success.",
+      },
+
       // ---- Agent工作流（0.31.0）----
       { name: "workflow template list", args: ["--table"], returns: "list workflow templates (id/name/nodes count/human gates count/builtin). --table prints a human table INSTEAD of JSON" },
       { name: "workflow template show", args: ["<defId>"], returns: "one template's full definition: name/description/backend/nodes(id,kind,title,prompt,output,verify,maxTurns,backend,model)/edges/builtin" },
@@ -193,6 +205,7 @@ export function capabilities(sendEnabled: boolean): Record<string, unknown> {
       how: "environment only: HERMES_STUDIO_COCKPIT_ENDPOINT / HERMES_STUDIO_COCKPIT_TOKEN / HERMES_STUDIO_COCKPIT_SESSION are set by the cockpit when it spawns you; HERMES_STUDIO_COCKPIT_BIN is the hermes-studio launcher itself, so every call is \"$HERMES_STUDIO_COCKPIT_BIN\" session <verb>",
       operator: "outside a session the CLI also works for the operator: it reads <DATA_DIR>/auth.token (the machine token scripts already use) and talks to HERMES_STUDIO_ENDPOINT or 127.0.0.1:HERMES_STUDIO_PORT. In that mode there is no `self`, and a rename records no author (NULL title_by = the operator).",
       voice_hotwords: "OPEN TO AGENTS: `voice-hotwords list|add|remove|set` (speech-recognition hotwords that correct words the recogniser gets wrong) is writable with the agent cockpit token — it is not gated by the operator-only delete/archive door and there is no operator-only write gate for it.",
+      backend: "OPERATOR ONLY: `backend list` / `backend mode` configure backend rows and are refused for any in-session agent with code:agents_may_not_configure_backend (raised before needAuth, so a model can branch on the same code with or without a token). Backend config is an operator action: run it from a terminal with HERMES_STUDIO_DATA pointing at the cockpit, so the CLI reads <DATA_DIR>/auth.token. These use the machine token against /api/backends — NOT the /api/cockpit/* whitelist, so a cockpit session token cannot authenticate them.",
       rule: "never print, echo, export or pass those variables anywhere — they identify your session",
     },
     session_list: {
@@ -286,6 +299,19 @@ export function capabilities(sendEnabled: boolean): Record<string, unknown> {
         malformed: ["bad_request", "invalid_hotword"],
         conflict: ["conflict"],
       },
+    },
+    backend: {
+      bin: "hermes-studio backend list | backend mode <id> <档位|--clear> — OPERATOR ONLY: configure a backend row's NEW-session default permission mode",
+      auth: "Operator-only. Any in-session agent (AGENT or inAgentTurn) is refused before auth with code:agents_may_not_configure_backend — 后端配置是操作员的动作，不开放给会话内 agent；请用 operator 模式在终端执行. An operator at a shell authenticates with <DATA_DIR>/auth.token (Authorization: Bearer …). /api/backends is NOT in the /api/cockpit/* whitelist — a cockpit session token cannot be used here.",
+      tiers: "The ONLY valid mode ids are the ones in each row's own handshake cache: `handshake.modes.available` for ids and `handshake.modes.names` for human names. Nothing is hard-coded (no default/accept_edits/dont_ask). A row with no handshake has no tiers, so any explicit 档位 answers code:invalid_mode — use --clear to write null.",
+      write_shape: {
+        read: "GET /api/backends (list) and GET /api/backends/:id (one row: before + tier validation). NOTE: these routes project `home` to plan.home — never write that projection back.",
+        route: "PATCH /api/backends/:id",
+        body: "{ defaultMode: <modeId | null> } — ONLY this field. The server merges with coerceRow({...body,id}, existing), so cmd/args/env/home/profile/cwd/notes/builtin/health/handshake all survive.",
+        why_not_post: "POST /api/backends is create-only and returns 409 for an existing id — it cannot edit a row; GET + whole-row POST would also write plan.home as `home`.",
+        receipt: "before -> after, read back from a second GET /api/backends/:id; a mismatch or failed write is non-zero (code:verify_failed) and never claimed as success. --clear writes null; invalid tier is code:invalid_mode.",
+      },
+      semantics: "defaultMode only seeds NEW sessions from this row. It never overrides a session that already chose its mode — the row doc and rowWarnings both say so.",
     },
     discipline: [
       "read before you assert: call `context` instead of trusting your memory of another session",

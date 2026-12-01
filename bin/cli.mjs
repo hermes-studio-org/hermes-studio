@@ -114,6 +114,12 @@ another one
   hermes-studio session stop <id> [--close]  interrupt the turn it is running; --close stops the PROCESS
                                        (the slot goes cold, the transcript stays)
 
+  hermes-studio backend list             OPERATOR ONLY — backend rows + the mode tiers each one advertised
+  hermes-studio backend mode <id> <档位|--clear>
+                                       OPERATOR ONLY — set ONE row's NEW-session defaultMode; a session
+                                       that already chose a mode is NEVER overridden. <档位> must be in
+                                       that row's handshake cache; agents are refused in-session.
+
   hermes-studio voice-hotwords list [--session <id>] [--effective]
                                        manage speech recognition (ASR) voice hotwords — correct words
                                        the recogniser gets wrong. "fixed" (the stored array) is always
@@ -208,6 +214,19 @@ function destructiveRefusal(verb) {
   return `${verb === "discard-lost-turn" ? "丢弃丢失回合是操作员的动作" : "删历史/归档是操作员的动作"}，不开放给会话内的 agent —— 请以 operator 模式在终端执行（HERMES_STUDIO_DATA 指向这个驾驶舱，身份取自 auth.token）。usage: hermes-studio session ${verb} <id>`;
 }
 
+/** Which `backend` verb this invocation is, or null — read from argv because the operator-only door
+ *  has to be raisable BEFORE needAuth() picks a credential branch (same shape as destructiveVerb). */
+function backendVerb() {
+  const argv = process.argv.slice(2);
+  if (argv[0] !== "backend") return null;
+  return String(argv[1] ?? "") || null;
+}
+
+/** One wording for the backend operator-only refusal, wherever it is raised from. */
+function backendRefusal() {
+  return "后端配置是操作员的动作，不开放给会话内的 agent；请用 operator 模式在终端执行（HERMES_STUDIO_DATA 指向这个驾驶舱，身份取自 auth.token）。usage: hermes-studio backend list | hermes-studio backend mode <id> <档位|--clear>";
+}
+
 /** The rendezvous the cockpit publishes for gateway-owned runtimes — see `AGENT_SESSION_MARKERS`. */
 function resolveIdentityFile() {
   const dir = path.join(process.env.HOME ?? "", ".hermes-studio", "cockpit");
@@ -259,8 +278,12 @@ function headers(json = false) {
 function needAuth() {
   if (!EP || (!TOKEN && !OPERATOR)) {
     // #106: an agent that lost its identity asking for a destructive verb must hear the REAL reason.
-    // "no credentials" is not "you are the operator at a terminal", and the operator-only door is a
-    // property of the verb — see `destructiveVerb()`.
+    // backend config is an operator action too: an in-session agent must hear the REAL reason, not
+    // the generic "no_identity". This is raised here (before any credential branch) just like the
+    // destructive verbs, so the stable code is the same whether or not a token is in hand.
+    if (backendVerb() && (AGENT || inAgentTurn())) {
+      fail("agents_may_not_configure_backend", backendRefusal());
+    }
     const verb = destructiveVerb();
     if (verb && (AGENT || inAgentTurn())) {
       fail(destructiveCode(verb), destructiveRefusal(verb));
@@ -475,6 +498,14 @@ function renderTable(data) {
   return `${lines.join("\n")}\n`;
 }
 
+// ---- backend: operator-only configuration of a backend row's NEW-session permission mode ----
+const BACKEND_USAGE = `backend — OPERATOR ONLY: configure a backend row's NEW-session default mode
+usage: hermes-studio backend list
+   hermes-studio backend mode <id> <档位|--clear>
+档位只能来自该行握手缓存 handshake.modes.available（名字来自 modes.names）；CLI 不写死任何档位，也不写 default/accept_edits/dont_ask。
+只改从这个后端【新建会话】时的默认权限模式，不覆盖已经选过模式的会话；
+会话内 agent 一律拒绝（code: agents_may_not_configure_backend）——请用 operator 模式在终端执行。`;
+
 // ---- voice-hotwords: speech-recognition (ASR) hotwords that correct words the recogniser gets wrong ----
 const VOICE_HOTWORDS_USAGE = `manage speech recognition (ASR) voice hotwords — correct words the recogniser gets wrong
 usage: hermes-studio voice-hotwords list [--session <id>] [--effective]
@@ -574,6 +605,13 @@ if (cmd === "skill") {
   }
   if (!existsSync(doc)) fail("no_skill", `the skill document is missing from this install (expected ${doc})`);
   process.stdout.write(readFileSync(doc, "utf8"));
+  process.exit(0);
+}
+
+// A bare `backend` is pure usage — print it BEFORE the auth gate so it always exits 0 (the
+// operator-only door belongs to the actual verbs, raised in needAuth() / the backend branch).
+if (cmd === "backend" && rest.length === 0) {
+  process.stderr.write(`${BACKEND_USAGE}\n`);
   process.exit(0);
 }
 
@@ -1011,6 +1049,128 @@ if (cmd === "capabilities") {
   } else {
     process.stderr.write(USAGE);
     fail("bad_request", `unknown session command: ${verb ?? "(none)"}`);
+  }
+} else if (cmd === "backend") {
+  // BACKEND_ROUTES is operator-only: /api/backends is NOT in the /api/cockpit/* whitelist, so a
+  // cockpit session token cannot authenticate there. Like session delete/archive, use <data>/auth.token.
+  const [verb, ...args] = rest;
+  // Gate the whole noun, not just the two known verbs: a model that mistypes `backend list` must
+  // still hear the branchable operator-only code instead of a generic bad_request.
+  if (AGENT || inAgentTurn()) fail("agents_may_not_configure_backend", backendRefusal());
+  if (!OPERATOR) {
+    fail("no_identity", `backend config needs the operator credential: set HERMES_STUDIO_DATA to the cockpit's data dir so this can read auth.token. ${BACKEND_USAGE}`);
+  }
+  if (verb !== "list" && verb !== "mode") {
+    process.stderr.write(BACKEND_USAGE);
+    fail("bad_request", `unknown backend verb: ${verb}`);
+  }
+  const opHeaders = (json = false) => ({
+    ...(json ? { "content-type": "application/json" } : {}),
+    authorization: `Bearer ${OPERATOR.token}`,
+  });
+  /** One fetch helper for the two operator routes, with the same error contract as call()/postJSON. */
+  const backendFetch = async (pathname, init = {}) => {
+    let res;
+    try {
+      res = await fetch(`${OPERATOR.endpoint}${pathname}`, { ...init, headers: opHeaders(Boolean(init.body)) });
+    } catch (e) {
+      fail("unreachable", `the cockpit did not answer: ${e?.message ?? e}`);
+    }
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      // /api/backends is not a cockpit route: its `{ error: "unknown backend: X" }` is a HUMAN
+      // sentence, not a stable code. Never promote it into `error.code`; map by status instead and
+      // keep the original text in `message`.
+      const code = String(body?.code ?? (res.status === 404 ? "backend_not_found"
+        : res.status === 409 ? "conflict" : res.status === 400 ? "bad_request" : `http_${res.status}`));
+      const message = String(body?.message ?? body?.error ?? `the cockpit answered HTTP ${res.status}`);
+      fail(code, message);
+    }
+    return body;
+  };
+  /** The ONLY tier source: this row's OWN handshake cache. Never hard-code default/accept_edits/dont_ask. */
+  const tiersOf = (row) => {
+    const modes = row?.handshake?.modes ?? null;
+    const available = Array.isArray(modes?.available) ? modes.available.filter((m) => typeof m === "string" && m) : [];
+    const names = modes && typeof modes.names === "object" && modes.names ? modes.names : {};
+    return { available, names };
+  };
+  const tierLabel = (id, names) => (names[id] ? `${id} (${names[id]})` : id);
+
+  if (verb === "list") {
+    if (args.length) fail("bad_request", `unexpected argument "${args[0]}" (usage: hermes-studio backend list)`);
+    const rows = await backendFetch("/api/backends");
+    if (!Array.isArray(rows)) fail("bad_response", "GET /api/backends did not return an array");
+    const backends = rows.map((row) => {
+      const { available, names } = tiersOf(row);
+      return {
+        id: row.id,
+        label: row.label,
+        kind: row.kind,
+        defaultMode: row.defaultMode ?? null,
+        availableModes: available.map((id) => ({ id, name: names[id] ?? null })),
+      };
+    });
+    process.stderr.write(`backend list: ${backends.length} row(s)\n`);
+    out({
+      success: true,
+      data: { backends },
+      meta: {
+        schema_version: 1,
+        note: "availableModes come ONLY from each row's handshake.modes cache (available = ids, names = human names); an empty array means that backend has not handshaken yet. Never a hard-coded tier list.",
+      },
+    });
+  } else { // verb === "mode"
+    const usage = "usage: hermes-studio backend mode <id> <档位|--clear>";
+    const id = args[0];
+    const pick = args[1];
+    if (!id || id.startsWith("--")) fail("bad_request", `${usage} — expected a backend id`);
+    if (pick === undefined) fail("bad_request", `${usage} — expected a 档位 or --clear`);
+    if (args.length !== 2) fail("bad_request", `unexpected argument "${args[2]}" (${usage})`);
+    const clearing = pick === "--clear";
+    if (!clearing && pick.startsWith("--")) fail("bad_request", `unknown flag ${pick} (${usage})`);
+    // before = the WHOLE row from GET /api/backends/:id. That route projects `home` to plan.home —
+    // we only READ it; never send it back (the PATCH body carries defaultMode and nothing else).
+    const before = await backendFetch(`/api/backends/${encodeURIComponent(id)}`);
+    const { available, names } = tiersOf(before);
+    let next;
+    if (clearing) {
+      next = null;
+    } else {
+      if (!available.includes(pick)) {
+        fail("invalid_mode",
+          `档位 "${pick}" 不在这个后端握手缓存报出的可用档位里：${available.length ? available.map((m) => tierLabel(m, names)).join(", ") : "(空 — 该后端还没有握手缓存，无法校验；可先用 --clear 清空)"}。可用档位只来自 handshake.modes.available，CLI 不写死任何档位。 (${usage})`,
+          { details: { available, names } });
+      }
+      next = pick;
+    }
+    // POST /api/backends is create-only (409 on an existing id); PATCH merges onto the existing row
+    // via coerceRow({...body,id}, existing), so cmd/args/env/home/profile/cwd/notes/builtin/health/
+    // handshake all survive. Sending the GET row back would also write plan.home as `home`.
+    await backendFetch(`/api/backends/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ defaultMode: next }),
+    });
+    // Receipt: read back, never claim success on an unverified write.
+    const after = await backendFetch(`/api/backends/${encodeURIComponent(id)}`);
+    if ((after.defaultMode ?? null) !== next) {
+      fail("verify_failed", `回读的 defaultMode=${JSON.stringify(after.defaultMode ?? null)} 与请求写入的 ${JSON.stringify(next)} 不一致（id=${id}）；请重新 GET 确认实际状态。`,
+        { details: { id, requested: next, actual: after.defaultMode ?? null } });
+    }
+    process.stderr.write(`backend mode ${id}: ${JSON.stringify(before.defaultMode ?? null)} -> ${JSON.stringify(next)}\n`);
+    out({
+      success: true,
+      data: {
+        id,
+        before: before.defaultMode ?? null,
+        after: after.defaultMode ?? null,
+        availableModes: available.map((m) => ({ id: m, name: names[m] ?? null })),
+      },
+      meta: {
+        schema_version: 1,
+        note: "只改从这个后端【新建会话】时的默认权限模式；已经选过模式的会话不受影响、不会被覆盖。档位只来自该行 handshake.modes 缓存，CLI 从不写死 default/accept_edits/dont_ask。",
+      },
+    });
   }
 } else if (cmd === "workflow") {
   const WORKFLOW_USAGE = `hermes-studio workflow <template|instance|node> <verb> [args] — Agent工作流 CLI
