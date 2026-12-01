@@ -24,8 +24,9 @@ import {
 
 /** Version of the shapes this file produces. Bumped when a field changes MEANING; additive fields
  *  do not bump it (a reader that does not know a field must not break — same rule the ACP plan v2
- *  adoption used). */
-export const COCKPIT_SCHEMA_VERSION = 2;
+ *  adoption used). v3 (#128): `meta.available` changed from "rows this call read" to the WHOLE
+ *  session row count; `meta.window` is the additive field that carries the old meaning. */
+export const COCKPIT_SCHEMA_VERSION = 3;
 
 /** How many messages `messages --tail` may return at most, and the default when --tail is absent.
  *  v0.34.1: the operator set the default to 40 (it used to be 10). The tail is for "what is it doing
@@ -139,7 +140,7 @@ export function capabilities(sendEnabled: boolean): Record<string, unknown> {
       },
       { name: "session rename", args: ["<id>", "<title…>", "--auto"], returns: "name a session (--auto clears back to the generated name)" },
       { name: "session show", args: ["<id>"], returns: "one session in detail, including any approval it is waiting on" },
-      { name: "session messages", args: ["<id>", "--tail N", "--role <k>", "--user"], returns: `the last N messages (default ${MESSAGES_TAIL_DEFAULT}, max ${messagesTailMax()} — operator override: HERMES_STUDIO_MESSAGES_TAIL_MAX), each returned COMPLETE (no per-message cut). --role keeps one kind (${MESSAGE_ROLES.join("|")}) and filters BEFORE the tail, so --user --tail 3 answers three user messages even after forty tool rows; --user is --role user. meta reports asked/returned/available/filtered/role/capped/chars: capped means a bigger --tail would return more rows, available is the pool this call read, filtered is the pool the tail came from, and chars is the exact sum of returned text lengths so you can price the prompt BEFORE pasting it` },
+      { name: "session messages", args: ["<id>", "--tail N", "--role <k>", "--user"], returns: `schema_version 3: the last N messages (default ${MESSAGES_TAIL_DEFAULT}, max ${messagesTailMax()} — operator override: HERMES_STUDIO_MESSAGES_TAIL_MAX), each returned COMPLETE (no per-message cut). --role keeps one kind (${MESSAGE_ROLES.join("|")}) and filters BEFORE the tail, so --user --tail 3 answers three user messages even after forty tool rows; --user is --role user. meta reports asked/returned/available/window/filtered/role/capped/chars: capped means a bigger --tail would return more rows, available is the WHOLE session row count, window is how many rows this call read, filtered is the pool the tail came from, and chars is the exact sum of returned text lengths so you can price the prompt BEFORE pasting it` },
       { name: "session plan", args: ["<id>"], returns: "the plan object the operator's card renders (title/items/explanation/terminal)" },
       {
         name: "session model",
@@ -643,11 +644,17 @@ function textOf(m: StoredMessage): string {
  *  less". Filtering still happens BEFORE the slice — `--user --tail 3` must answer three user rows
  *  even when the end of the transcript is all tool output.
  *
- *  v0.34.1: the tail cap is the ONLY budget. Every returned message carries its complete text. */
+ *  v0.34.1: the tail cap is the ONLY budget. Every returned message carries its complete text.
+ *
+ *  v0.37.1 (issue #128): `rows` is now the NEWEST bounded window (or the newest rows of the asked
+ *  kind), not the oldest 2000 rows. `available` is the true session row count when supplied; `window`
+ *  reports how many rows were actually read, so a byte-budget-short page is not misread as a short
+ *  session. */
 export function tailMessages(
   rows: readonly StoredMessage[],
   tail: number,
   role?: MessageRole,
+  available = rows.length,
 ): { rows: CockpitMessageRow[]; meta: Record<string, unknown> } {
   const want = Number.isFinite(tail) ? Math.max(1, Math.floor(tail)) : MESSAGES_TAIL_DEFAULT;
   const max = messagesTailMax();
@@ -660,7 +667,10 @@ export function tailMessages(
     meta: {
       asked: want,
       returned: out.length,
-      available: rows.length,
+      // v0.37.1: the WHOLE session row count, not the size of the window we happened to read.
+      // `window` below says how many rows came back from the bounded tail/kind query.
+      available,
+      window: rows.length,
       // `filtered` is the pool the tail was taken from. 「只剩 2 条」 must be readable as 「这个池子里
       // 只有 2 条」, never as 「整段只有 2 条」 — the same discipline as `capped`.
       filtered: pool.length,

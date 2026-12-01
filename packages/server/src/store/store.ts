@@ -1801,6 +1801,13 @@ export class Store {
     return { messages: page.messages, hasOlder: page.hasMore };
   }
 
+  /** True total row count, for cockpit readers that must not confuse "rows we read" with "rows the
+   *  session has". The message window is capped; this count is not. */
+  messageCount(sessionId: string): number {
+    const row = this.#db.prepare("select count(*) as n from messages where session_id = ?").get(sessionId) as { n?: number } | undefined;
+    return row?.n ?? 0;
+  }
+
   /** Page BACKWARDS: the newest rows strictly before `beforeSeq`, returned oldest-first so the
    *  client can prepend without re-sorting, capped by BOTH a row count and a byte budget (one
    *  accumulated message can be tens of KB, so "500 rows" means nothing on its own).
