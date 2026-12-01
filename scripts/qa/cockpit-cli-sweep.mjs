@@ -13,6 +13,10 @@ import fs from "node:fs";
 import path from "node:path";
 
 const BASE = process.env.HERMES_STUDIO_BASE ?? "http://127.0.0.1:8901";
+// Operator-CLI cases must talk to the SAME isolated instance as the API above. Derive the port from
+// BASE instead of hardcoding 8901: a QA run on :8922 otherwise silently tests the operator path
+// against a different server (symptom: code:bad_token, not a product failure).
+const QA_PORT = new URL(BASE).port || "80";
 const REPO = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..");
 const DATA = process.env.HERMES_STUDIO_DATA ?? "/tmp/agentus-qa-account";
 // #127: the default budgets are part of the contract asserted below. env-alias mirrors legacy
@@ -171,14 +175,39 @@ try {
     ["session list", "session show", "session messages", "session plan", "session send", "capabilities", "skill"]
       .every((c) => (caps?.commands ?? []).some((x) => x.name === c)),
     JSON.stringify((caps?.commands ?? []).map((c) => c.name)));
-  check("…documents the truncation it actually applies (600 chars / 40 max)",
-    String(caps?.truncation?.messages ?? "").includes("600") && String(caps?.truncation?.tail ?? "").includes("40"),
+  check("…documents complete messages and the 40-row cap",
+    String(caps?.truncation?.messages ?? "").includes("complete text") && String(caps?.truncation?.tail ?? "").includes("40"),
     JSON.stringify(caps?.truncation));
   const messagesArgs = (caps?.commands ?? []).find((c) => c.name === "session messages")?.args ?? [];
-  check("…and names --full as the explicit complete-read exit",
-    messagesArgs.includes("--full"), JSON.stringify(messagesArgs));
+  check("…and no longer names --full (removed after 0.34.0)",
+    !messagesArgs.includes("--full"), JSON.stringify(messagesArgs));
   check("…and states the send gate the operator's setting currently has",
     String(caps?.scope?.send ?? "").startsWith(before ? "ENABLED" : "DISABLED"), String(caps?.scope?.send));
+
+  // 0.35.0: the ASR voice-hotwords noun is registered under its NEW name only, with ASR wording.
+  const capNames = (caps?.commands ?? []).map((c) => c.name);
+  const VH = ["voice-hotwords list", "voice-hotwords add", "voice-hotwords remove", "voice-hotwords set"];
+  check("capabilities registers all four voice-hotwords ASR verbs",
+    VH.every((c) => capNames.includes(c)), JSON.stringify(capNames.filter((n) => n.includes("hotwords"))));
+  check("…and describes them as speech recognition (ASR) voice hotwords that correct mis-recognised words",
+    VH.every((c) => String((caps?.commands ?? []).find((x) => x.name === c)?.returns ?? "")
+      .includes("manage speech recognition (ASR) voice hotwords — correct words the recogniser gets wrong")),
+    JSON.stringify((caps?.commands ?? []).filter((x) => x.name.startsWith("voice-hotwords"))
+      .map((x) => String(x.returns).slice(0, 96))));
+  check("…and does NOT register the retired `hotwords` noun (no compatibility alias)",
+    capNames.every((n) => !n.startsWith("hotwords ")),
+    JSON.stringify(capNames.filter((n) => n.startsWith("hotwords"))));
+  let oldNoun = null;
+  try {
+    execFileSync(process.execPath, [path.join(REPO, "bin/cli.mjs"), "hotwords", "list"], {
+      cwd: REPO, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, ...env },
+    });
+  } catch (e) {
+    const o = String(e.stdout ?? "");
+    oldNoun = o ? JSON.parse(o) : null;
+  }
+  check("the old `hotwords` noun is refused with bad_request",
+    oldNoun?.error?.code === "bad_request", JSON.stringify(oldNoun?.error));
 
   // ---- the skill document: the manual an agent reads on demand, not in every prompt ----
   const skillDoc = execFileSync(process.execPath, [BIN, "skill"], { cwd: REPO, encoding: "utf8" });
@@ -269,23 +298,23 @@ try {
     badBy.code !== 0 && badBy.doc?.error?.code === "bad_request", JSON.stringify(badBy.doc?.error));
 
   // ---- --table: for eyes, not for pipes ----
-  const table = rawCli({ HERMES_STUDIO_DATA: DATA, HERMES_STUDIO_PORT: "8901" }, ["session", "list", "--limit", "3", "--table"]);
+  const table = rawCli({ HERMES_STUDIO_DATA: DATA, HERMES_STUDIO_PORT: QA_PORT }, ["session", "list", "--limit", "3", "--table"]);
   check("--table prints a HUMAN table on stdout, not the JSON envelope",
     table.code === 0 && !table.out.trimStart().startsWith("{") && /live/.test(table.out),
     table.out.split("\n").slice(0, 2).join(" | "));
 
   // ---- operator mode: a human at a shell, using the machine token already on disk ----
-  const asOperator = rawCli({ HERMES_STUDIO_DATA: DATA, HERMES_STUDIO_PORT: "8901" }, ["session", "list", "--limit", "2"]);
+  const asOperator = rawCli({ HERMES_STUDIO_DATA: DATA, HERMES_STUDIO_PORT: QA_PORT }, ["session", "list", "--limit", "2"]);
   const opDoc = (() => { try { return JSON.parse(asOperator.out); } catch { return null; } })();
   check("with no cockpit identity the CLI falls back to the operator (auth.token)", asOperator.code === 0 && opDoc?.success === true,
     opDoc?.error ? JSON.stringify(opDoc.error) : `code ${asOperator.code}`);
   check("…and the operator has NO self row (there is no agent to attribute to)", opDoc?.data?.self === null,
     JSON.stringify(opDoc?.data?.self ?? null));
-  const opRename = rawCli({ HERMES_STUDIO_DATA: DATA, HERMES_STUDIO_PORT: "8901" }, ["session", "rename", dst.id, "操作者改的"]);
+  const opRename = rawCli({ HERMES_STUDIO_DATA: DATA, HERMES_STUDIO_PORT: QA_PORT }, ["session", "rename", dst.id, "操作者改的"]);
   const opRenamed = (() => { try { return JSON.parse(opRename.out); } catch { return null; } })();
   check("…so a rename made by the operator records NO author (NULL title_by)",
     opRenamed?.data?.titleBy == null && opRenamed?.data?.name === "操作者改的", JSON.stringify(opRenamed?.data ?? opRenamed?.error));
-  const noToken = rawCli({ HERMES_STUDIO_DATA: "/tmp/does-not-exist-agentus", HERMES_STUDIO_PORT: "8901" }, ["session", "list"]);
+  const noToken = rawCli({ HERMES_STUDIO_DATA: "/tmp/does-not-exist-agentus", HERMES_STUDIO_PORT: QA_PORT }, ["session", "list"]);
   const noTokenDoc = (() => { try { return JSON.parse(noToken.out); } catch { return null; } })();
   check("with neither identity nor token it refuses with no_identity (never a silent empty list)",
     noToken.code !== 0 && noTokenDoc?.error?.code === "no_identity", JSON.stringify(noTokenDoc?.error));

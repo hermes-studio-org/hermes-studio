@@ -83,18 +83,16 @@ another one
                                        three fixed tiers (262144 / 524288 / 1048576 tokens).
                                        --auto clears it. Anything else is refused (bad_budget),
                                        never silently clamped to the nearest tier.
-  hermes-studio session messages <id> [--tail N] [--role K] [--user] [--full]
-                                      the last N messages, each cut to the documented size.
+  hermes-studio session messages <id> [--tail N] [--role K] [--user]
+                                      the last N messages (default 40; HERMES_STUDIO_MESSAGES_TAIL_MAX
+                                      moves the cap), each COMPLETE — no per-message cut.
                                       --role keeps one kind (user|agent|tool|thought|plan) and
                                       filters BEFORE taking the tail, so --user --tail 3 answers
                                       three user messages even after forty tool rows; --user is
-                                      --role user. meta carries filtered = the pool it read from
-                                      and chars = the returned text length, so you can price the
-                                      prompt. --full is the EXPLICIT complete read: no tail cap,
-                                      no per-message cut, whole transcript; it combines with
-                                      --role/--user but NOT with --tail. Default budgets are
-                                      tunable with HERMES_STUDIO_MESSAGES_TAIL_MAX (40) and
-                                      HERMES_STUDIO_MESSAGE_CHARS (600).
+                                      --role user. meta carries filtered (the pool read), capped
+                                      (a bigger --tail would return more) and chars (the exact
+                                      returned text length, for pricing the prompt). --full was a
+                                      0.34.0-only flag and is gone: passing it is bad_request.
   hermes-studio session plan <id>           the plan object the operator's card renders
   hermes-studio session stage <id> <unclassified|todo|doing|done>
                                       move this session's LABEL on the operator's rail. The label is
@@ -115,6 +113,22 @@ another one
                                        (same switch as send — it costs one agent process)
   hermes-studio session stop <id> [--close]  interrupt the turn it is running; --close stops the PROCESS
                                        (the slot goes cold, the transcript stays)
+
+  hermes-studio voice-hotwords list [--session <id>] [--effective]
+                                       manage speech recognition (ASR) voice hotwords — correct words
+                                       the recogniser gets wrong. "fixed" (the stored array) is always
+                                       returned; --effective adds the exact words[] the next ASR request
+                                       carries plus dynamic / contextTurns / context.
+  hermes-studio voice-hotwords add <词|词=权重>… [--file <path>] [--replace] [--dry-run]
+  hermes-studio voice-hotwords remove <词>… [--file <path>] [--dry-run]
+  hermes-studio voice-hotwords set <词|词=权重>… [--file <path>] [--dry-run]
+                                       add / remove / replace the fixed ASR voice hotwords — correct
+                                       words the recogniser gets wrong (OPEN TO AGENTS —
+                                       no operator-only gate). Words may come from args, --file (one per
+                                       line), or stdin (no args, no --file); @path reads a file only if
+                                       it exists, otherwise it is a literal word. Prints before -> after
+                                       + added/removed/duplicates; writes use CAS (code:conflict on a
+                                       concurrent settings-page edit); --dry-run never writes.
 
   hermes-studio capabilities                the contract: commands, fields, truncation, scope, send state
   hermes-studio workflow <template|instance|node> <verb>   Agent工作流: templates, instances, DAG nodes,
@@ -293,6 +307,28 @@ async function postJSON(pathname, body) {
   return b;
 }
 
+/** PUT JSON to a cockpit route — the whole-table write the voice-hotwords verbs use, carrying the
+ *  compare-and-swap token. Same error contract as `call` / `postJSON`. */
+async function putJSON(pathname, body) {
+  let res;
+  try {
+    res = await fetch(`${EP}${pathname}`, { method: "PUT", headers: headers(true), body: JSON.stringify(body) });
+  } catch (e) {
+    fail("unreachable", `the cockpit did not answer: ${e?.message ?? e}`);
+  }
+  const b = await res.json().catch(() => null);
+  if (!res.ok) {
+    const code = String(b?.error ?? b?.code ?? `http_${res.status}`);
+    const message = String(b?.message ?? b?.error ?? b?.code ?? `the cockpit answered HTTP ${res.status}`);
+    // Surface the server's `field` (e.g. words[2]) INSIDE the branchable error, so a model can tell
+    // which entry of its batch was bad instead of guessing from a generic failure.
+    out({ success: false, error: { code, message, ...(typeof b?.field === "string" ? { field: b.field } : {}) } });
+    process.stderr.write(`error [${code}]: ${message}\n`);
+    process.exit(1);
+  }
+  return b;
+}
+
 /** DELETE a cockpit route. */
 async function deleteAt(pathname) {
   let res;
@@ -439,6 +475,87 @@ function renderTable(data) {
   return `${lines.join("\n")}\n`;
 }
 
+// ---- voice-hotwords: speech-recognition (ASR) hotwords that correct words the recogniser gets wrong ----
+const VOICE_HOTWORDS_USAGE = `manage speech recognition (ASR) voice hotwords — correct words the recogniser gets wrong
+usage: hermes-studio voice-hotwords list [--session <id>] [--effective]
+   hermes-studio voice-hotwords add <词|词=权重>… [--file <path>] [--replace] [--dry-run]
+   hermes-studio voice-hotwords remove <词>… [--file <path>] [--dry-run]
+   hermes-studio voice-hotwords set <词|词=权重>… [--file <path>] [--dry-run]`;
+
+function voiceHotwordsUsage(msg) {
+  process.stderr.write(`${VOICE_HOTWORDS_USAGE}\n`);
+  fail("bad_request", msg);
+}
+
+/** Case-insensitive identity: the word part before any `=weight`. */
+function hotwordKey(entry) {
+  return String(entry).split("=")[0].trim().toLowerCase();
+}
+
+/** Parse one verb's flags. Unknown flags, repeats, missing values and a value that looks like the
+ *  next flag are ALL bad_request — nothing is silently last-wins or swallowed. */
+function parseVoiceHotwordsArgs(verb, args) {
+  const VALUE = new Set(["--file", "--session"]);
+  const BOOL = new Set(["--dry-run", "--replace", "--effective"]);
+  const allowedValue = verb === "list" ? new Set(["--session"]) : new Set(["--file"]);
+  const allowedBool = verb === "list" ? new Set(["--effective"])
+    : verb === "add" ? new Set(["--dry-run", "--replace"]) : new Set(["--dry-run"]);
+  const flags = {};
+  const positional = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i];
+    if (a.startsWith("--")) {
+      if (!VALUE.has(a) && !BOOL.has(a)) voiceHotwordsUsage(`unknown flag ${a}`);
+      if (!allowedValue.has(a) && !allowedBool.has(a)) voiceHotwordsUsage(`${a} is not valid for voice-hotwords ${verb}`);
+      if (BOOL.has(a)) {
+        if (a.slice(2) in flags) voiceHotwordsUsage(`${a} given more than once`);
+        flags[a.slice(2)] = true;
+      } else {
+        const v = args[++i];
+        if (v === undefined || v.startsWith("--")) voiceHotwordsUsage(`${a} needs a value`);
+        setOnce(flags, a.slice(2), v, a);
+      }
+    } else {
+      positional.push(a);
+    }
+  }
+  return { positional, flags };
+}
+
+/** Append words from text, one per line (the settings-page shape); blanks are ignored. */
+function pushWordLines(words, text) {
+  for (const line of String(text).split(/[\r\n]+/)) {
+    const w = line.trim();
+    if (w) words.push(w);
+  }
+}
+
+/** Batch sources: positional words (@path reads a file ONLY when it exists, else a literal word),
+ *  --file lines, or stdin when neither is given. */
+async function collectVoiceHotwords(positional, flags) {
+  const words = [];
+  for (const a of positional) {
+    if (a.startsWith("@") && existsSync(a.slice(1))) pushWordLines(words, readFileSync(a.slice(1), "utf8"));
+    else words.push(a);
+  }
+  if (flags.file) {
+    if (!existsSync(flags.file)) voiceHotwordsUsage(`--file not found: ${flags.file}`);
+    pushWordLines(words, readFileSync(flags.file, "utf8"));
+  }
+  if (!words.length && !flags.file) pushWordLines(words, await readStdin());
+  return words;
+}
+
+/** added / removed counts from before -> after, matched on case-insensitive word identity. */
+function hotwordDiff(before, after) {
+  const beforeKeys = new Set(before.map(hotwordKey));
+  const afterKeys = new Set(after.map(hotwordKey));
+  return {
+    added: after.filter((w) => !beforeKeys.has(hotwordKey(w))).length,
+    removed: before.filter((w) => !afterKeys.has(hotwordKey(w))).length,
+  };
+}
+
 const [cmd, ...rest] = process.argv.slice(2);
 if (!cmd || cmd === "-h" || cmd === "--help" || cmd === "help") {
   process.stderr.write(USAGE);
@@ -577,15 +694,11 @@ if (cmd === "capabilities") {
       : await postJSON("/api/cockpit/session-context", { id, budget: TIERS[flag] });
     out({ success: true, data, meta: meta(data) });
   } else if (verb === "messages") {
-    const USAGE = "usage: hermes-studio session messages <id> [--tail N] [--role user|agent|tool|thought|plan] [--user] [--full]";
+    const USAGE = "usage: hermes-studio session messages <id> [--tail N] [--role user|agent|tool|thought|plan] [--user]";
     if (!id) fail("bad_request", USAGE);
     const at = args.indexOf("--tail");
     const tail = at >= 0 ? args[at + 1] : undefined;
     if (at >= 0 && tail === undefined) fail("bad_request", "--tail needs a number");
-    // #127: --full is the EXPLICIT complete-read exit (no tail clamp, no per-message cut). Two
-    // budgets in one call are a caller guessing — refuse instead of quietly preferring one.
-    const wantFull = args.includes("--full");
-    if (wantFull && at >= 0) fail("bad_request", `--full and --tail contradict each other (${USAGE})`);
     const roleAt = args.indexOf("--role");
     const role = roleAt >= 0 ? args[roleAt + 1] : undefined;
     if (roleAt >= 0 && role === undefined) fail("bad_request", "--role needs a value (one of user, agent, tool, thought, plan)");
@@ -596,12 +709,12 @@ if (cmd === "capabilities") {
       fail("bad_request", `--user and --role ${role} contradict each other`);
     }
     const consumed = new Set([0, at, at + 1, roleAt, roleAt + 1].filter((i) => i >= 0));
-    for (let i = 0; i < args.length; i += 1) if (args[i] === "--user" || args[i] === "--full") consumed.add(i);
+    if (wantUser) consumed.add(args.indexOf("--user"));
     const leftovers = args.filter((_, i) => !consumed.has(i));
     if (leftovers.length) fail("bad_request", `unexpected argument "${leftovers[0]}" (${USAGE})`);
     const roleQ = role ?? (wantUser ? "user" : undefined);
     const data = await call(
-      `/api/cockpit/messages?id=${q(id)}${tail ? `&tail=${q(tail)}` : ""}${roleQ ? `&role=${q(roleQ)}` : ""}${wantFull ? "&full=1" : ""}`,
+      `/api/cockpit/messages?id=${q(id)}${tail ? `&tail=${q(tail)}` : ""}${roleQ ? `&role=${q(roleQ)}` : ""}`,
     );
     out({ success: true, data, meta: meta(data) });
   } else if (verb === "plan") {
@@ -1183,6 +1296,64 @@ the full contract, and \`workflow template params <defId>\` before \`instance st
       });
     } else usage(`unknown node verb: ${verb}`);
   } else usage(`unknown workflow group: ${group} (want template | instance | node)`);
+} else if (cmd === "voice-hotwords") {
+  const [verb, ...args] = rest;
+  if (!verb) {
+    process.stderr.write(`${VOICE_HOTWORDS_USAGE}\n`);
+    process.exit(0);
+  }
+  if (!["list", "add", "remove", "set"].includes(verb)) {
+    process.stderr.write(VOICE_HOTWORDS_USAGE);
+    fail("bad_request", `unknown voice-hotwords verb: ${verb}`);
+  }
+  const { positional, flags } = parseVoiceHotwordsArgs(verb, args);
+  if (verb === "list") {
+    const params = new URLSearchParams();
+    if (flags.session) params.set("sessionId", flags.session);
+    if (flags.effective) params.set("effective", "1");
+    const qs = params.toString();
+    const data = await call(`/api/cockpit/voice-hotwords${qs ? `?${qs}` : ""}`);
+    out({ success: true, data, meta: { schema_version: data?.schema_version ?? 1 } });
+  } else {
+    const words = await collectVoiceHotwords(positional, flags);
+    if (!words.length) voiceHotwordsUsage("pass at least one hotword, --file <path>, or pipe words on stdin");
+    // Read first: `fixed` is the CAS token the server compares against, so a concurrent
+    // settings-page write is refused with code:conflict instead of being silently overwritten.
+    const current = await call("/api/cockpit/voice-hotwords");
+    const before = current.fixed ?? [];
+    let next;
+    if (verb === "set") {
+      next = words;
+    } else if (verb === "add") {
+      const existing = new Set(before.map(hotwordKey));
+      if (flags.replace) {
+        const newKeys = new Set(words.map(hotwordKey));
+        next = [...before.filter((w) => !newKeys.has(hotwordKey(w))), ...words];
+      } else {
+        next = [...before, ...words.filter((w) => !existing.has(hotwordKey(w)))];
+      }
+    } else { // remove by word (weight ignored)
+      const kill = new Set(words.map(hotwordKey));
+      next = before.filter((w) => !kill.has(hotwordKey(w)));
+    }
+    const written = await putJSON("/api/cockpit/voice-hotwords", {
+      words: next,
+      expected: before,
+      ...(flags["dry-run"] ? { dry_run: true } : {}),
+    });
+    const after = written.after ?? next;
+    const { added, removed } = hotwordDiff(before, after);
+    // before -> after is the receipt a model reads; the server's `duplicates` is reported verbatim.
+    process.stderr.write(`voice hotwords: ${JSON.stringify(before)} -> ${JSON.stringify(after)}\n`);
+    out({
+      success: true,
+      data: { ...written, added, removed },
+      meta: {
+        schema_version: written?.schema_version ?? 1,
+        ...(flags["dry-run"] ? { note: "dry run — nothing was written" } : {}),
+      },
+    });
+  }
 } else {
   process.stderr.write(USAGE);
   fail("bad_request", `unknown command: ${cmd}`);

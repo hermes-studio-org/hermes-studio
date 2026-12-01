@@ -32,7 +32,7 @@ import { createFrameGate } from "./ws-order.js";
 import * as ide from "./ide/proxy.js";
 import { terms } from "./term.js";
 import { VoiceError, listVoiceModels, setHotwordSource, synthesize, transcribe, voiceCapabilities } from "./voice.js";
-import { dictationContext, hotwordsFor, vocabularyOf } from "./hotwords.js";
+import { dictationContext, hotwordsFor, normalizeFixedHotwords, vocabularyOf } from "./hotwords.js";
 import { DashscopeTtsConnection, openDashscopeStream, summarizeForSpeech, summaryReasoningEffort } from "./dashscope.js";
 import { bridgeTitle, buildBridgeEnvelope } from "./bridge.js";
 import {
@@ -1202,6 +1202,90 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (url.pathname === "/api/cockpit/capabilities" && req.method === "GET") {
         return send(res, 200, capabilities(sendOk));
       }
+      // ---- 语音识别热词（ASR hotwords）的 CLI 数据面（0.35.0）----
+      // 和网页设置页写同一份 settings.voice.hotwords，ASR 引擎只读这一处。放在 cockpit 闸门内，
+      // 但与 send / delete / archive 不同：热词只影响识别（纠正识别错的词），agent 可读写。
+      if (url.pathname === "/api/cockpit/voice-hotwords") {
+        const sp = url.searchParams;
+        const sid = sp.get("sessionId") || undefined;
+        const effective = sp.get("effective") === "1" || sp.get("effective") === "true";
+        const fixed = getSettings().voice.hotwords;
+        if (req.method === "GET") {
+          if (!effective) return send(res, 200, { schema_version: COCKPIT_SCHEMA_VERSION, fixed });
+          const words = hotwordsFor(store, sid);
+          const context = dictationContext(store, sid);
+          return send(res, 200, {
+            schema_version: COCKPIT_SCHEMA_VERSION,
+            fixed,
+            words: words.map((h) => ({ word: h.word, weight: h.weight, origin: h.origin })),
+            dynamic: words.filter((h) => h.origin === "dynamic").map((h) => ({ word: h.word, weight: h.weight, origin: h.origin })),
+            contextTurns: context.length,
+            context: context.map((c) => ({ role: c.role, text: c.text.slice(0, 80) })),
+          });
+        }
+        if (req.method === "PUT") {
+          let body: Record<string, unknown>;
+          try {
+            body = await readJson(req);
+          } catch {
+            return send(res, 400, { error: COCKPIT_ERRORS.badRequest, code: COCKPIT_ERRORS.badRequest, message: "malformed JSON body" });
+          }
+          // A JSON scalar is still valid JSON, but not a writable request body. Reject it as a clean
+          // bad_request instead of letting `"expected" in body` throw a TypeError into the top-level 500.
+          if (!body || typeof body !== "object" || Array.isArray(body)) {
+            return send(res, 400, {
+              error: COCKPIT_ERRORS.badRequest,
+              code: COCKPIT_ERRORS.badRequest,
+              message: "body must be a JSON object",
+            });
+          }
+          // `expected` is a CAS token, not a truthy value — an EMPTY fixed list must be sendable too.
+          if (!Array.isArray(body.expected)) {
+            return send(res, 400, {
+              error: COCKPIT_ERRORS.badRequest,
+              code: COCKPIT_ERRORS.badRequest,
+              message: "expected (string[]) is required — GET first, then send the fixed array back",
+            });
+          }
+          const before = getSettings().voice.hotwords;
+          if (JSON.stringify(body.expected) !== JSON.stringify(before)) {
+            return send(res, 409, {
+              error: COCKPIT_ERRORS.conflict,
+              code: COCKPIT_ERRORS.conflict,
+              before,
+              message: "voice hotwords changed since you read them — GET again and retry",
+            });
+          }
+          let normalized: ReturnType<typeof normalizeFixedHotwords>;
+          try {
+            normalized = normalizeFixedHotwords(body.words);
+          } catch (e) {
+            const field = (e as { field?: unknown })?.field;
+            return send(res, 400, {
+              error: COCKPIT_ERRORS.invalidHotword,
+              code: COCKPIT_ERRORS.invalidHotword,
+              ...(typeof field === "string" ? { field } : {}),
+              message: String((e as Error)?.message ?? e),
+            });
+          }
+          const after = normalized.words;
+          // dry_run runs the full validation + CAS and shows the real before -> after, but never saves.
+          if (body.dry_run !== true) saveSettings({ hotwords: after });
+          return send(res, 200, {
+            schema_version: COCKPIT_SCHEMA_VERSION,
+            ok: true,
+            before,
+            after,
+            duplicates: normalized.duplicates,
+            ...(body.dry_run === true ? { dry_run: true } : {}),
+          });
+        }
+        return send(res, 405, {
+          error: COCKPIT_ERRORS.badRequest,
+          code: COCKPIT_ERRORS.badRequest,
+          message: `${req.method} is not supported on /api/cockpit/voice-hotwords`,
+        });
+      }
       // Issue #84: the 主 agent is the operator's stand-in — it may hand work out even while
       // 驾驶舱互发消息 is switched OFF. Exactly ONE session can carry that role (see
       // SessionManager.ensureMainBot), and nothing else about the gate changes: two ordinary
@@ -1436,11 +1520,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (url.pathname === "/api/cockpit/messages" && req.method === "GET") {
         const id = url.searchParams.get("id") ?? "";
         if (!rowOf(id)) return send(res, 404, { error: COCKPIT_ERRORS.noSuchSession });
-        // #127: `--full` is one explicit complete-read mode. Two contradictory budgets in one call
-        // would be a caller guessing, so refuse instead of picking one (the CLI refuses too).
-        const full = url.searchParams.get("full") === "1";
-        if (full && url.searchParams.has("tail")) {
-          return send(res, 400, { error: COCKPIT_ERRORS.badRequest, message: "full=1 cannot be combined with tail" });
+        // v0.34.1: the only budget is the tail. `--full` is gone; reject the old REST spelling
+        // instead of silently honouring a flag callers should stop using.
+        if (url.searchParams.has("full")) {
+          return send(res, 400, { error: COCKPIT_ERRORS.badRequest, message: "full is no longer supported; messages are complete by default" });
         }
         const tail = Number(url.searchParams.get("tail") ?? MESSAGES_TAIL_DEFAULT);
         // `role`/`user` (issue #76): the reader asks for a KIND, not the last N rows of anything.
@@ -1448,11 +1531,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (rawRole && !isMessageRole(rawRole)) {
           return send(res, 400, { error: COCKPIT_ERRORS.badRequest, message: `unknown role "${rawRole}" (one of ${MESSAGE_ROLES.join(", ")})` });
         }
-        // The default reader stays inside the old 2000-row window. FULL really reads the transcript:
-        // a 2000-row hard limit here would make the "complete" answer silently incomplete.
-        const sourceLimit = full ? Number.MAX_SAFE_INTEGER : 2000;
+        // The tail cap is at most 40 by default, so the existing 2000-row read window is enough.
+        // Role filtering happens inside that window, as it always has; `meta.filtered` reports the
+        // pool actually seen so an empty answer can be told apart from an empty session.
         const out = tailMessages(
-          mgr.messages(id, -1, sourceLimit), tail, rawRole && isMessageRole(rawRole) ? rawRole : undefined, full,
+          mgr.messages(id, -1, 2000), tail, rawRole && isMessageRole(rawRole) ? rawRole : undefined,
         );
         return send(res, 200, { schema_version: COCKPIT_SCHEMA_VERSION, messages: out.rows, meta: out.meta });
       }

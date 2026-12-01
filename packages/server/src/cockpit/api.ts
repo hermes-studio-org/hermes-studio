@@ -27,11 +27,12 @@ import {
  *  adoption used). */
 export const COCKPIT_SCHEMA_VERSION = 2;
 
-/** How many messages `messages --tail` may return at most. The tail is for "what is it doing NOW",
- *  not for mirroring a transcript into another agent's context — an agent that pastes 400 messages
- *  into its own prompt has spent the operator's tokens on history nobody asked for. */
+/** How many messages `messages --tail` may return at most, and the default when --tail is absent.
+ *  v0.34.1: the operator set the default to 40 (it used to be 10). The tail is for "what is it doing
+ *  NOW", not for mirroring a transcript into another agent's context — an agent that pastes 400
+ *  messages into its own prompt has spent the operator's tokens on history nobody asked for. */
 export const MESSAGES_TAIL_MAX = 40;
-export const MESSAGES_TAIL_DEFAULT = 10;
+export const MESSAGES_TAIL_DEFAULT = 40;
 
 /** `messages --role` / `--user` (issue #76).
  *
@@ -50,15 +51,12 @@ export function isMessageRole(v: string): v is MessageRole {
   return (MESSAGE_ROLES as readonly string[]).includes(v);
 }
 
-/** How many characters of ONE message are returned. Long replies (a full file dump, a 2000-line
- *  stack trace) are exactly what a reader wants a glimpse of, not a copy of. */
-export const MESSAGE_CHARS = 600;
-
-/** #127: the two tail budgets are configurable, but only by an OPERATOR who owns the token bill.
- *  Both are read on every call so a running server can be tuned without a restart; anything that is
- *  not a positive integer falls back to the shipped default (never NaN / 0 / Infinity into `slice`). */
+/** #127 → v0.34.1: the ROW cap is kept because `session messages` is an agent-facing read: an
+ *  unbounded tail is the easiest way to blow a prompt budget. Per-message character cut is GONE —
+ *  the operator asked for complete single messages by default, so no second budget is exposed.
+ *  Read on every call so a running server can be tuned without a restart; anything that is not a
+ *  positive integer falls back to the shipped default (never NaN / 0 / Infinity into `slice`). */
 const ENV_MESSAGES_TAIL_MAX = "HERMES_STUDIO_MESSAGES_TAIL_MAX";
-const ENV_MESSAGE_CHARS = "HERMES_STUDIO_MESSAGE_CHARS";
 function positiveIntEnv(name: string, fallback: number): number {
   const raw = process.env[name];
   if (typeof raw !== "string" || !/^\d+$/.test(raw.trim())) return fallback;
@@ -67,9 +65,6 @@ function positiveIntEnv(name: string, fallback: number): number {
 }
 export function messagesTailMax(): number {
   return positiveIntEnv(ENV_MESSAGES_TAIL_MAX, MESSAGES_TAIL_MAX);
-}
-export function messageChars(): number {
-  return positiveIntEnv(ENV_MESSAGE_CHARS, MESSAGE_CHARS);
 }
 
 /** Room name of the send gate in the operator's settings (`agent.cockpitSend`). Named in one place
@@ -121,9 +116,9 @@ export type CockpitMessageRow = {
   seq: number;
   kind: string;
   at: number;
-  /** TRUNCATED: see `truncation` in `capabilities`. A cut message ends with `…`. */
+  /** COMPLETE text of one stored message; no per-message character cut in v0.34.1. */
   text: string;
-  /** the text was longer than the budget */
+  /** Kept for schema compatibility only — always false now that single messages are never cut. */
   truncated: boolean;
 };
 
@@ -144,7 +139,7 @@ export function capabilities(sendEnabled: boolean): Record<string, unknown> {
       },
       { name: "session rename", args: ["<id>", "<title…>", "--auto"], returns: "name a session (--auto clears back to the generated name)" },
       { name: "session show", args: ["<id>"], returns: "one session in detail, including any approval it is waiting on" },
-      { name: "session messages", args: ["<id>", "--tail N", "--role <k>", "--user", "--full"], returns: `the last N messages (default ${MESSAGES_TAIL_DEFAULT}, max ${messagesTailMax()}; both budgets are operator-tunable via HERMES_STUDIO_MESSAGES_TAIL_MAX / HERMES_STUDIO_MESSAGE_CHARS), each cut to ${messageChars()} chars. --full is the EXPLICIT complete-read exit: it ignores the tail maximum and the per-message cut, reads the whole transcript (not just the bounded 2000-row default window) and never sets truncated; --full and --tail contradict each other. --role keeps one kind (${MESSAGE_ROLES.join("|")}) and filters BEFORE the tail, so --user --tail 3 on a session whose last forty rows are tool output still answers three user messages; --user is --role user and combines with --full. meta reports asked/returned/available/filtered/role/full/chars — chars is the sum of the returned text lengths, so you can price the prompt BEFORE pasting it; filtered is the pool the tail came from, so an empty answer can be told apart from an empty session` },
+      { name: "session messages", args: ["<id>", "--tail N", "--role <k>", "--user"], returns: `the last N messages (default ${MESSAGES_TAIL_DEFAULT}, max ${messagesTailMax()} — operator override: HERMES_STUDIO_MESSAGES_TAIL_MAX), each returned COMPLETE (no per-message cut). --role keeps one kind (${MESSAGE_ROLES.join("|")}) and filters BEFORE the tail, so --user --tail 3 answers three user messages even after forty tool rows; --user is --role user. meta reports asked/returned/available/filtered/role/capped/chars: capped means a bigger --tail would return more rows, available is the pool this call read, filtered is the pool the tail came from, and chars is the exact sum of returned text lengths so you can price the prompt BEFORE pasting it` },
       { name: "session plan", args: ["<id>"], returns: "the plan object the operator's card renders (title/items/explanation/terminal)" },
       {
         name: "session model",
@@ -182,15 +177,22 @@ export function capabilities(sendEnabled: boolean): Record<string, unknown> {
       { name: "workflow node transcript", args: ["<instanceId>", "[--tail N]"], returns: "raw StoredMessage[] replay of the instance's shared session (default 2000 tail, max 5000), with sessionId and hasOlder. For an existing instance whose session is not created yet, answers 200 with no_session:true and an empty replay — NOT instance_not_found" },
       { name: "workflow node approve", args: ["<instanceId>", "<nodeId>", "[--comment <text>]", "[--decision-id <id>]"], returns: "pass an awaiting_gate node: node becomes done, instance goes back to running and advances. decisionId is echoed in the response; pass it back via --decision-id on a retry to get an idempotent answer (a fresh id on an already-decided node answers not_awaiting_gate)" },
       { name: "workflow node reject", args: ["<instanceId>", "<nodeId>", "[--reason <text>]", "[--mode rerun|terminate]", "[--decision-id <id>]"], returns: "reject an awaiting_gate node. --mode rerun (default) feeds the reason back into this node and re-runs it; --mode terminate skips all pending nodes and rejects the whole instance (reason optional). decisionId is echoed in the response; pass it back via --decision-id on a retry to get an idempotent answer" },
+
+      // ---- 语音识别热词（ASR hotwords，纠正识别错的词）（0.35.0）—— agent 可读写 ----
+      { name: "voice-hotwords list", args: ["[--session <id>]", "[--effective]"], returns: "manage speech recognition (ASR) voice hotwords — correct words the recogniser gets wrong. Lists the FIXED ASR hotwords: `fixed` is the stored string array and is ALWAYS returned; it is the CAS token for add/remove/set. --effective adds the exact `words[]` [{word,weight,origin}] the next ASR request would carry, plus `dynamic[]`, `contextTurns` and `context` mined from the session transcript. Read this before a write" },
+      { name: "voice-hotwords add", args: ["<词|词=权重>…", "[--file <path>]", "[--dry-run]", "[--replace]"], returns: "manage speech recognition (ASR) voice hotwords — correct words the recogniser gets wrong by adding fixed words to the ASR vocabulary. Words come from positional args, --file (one per line), or stdin (when neither args nor --file are given); an `@path` is read as a file ONLY if that file really exists, otherwise it is a literal word. Weight 1..5 (6-49 collapse to 5) or 50 (super-hotword), default 4; at most 60 chars; deduped case-insensitively. Idempotent by default (a word already present → added:0); --replace allows changing an existing word's weight. Prints before -> after plus added/removed/duplicates. --dry-run prints the change WITHOUT writing. CAS: GET first then PUT with `expected`; a concurrent settings-page write answers code:conflict (no silent retry). OPEN TO AGENTS — no operator-only gate" },
+      { name: "voice-hotwords remove", args: ["<词>…", "[--file <path>]", "[--dry-run]"], returns: "manage speech recognition (ASR) voice hotwords — correct words the recogniser gets wrong by removing fixed words BY NAME (weight ignored) and reporting `removed`. Same word sources, dedupe, CAS/conflict, --dry-run and before -> after contract as `voice-hotwords add`. OPEN TO AGENTS" },
+      { name: "voice-hotwords set", args: ["<词|词=权重>…", "[--file <path>]", "[--dry-run]"], returns: "manage speech recognition (ASR) voice hotwords — correct words the recogniser gets wrong by REPLACING the whole fixed list with the given words. Same word sources, validation, CAS/conflict, --dry-run and before -> after contract as `voice-hotwords add`. OPEN TO AGENTS" },
     ],
     truncation: {
-      messages: `by default each message's text is cut to ${messageChars()} characters; a cut one ends with … and reports truncated:true. --full turns the cut OFF and reads the whole transcript; meta.chars prices what you are about to paste`,
-      tail: `by default at most ${messagesTailMax()} messages per call (operator override: HERMES_STUDIO_MESSAGES_TAIL_MAX; per-message budget: HERMES_STUDIO_MESSAGE_CHARS). --full is the explicit unbounded read and never reports capped`,
+      messages: `complete text for every returned message — no per-message character cut; truncated:false is kept only for schema compatibility. meta.chars prices what you are about to paste`,
+      tail: `at most ${messagesTailMax()} messages per call (operator override: HERMES_STUDIO_MESSAGES_TAIL_MAX); meta.capped says when a bigger --tail would return more`,
       plan_items: "not truncated — a plan is short by construction (it is a step list)",
     },
     auth: {
       how: "environment only: HERMES_STUDIO_COCKPIT_ENDPOINT / HERMES_STUDIO_COCKPIT_TOKEN / HERMES_STUDIO_COCKPIT_SESSION are set by the cockpit when it spawns you; HERMES_STUDIO_COCKPIT_BIN is the hermes-studio launcher itself, so every call is \"$HERMES_STUDIO_COCKPIT_BIN\" session <verb>",
       operator: "outside a session the CLI also works for the operator: it reads <DATA_DIR>/auth.token (the machine token scripts already use) and talks to HERMES_STUDIO_ENDPOINT or 127.0.0.1:HERMES_STUDIO_PORT. In that mode there is no `self`, and a rename records no author (NULL title_by = the operator).",
+      voice_hotwords: "OPEN TO AGENTS: `voice-hotwords list|add|remove|set` (speech-recognition hotwords that correct words the recogniser gets wrong) is writable with the agent cockpit token — it is not gated by the operator-only delete/archive door and there is no operator-only write gate for it.",
       rule: "never print, echo, export or pass those variables anywhere — they identify your session",
     },
     session_list: {
@@ -237,6 +239,7 @@ export function capabilities(sendEnabled: boolean): Record<string, unknown> {
         ? "ENABLED (same switch as send): `session wake <id>` starts a cold row, or `session send <id> --wake` wakes then delivers (answer carries delivered_after_wake). Rows carry `wakeable` — a cold, non-archived session. Wake sparingly: each one costs a process."
         : "DISABLED: 驾驶舱互发消息 is off; wake answers code:sends_disabled (wake+send are one intent).",
       cold_targets: "`session send` to a cold session answers code:target_cold — that is NOT a refusal of the conversation, only of the implicit process. Check `wakeable` on the row.",
+      voice_hotwords: "OPEN TO AGENTS — unlike delete/archive, all four `voice-hotwords` verbs (list/add/remove/set) are writable with the agent cockpit token. They only change speech-recognition hotwords (words the recogniser gets wrong); they never touch history or processes. Writes are CAS-checked against the settings page and answer code:conflict on a concurrent edit.",
     },
     workflow: {
       bin: "hermes-studio workflow <template|instance|node> <verb> — Agent工作流, one noun deeper than session",
@@ -267,6 +270,22 @@ export function capabilities(sendEnabled: boolean): Record<string, unknown> {
         "decisionId replay is idempotent ONLY when you pass the same --decision-id (echoed in the response); a CLI call without it generates a fresh id and a retry after a timeout will answer not_awaiting_gate",
         "node chat appends to chat[] only; output is the last agent text and is never overwritten by chat",
       ],
+    },
+    voice_hotwords: {
+      bin: "hermes-studio voice-hotwords list|add|remove|set — manage speech recognition (ASR) voice hotwords: fixed words that correct words the recogniser gets wrong (`词` or `词=权重`, weight 1..5 (6-49 collapse to 5) or 50, default 4, <=60 chars, case-insensitive dedupe)",
+      why_cockpit_routes: "/api/cockpit/voice-hotwords wraps the SAME settings.voice.hotwords the web settings page writes, so the ASR engine and both UIs read one list. The route sits behind the same loopback + token gate as the other cockpit data commands.",
+      auth: "OPEN TO AGENTS: these only bias ASR recognition — they are not history or process control, so the operator-only delete/archive gate does NOT apply. An agent cockpit token and the operator machine token both work.",
+      write_shape: {
+        route: "PUT /api/cockpit/voice-hotwords",
+        body: "{ words: string[], expected: string[], dry_run?: boolean }",
+        expected: "the `fixed` array from GET — REQUIRED; the server answers code:conflict (409) if it no longer matches (no silent retry)",
+        normalization: "server-side normalizeFixedHotwords is the single source: trim, weight 1..5 (6-49 collapse to 5) or >=50 -> 50, default 4, <=60 chars, lowercase dedupe; ANY invalid entry rejects the WHOLE batch with code:invalid_hotword + field",
+        receipt: "before -> after plus added / removed / duplicates; --dry-run prints the change without writing",
+      },
+      error_codes: {
+        malformed: ["bad_request", "invalid_hotword"],
+        conflict: ["conflict"],
+      },
     },
     discipline: [
       "read before you assert: call `context` instead of trusting your memory of another session",
@@ -564,25 +583,22 @@ function normPath(p: string): string {
   return p.replace(/\/+$/, "") || "/";
 }
 
-/** A transcript row in the CLI's vocabulary: the payload is normalised to TEXT and cut, because an
- *  agent's reader is a prompt, not a renderer. Unknown payload shapes are stringified rather than
- *  dropped — "something happened here that I cannot read" is better than a silent gap.
+/** A transcript row in the CLI's vocabulary: the payload is normalized to TEXT, because an agent's
+ *  reader is a prompt, not a renderer. Unknown payload shapes are stringified rather than dropped —
+ *  "something happened here that I cannot read" is better than a silent gap.
  *
- *  #127: `chars` is the per-message budget. `Infinity` is the explicit `--full` read: no cut, no
- *  ellipsis, `truncated:false` whatever the payload shape. */
-export function messageRow(m: StoredMessage, chars = messageChars()): CockpitMessageRow {
-  const raw = textOf(m, chars);
-  const cut = Number.isFinite(chars) && raw.length > chars;
+ *  v0.34.1: single messages are COMPLETE. `truncated:false` stays for schema compatibility only. */
+export function messageRow(m: StoredMessage): CockpitMessageRow {
   return {
     seq: m.seq,
     kind: m.kind,
     at: m.createdAt,
-    text: cut ? `${raw.slice(0, chars - 1)}…` : raw,
-    truncated: cut,
+    text: textOf(m),
+    truncated: false,
   };
 }
 
-function textOf(m: StoredMessage, chars = MESSAGE_CHARS): string {
+function textOf(m: StoredMessage): string {
   const p = (m.payload ?? null) as
     | { content?: { text?: unknown }; text?: unknown; entries?: { content?: unknown }[]; _meta?: unknown }
     | null;
@@ -592,48 +608,40 @@ function textOf(m: StoredMessage, chars = MESSAGE_CHARS): string {
   if (typeof p.text === "string") return p.text;
   // plan frames and tool rows: the text a reader wants is the steps / the title
   if (Array.isArray(p.entries)) return p.entries.map((e) => `- ${String(e.content ?? "")}`).join("\n");
-  // Unknown shapes are stringified. The 2× guard kept a malformed row from flooding the default
-  // reader; in FULL mode `Infinity * 2` keeps the whole thing (the caller asked for the cost).
-  return JSON.stringify(p).slice(0, chars * 2);
+  // Unknown shapes are stringified in full. The text is what the caller came to read.
+  return JSON.stringify(p);
 }
 
 /** The tail of a transcript. `tail` is clamped rather than refused: a caller asking for 500 gets the
  *  documented maximum, and `meta.capped` says so — a silent short answer reads as "there was
- *  less".
+ *  less". Filtering still happens BEFORE the slice — `--user --tail 3` must answer three user rows
+ *  even when the end of the transcript is all tool output.
  *
- *  #127: `full` is the opt-in complete read. It takes the WHOLE filtered pool (no clamp, no default
- *  tail), leaves each message whole, and reports `meta.chars` = the exact length sum of the returned
- *  texts so a caller can price the prompt before sending it. Filtering still happens BEFORE the
- *  slice — `--full --role agent` means "all agent rows", not "all rows after filtering the tail". */
+ *  v0.34.1: the tail cap is the ONLY budget. Every returned message carries its complete text. */
 export function tailMessages(
   rows: readonly StoredMessage[],
   tail: number,
   role?: MessageRole,
-  full = false,
 ): { rows: CockpitMessageRow[]; meta: Record<string, unknown> } {
   const want = Number.isFinite(tail) ? Math.max(1, Math.floor(tail)) : MESSAGES_TAIL_DEFAULT;
-  const max = full ? Number.POSITIVE_INFINITY : messagesTailMax();
+  const max = messagesTailMax();
   const capped = Math.min(max, want);
-  // Filter FIRST, then take the tail. The other order answers "there is nothing" whenever the end
-  // of the transcript happens to be tool rows — and an empty answer is indistinguishable from an
-  // empty session.
   const pool = role ? rows.filter((m) => m.kind === role) : rows;
-  const slice = full ? pool : pool.slice(-capped);
-  const out = slice.map((m) => messageRow(m, full ? Number.POSITIVE_INFINITY : messageChars()));
+  const slice = pool.slice(-capped);
+  const out = slice.map((m) => messageRow(m));
   return {
     rows: out,
     meta: {
-      asked: full ? pool.length : want,
+      asked: want,
       returned: out.length,
       available: rows.length,
       // `filtered` is the pool the tail was taken from. 「只剩 2 条」 must be readable as 「这个池子里
       // 只有 2 条」, never as 「整段只有 2 条」 — the same discipline as `capped`.
       filtered: pool.length,
       role: role ?? null,
-      capped: !full && want > capped,
-      full,
-      // The bill, in characters of returned TEXT — not an internal accounting field: the reason
-      // --full exists is that a caller can see what it is about to put in a prompt.
+      capped: want > capped,
+      // The bill, in characters of returned TEXT: a caller can see what it is about to put in a
+      // prompt before pasting it. Complete messages make this number the real cost.
       chars: out.reduce((sum, row) => sum + row.text.length, 0),
     },
   };
@@ -665,4 +673,8 @@ export const COCKPIT_ERRORS = {
   badRequest: "bad_request",
   /** #125: a context budget outside the three fixed tiers (no clamp). */
   badBudget: "bad_budget",
+  /** 0.35.0: a `voice-hotwords` batch failed validation; `field` names the offending entry. */
+  invalidHotword: "invalid_hotword",
+  /** 0.35.0: a `voice-hotwords` write lost its compare-and-swap race with the settings page. */
+  conflict: "conflict",
 } as const;

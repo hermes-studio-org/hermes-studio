@@ -18,6 +18,7 @@
 // at a time, so a per-component hook would be a lie.
 import { useEffect, useSyncExternalStore } from "react";
 import type { ReadTarget, SpeakMode } from "./autoRead";
+import { stripEmoTags } from "./tusMood";
 import { createSpeakQueue } from "./speakQueue";
 import { toSpeakable, estimateSpeechSeconds, humanDuration, SPEAKABLE_RULES_VERSION, type SpeakableNotes } from "./speakable";
 
@@ -1383,6 +1384,20 @@ export function useSpeaker(): SpeakState {
  *  ever spoken while the earlier paragraphs were dropped for good (issue #67). */
 const readKeys = new Set<string>();
 const READ_KEYS_MAX = 1024;
+/** A cold-slot reply-on-done wake rebuilds the frontend transcript from a full replay. Id-less rows
+ *  get a fresh `anon@N` key (transcript.ts), so the KEY guard alone cannot recognise a paragraph that
+ *  was already read before the rebuild — it was read again. Keep a bounded set of the TEXT actually
+ *  spoken too: identical text (after stripping [emo:] tags) is a replay, not a new reply. */
+const readTexts = new Set<string>();
+const READ_TEXTS_MAX = READ_KEYS_MAX;
+
+function trimReadSet(set: Set<string>, max: number): void {
+  while (set.size > max) {
+    const oldest = set.values().next().value;
+    if (oldest === undefined) break;
+    set.delete(oldest);
+  }
+}
 
 /** One speaker, one segment at a time — and the queue holds only the NEWEST waiting segment.
  *  `speakQueue.ts` owns that rule: never cut the sentence being played, but a paragraph that has
@@ -1422,16 +1437,18 @@ export function isCallActive(): boolean {
 /** Whether this message may be read. `enabled` is the level RESOLVED for this session (#68) — not
  *  the global `prefs.autoRead` mirror, which is only the default layer: a session whose horn was
  *  turned on must not be silenced by a global that is still "off". */
-export function shouldAutoRead(key: string, isNewTurn: boolean, enabled: boolean): boolean {
+export function shouldAutoRead(key: string, text: string, isNewTurn: boolean, enabled: boolean): boolean {
   if (callActive) return false;
   if (!enabled || !isNewTurn) return false;
   if (readKeys.has(key)) return false;
+  const spoken = stripEmoTags(text).trim();
+  if (spoken && readTexts.has(spoken)) return false;
   readKeys.add(key);
-  // Bounded: a long-lived tab reads thousands of messages and this must not grow forever.
-  while (readKeys.size > READ_KEYS_MAX) {
-    const oldest = readKeys.values().next().value;
-    if (oldest === undefined) break;
-    readKeys.delete(oldest);
+  // Bounded: a long-lived tab reads thousands of messages and neither set may grow forever.
+  trimReadSet(readKeys, READ_KEYS_MAX);
+  if (spoken) {
+    readTexts.add(spoken);
+    trimReadSet(readTexts, READ_TEXTS_MAX);
   }
   return true;
 }
@@ -2606,7 +2623,7 @@ export function useAutoRead(targets: ReadTarget[] | null, ready: boolean, mode?:
     if (!on || !ready || !targets?.length) return;
     for (const t of targets) {
       if (!t.text.trim()) continue;
-      if (!shouldAutoRead(t.key, true, on)) continue;
+      if (!shouldAutoRead(t.key, t.text, true, on)) continue;
       enqueueRead(t);
     }
   }, [sig, ready, on]);

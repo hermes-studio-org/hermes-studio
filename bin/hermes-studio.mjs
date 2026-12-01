@@ -45,6 +45,16 @@ Options
   -v, --version      print the version
 
 Commands (client side — they need the identity the cockpit gives an agent it spawns)
+  hermes-studio voice-hotwords list [--session <id>] [--effective]
+                                   manage speech recognition (ASR) voice hotwords — correct words the
+                                   recogniser gets wrong; --effective shows the words the next ASR
+                                   request carries (fixed always returned; CAS token for writes)
+  hermes-studio voice-hotwords add <词|词=权重>… [--file <path>] [--replace] [--dry-run]
+  hermes-studio voice-hotwords remove <词>… [--file <path>] [--dry-run]
+  hermes-studio voice-hotwords set <词|词=权重>… [--file <path>] [--dry-run]
+                                   agent-writable ASR hotwords; --dry-run never writes, writes are
+                                   CAS-checked (code:conflict on a concurrent settings-page edit).
+                                   Run \`voice-hotwords\` with no verb for the full command list.
   hermes-studio workflow template list|show|params|create|delete
   hermes-studio workflow instance list|start|show|watch|continue|cancel
   hermes-studio workflow node show|chat|transcript|approve|reject
@@ -94,9 +104,10 @@ function fail(message) {
 // into an `else` block.
 //
 // `session` is the noun the session-scoped verbs hang off; `workflow` is the Agent工作流 noun
-// (template / instance / node); `capabilities` and `skill` sit at the top level because they
-// describe the CLI itself, not a session.
-const CLIENT_NOUNS = new Set(["session", "workflow", "capabilities", "skill"]);
+// (template / instance / node); `voice-hotwords` manages ASR hotwords (words the recogniser gets
+// wrong); `capabilities` and `skill` sit at the top level because they describe the CLI itself,
+// not a session. `hotwords` is deliberately NOT an alias — it is a brand-new noun with no back-compat.
+const CLIENT_NOUNS = new Set(["session", "workflow", "voice-hotwords", "capabilities", "skill"]);
 if (CLIENT_NOUNS.has(process.argv[2])) {
   const child = spawn(process.execPath, [path.join(PKG_ROOT, "bin/cli.mjs"), ...process.argv.slice(2)], {
     stdio: "inherit",
