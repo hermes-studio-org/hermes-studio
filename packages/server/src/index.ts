@@ -54,7 +54,7 @@ import type {
 } from "../../shared/src/index.js";
 import {
   COCKPIT_ERRORS, COCKPIT_SCHEMA_VERSION, LIST_LIMIT_MAX, MESSAGES_TAIL_DEFAULT, MESSAGE_ROLES,
-  capabilities, isMessageRole, listSessions, modelContextOf, parseSince, sendAllowed, sessionRow, tailMessages,
+  capabilities, isMessageRole, listSessions, messagesTailMax, modelContextOf, parseSince, sendAllowed, sessionRow, tailMessages,
   type ListQuery,
 } from "./cockpit/api.js";
 import {
@@ -999,6 +999,15 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         plan: store.getPlan(s.id),
         permissions: mgr.pendingFor(s.id).length,
       });
+      // #128: both cockpit readers must ask for the NEWEST bounded window. `messagesAfter(-1, N)`
+      // walks forward from seq 0 and is correct only for replay; here it made every long session
+      // look like its first 2000 rows. mgr.messages() is that replay helper — do not use it for reads.
+      const cockpitMessageWindow = (id: string, role?: string) => {
+        const limit = messagesTailMax();
+        return role && isMessageRole(role)
+          ? store.messagesLastKinds(id, [role], limit)
+          : store.messagesTail(id, limit).messages;
+      };
       // ---- Agent工作流 CLI 数据面（0.31.0）----
       // 网页走 WS 命令，CLI 走这组 REST；两者共用同一个 WorkflowEngine 与 shared 视图类型，
       // 所以状态机 / 默认值 / 幂等 / 字段形状不会有两份实现。所有路由都在 cockpit 鉴权闸门之后。
@@ -1442,7 +1451,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           session: summarize(info),
           plan: store.getPlan(id),
           pending: waiting,
-          messages: tailMessages(mgr.messages(id, -1, 500), 0).meta,
+          messages: tailMessages(cockpitMessageWindow(id), 0, undefined, store.messageCount(id)).meta,
         });
       }
       // ---- #125: CLI 的模型 / 上下文动作 ------------------------------------------
@@ -1531,11 +1540,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (rawRole && !isMessageRole(rawRole)) {
           return send(res, 400, { error: COCKPIT_ERRORS.badRequest, message: `unknown role "${rawRole}" (one of ${MESSAGE_ROLES.join(", ")})` });
         }
-        // The tail cap is at most 40 by default, so the existing 2000-row read window is enough.
-        // Role filtering happens inside that window, as it always has; `meta.filtered` reports the
-        // pool actually seen so an empty answer can be told apart from an empty session.
+        // #128: the source window must be the NEWEST rows, not the oldest 2000. Role filtering goes
+        // into the SQL query (messagesLastKinds) so a sparse role still answers from the whole
+        // transcript. `available` is the true total, `window` the rows actually read.
+        const role = rawRole && isMessageRole(rawRole) ? rawRole : undefined;
         const out = tailMessages(
-          mgr.messages(id, -1, 2000), tail, rawRole && isMessageRole(rawRole) ? rawRole : undefined,
+          cockpitMessageWindow(id, role), tail, role, store.messageCount(id),
         );
         return send(res, 200, { schema_version: COCKPIT_SCHEMA_VERSION, messages: out.rows, meta: out.meta });
       }

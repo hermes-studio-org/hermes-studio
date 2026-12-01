@@ -103,6 +103,26 @@ const withEnv = (name: string, value: string | undefined, fn: () => void): void 
       && String((caps.truncation as Record<string, string>).messages).includes("no per-message character cut"));
 }
 
+// ───────────────────────────────────────────────────────────── A2. byte budget：window 要说真话
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "msgfull-bytes-"));
+  const store = new Store(path.join(dir, "hermes-studio.sqlite"));
+  const id = "byte-budget";
+  for (let i = 0; i < 8; i += 1) {
+    // 300 KB payload crosses PAGE_BYTES (256 KB); the newest row alone fills the budget.
+    const text = i === 7 ? "B".repeat(300_000) : `small-${i}`;
+    store.appendMessage({ sessionId: id, kind: "agent", payload: { content: { text } }, createdAt: i + 1 });
+  }
+  const page = store.messagesTail(id, 40);
+  const out = tailMessages(page.messages, 40, undefined, store.messageCount(id));
+  check("A byte-budget-short window reports the real window, not a short session",
+    page.messages.length < 8 && out.meta.window === page.messages.length
+      && out.meta.available === 8 && out.rows.length === page.messages.length,
+    `window=${out.meta.window} available=${out.meta.available} rows=${out.rows.length}`);
+  store.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
 // ───────────────────────────────────────────────────────────── B. 端到端：自起隔离实例，真实 CLI + 2105 行
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), "agentus-msgfull-134-"));
 const serverEnv: Record<string, string | undefined> = { ...process.env };
@@ -184,9 +204,11 @@ try {
   const dft = cli(["session", "messages", sid]).doc;
   const drows = dft?.data?.messages ?? [];
   const dmeta = dft?.meta ?? {};
-  check("B default returns the last 40 rows from the bounded source window",
-    dft?.success === true && drows.length === 40 && dmeta.capped === false && dmeta.available === 2000,
-    `returned=${drows.length} capped=${dmeta.capped} available=${dmeta.available}`);
+  check("B default returns the LAST 40 rows of the whole session (issue #128)",
+    dft?.success === true && drows.length === 40 && dmeta.capped === false
+      && dmeta.available === TOTAL && dmeta.window === 40
+      && drows.at(-1)?.seq === TOTAL && drows[0]?.seq === TOTAL - 39,
+    `returned=${drows.length} first=${drows[0]?.seq} last=${drows.at(-1)?.seq} available=${dmeta.available} window=${dmeta.window}`);
   const clamped = cli(["session", "messages", sid, "--tail", "500"]).doc;
   check("B --tail 500 is clamped to the 40-row cap with capped:true",
     clamped?.data?.messages?.length === 40 && clamped.meta?.capped === true
@@ -214,11 +236,23 @@ try {
 
   const agents = cli(["session", "messages", sid, "--role", "agent"]).doc;
   const arows = agents?.data?.messages ?? [];
-  check("B --role agent filters first and returns complete agent rows",
+  check("B --role agent filters in SQL and returns the LAST agent rows, not the old window",
     agents?.success === true && arows.length === 40 && arows.every((m: { kind: string }) => m.kind === "agent")
       && arows.every((m: { truncated: boolean }) => m.truncated === false)
-      && agents.meta?.filtered > 40 && agents.meta?.chars === sumChars(arows),
-    `returned=${arows.length} filtered=${agents.meta?.filtered}`);
+      && arows.at(-1)?.seq === 2101 && agents.meta?.available === TOTAL && agents.meta?.window === 40,
+    `returned=${arows.length} last=${arows.at(-1)?.seq} available=${agents.meta?.available} window=${agents.meta?.window}`);
+
+  const users = cli(["session", "messages", sid, "--user", "--tail", "3"]).doc;
+  check("B --user --tail 3 answers the three NEWEST user rows",
+    users?.success === true && users.data?.messages?.length === 3
+      && users.data.messages.every((m: { kind: string }) => m.kind === "user")
+      && users.data.messages.at(-1)?.seq === 2102,
+    `last=${users.data?.messages?.at(-1)?.seq}`);
+
+  const show = await api(`/api/cockpit/session?id=${encodeURIComponent(sid)}`);
+  check("B session show meta also reports the true whole-session count",
+    show.status === 200 && show.body?.messages?.available === TOTAL,
+    `available=${show.body?.messages?.available}`);
 
   const fullFlag = cli(["session", "messages", sid, "--full"]);
   check("B --full is bad_request (0.34.0-only flag removed)",

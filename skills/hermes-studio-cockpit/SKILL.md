@@ -200,6 +200,10 @@ stdout is exactly one JSON document, so `jq` works without ceremony:
 {"success": true, "data": {...}, "meta": {"schema_version": 1}}
 ```
 
+Server-backed calls echo the server schema version instead — currently **3** after #128 changed the
+meaning of `meta.available`; local-only commands still report 1. Check the version before treating
+`available` as a row count.
+
 A refusal is the same envelope with `success: false` and a non-zero exit:
 
 ```json
@@ -333,7 +337,10 @@ Then, if one of them is the thing being discussed:
 ```
 
 `meta.returned` / `meta.capped` on that answer tell you whether the tail you asked for was itself
-trimmed — say "the last N" honestly instead of implying you read everything.
+trimmed — say "the last N" honestly instead of implying you read everything. `meta.available` is the
+**whole session row count** (not the size of this call's window); `meta.window` says how many rows
+were actually read. A session with 18,000 rows and a 40-row answer reports `available: 18000`,
+`window: 40` — do not read the latter as the session length.
 
 ## Scope
 
