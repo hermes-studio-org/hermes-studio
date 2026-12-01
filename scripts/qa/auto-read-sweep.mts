@@ -119,6 +119,8 @@ check(
     && afterReplay[0].key === "anon@7" && afterReplay[0].text === replayText, JSON.stringify(afterReplay));
   check("after a full replay renumbers the old row, its text is NOT read again",
     afterReplay !== null && shouldAutoRead(afterReplay[0].key, afterReplay[0].text, true, true) === false);
+  check("a stable keyed message with the same text is still read (no legitimate-repeat suppression)",
+    shouldAutoRead("agent:uuid-0350", replayText, true, true) === true);
   check("a genuinely new paragraph after the replay is still read",
     shouldAutoRead("a-new", "这是一条全新的答复-0350", true, true) === true);
 }

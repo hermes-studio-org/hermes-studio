@@ -1386,8 +1386,9 @@ const readKeys = new Set<string>();
 const READ_KEYS_MAX = 1024;
 /** A cold-slot reply-on-done wake rebuilds the frontend transcript from a full replay. Id-less rows
  *  get a fresh `anon@N` key (transcript.ts), so the KEY guard alone cannot recognise a paragraph that
- *  was already read before the rebuild — it was read again. Keep a bounded set of the TEXT actually
- *  spoken too: identical text (after stripping [emo:] tags) is a replay, not a new reply. */
+ *  was already read before the rebuild — it was read again. Keep a bounded set of the TEXT spoken for
+ *  ID-LESS ROWS ONLY: rows with a real messageId already have a stable `agent:<id>` key, and applying
+ *  the text guard to them would suppress legitimate repeats ("好的" twice, "再说一遍", another session). */
 const readTexts = new Set<string>();
 const READ_TEXTS_MAX = READ_KEYS_MAX;
 
@@ -1442,11 +1443,12 @@ export function shouldAutoRead(key: string, text: string, isNewTurn: boolean, en
   if (!enabled || !isNewTurn) return false;
   if (readKeys.has(key)) return false;
   const spoken = stripEmoTags(text).trim();
-  if (spoken && readTexts.has(spoken)) return false;
+  const idless = key.startsWith("anon@");
+  if (idless && spoken && readTexts.has(spoken)) return false;
   readKeys.add(key);
   // Bounded: a long-lived tab reads thousands of messages and neither set may grow forever.
   trimReadSet(readKeys, READ_KEYS_MAX);
-  if (spoken) {
+  if (idless && spoken) {
     readTexts.add(spoken);
     trimReadSet(readTexts, READ_TEXTS_MAX);
   }
