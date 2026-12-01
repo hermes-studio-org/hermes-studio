@@ -83,12 +83,18 @@ another one
                                        three fixed tiers (262144 / 524288 / 1048576 tokens).
                                        --auto clears it. Anything else is refused (bad_budget),
                                        never silently clamped to the nearest tier.
-  hermes-studio session messages <id> [--tail N] [--role K] [--user]
+  hermes-studio session messages <id> [--tail N] [--role K] [--user] [--full]
                                       the last N messages, each cut to the documented size.
                                       --role keeps one kind (user|agent|tool|thought|plan) and
                                       filters BEFORE taking the tail, so --user --tail 3 answers
                                       three user messages even after forty tool rows; --user is
-                                      --role user. meta carries filtered = the pool it read from.
+                                      --role user. meta carries filtered = the pool it read from
+                                      and chars = the returned text length, so you can price the
+                                      prompt. --full is the EXPLICIT complete read: no tail cap,
+                                      no per-message cut, whole transcript; it combines with
+                                      --role/--user but NOT with --tail. Default budgets are
+                                      tunable with HERMES_STUDIO_MESSAGES_TAIL_MAX (40) and
+                                      HERMES_STUDIO_MESSAGE_CHARS (600).
   hermes-studio session plan <id>           the plan object the operator's card renders
   hermes-studio session stage <id> <unclassified|todo|doing|done>
                                       move this session's LABEL on the operator's rail. The label is
@@ -571,11 +577,15 @@ if (cmd === "capabilities") {
       : await postJSON("/api/cockpit/session-context", { id, budget: TIERS[flag] });
     out({ success: true, data, meta: meta(data) });
   } else if (verb === "messages") {
-    const USAGE = "usage: hermes-studio session messages <id> [--tail N] [--role user|agent|tool|thought|plan] [--user]";
+    const USAGE = "usage: hermes-studio session messages <id> [--tail N] [--role user|agent|tool|thought|plan] [--user] [--full]";
     if (!id) fail("bad_request", USAGE);
     const at = args.indexOf("--tail");
     const tail = at >= 0 ? args[at + 1] : undefined;
     if (at >= 0 && tail === undefined) fail("bad_request", "--tail needs a number");
+    // #127: --full is the EXPLICIT complete-read exit (no tail clamp, no per-message cut). Two
+    // budgets in one call are a caller guessing — refuse instead of quietly preferring one.
+    const wantFull = args.includes("--full");
+    if (wantFull && at >= 0) fail("bad_request", `--full and --tail contradict each other (${USAGE})`);
     const roleAt = args.indexOf("--role");
     const role = roleAt >= 0 ? args[roleAt + 1] : undefined;
     if (roleAt >= 0 && role === undefined) fail("bad_request", "--role needs a value (one of user, agent, tool, thought, plan)");
@@ -586,12 +596,12 @@ if (cmd === "capabilities") {
       fail("bad_request", `--user and --role ${role} contradict each other`);
     }
     const consumed = new Set([0, at, at + 1, roleAt, roleAt + 1].filter((i) => i >= 0));
-    for (let i = 0; i < args.length; i += 1) if (args[i] === "--user") consumed.add(i);
+    for (let i = 0; i < args.length; i += 1) if (args[i] === "--user" || args[i] === "--full") consumed.add(i);
     const leftovers = args.filter((_, i) => !consumed.has(i));
     if (leftovers.length) fail("bad_request", `unexpected argument "${leftovers[0]}" (${USAGE})`);
     const roleQ = role ?? (wantUser ? "user" : undefined);
     const data = await call(
-      `/api/cockpit/messages?id=${q(id)}${tail ? `&tail=${q(tail)}` : ""}${roleQ ? `&role=${q(roleQ)}` : ""}`,
+      `/api/cockpit/messages?id=${q(id)}${tail ? `&tail=${q(tail)}` : ""}${roleQ ? `&role=${q(roleQ)}` : ""}${wantFull ? "&full=1" : ""}`,
     );
     out({ success: true, data, meta: meta(data) });
   } else if (verb === "plan") {

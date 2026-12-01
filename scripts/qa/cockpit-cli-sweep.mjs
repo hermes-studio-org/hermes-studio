@@ -15,6 +15,10 @@ import path from "node:path";
 const BASE = process.env.HERMES_STUDIO_BASE ?? "http://127.0.0.1:8901";
 const REPO = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..");
 const DATA = process.env.HERMES_STUDIO_DATA ?? "/tmp/agentus-qa-account";
+// #127: the default budgets are part of the contract asserted below. env-alias mirrors legacy
+// AGENTUS_* at import time, so drop both spellings before reading capabilities.
+for (const k of ["HERMES_STUDIO_MESSAGES_TAIL_MAX", "HERMES_STUDIO_MESSAGE_CHARS",
+  "AGENTUS_MESSAGES_TAIL_MAX", "AGENTUS_MESSAGE_CHARS"]) delete process.env[k];
 // ONE command: the launcher. Everything goes through `hermes-studio cockpit …`, exactly what an agent gets
 // in `$HERMES_STUDIO_COCKPIT_BIN` — there is no second binary to keep in sync (or to explain).
 const BIN = path.join(REPO, "bin/hermes-studio.mjs");
@@ -170,6 +174,9 @@ try {
   check("…documents the truncation it actually applies (600 chars / 40 max)",
     String(caps?.truncation?.messages ?? "").includes("600") && String(caps?.truncation?.tail ?? "").includes("40"),
     JSON.stringify(caps?.truncation));
+  const messagesArgs = (caps?.commands ?? []).find((c) => c.name === "session messages")?.args ?? [];
+  check("…and names --full as the explicit complete-read exit",
+    messagesArgs.includes("--full"), JSON.stringify(messagesArgs));
   check("…and states the send gate the operator's setting currently has",
     String(caps?.scope?.send ?? "").startsWith(before ? "ENABLED" : "DISABLED"), String(caps?.scope?.send));
 

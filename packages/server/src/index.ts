@@ -1436,13 +1436,24 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (url.pathname === "/api/cockpit/messages" && req.method === "GET") {
         const id = url.searchParams.get("id") ?? "";
         if (!rowOf(id)) return send(res, 404, { error: COCKPIT_ERRORS.noSuchSession });
+        // #127: `--full` is one explicit complete-read mode. Two contradictory budgets in one call
+        // would be a caller guessing, so refuse instead of picking one (the CLI refuses too).
+        const full = url.searchParams.get("full") === "1";
+        if (full && url.searchParams.has("tail")) {
+          return send(res, 400, { error: COCKPIT_ERRORS.badRequest, message: "full=1 cannot be combined with tail" });
+        }
         const tail = Number(url.searchParams.get("tail") ?? MESSAGES_TAIL_DEFAULT);
         // `role`/`user` (issue #76): the reader asks for a KIND, not the last N rows of anything.
         const rawRole = url.searchParams.get("role") ?? (url.searchParams.get("user") === "1" ? "user" : "");
         if (rawRole && !isMessageRole(rawRole)) {
           return send(res, 400, { error: COCKPIT_ERRORS.badRequest, message: `unknown role "${rawRole}" (one of ${MESSAGE_ROLES.join(", ")})` });
         }
-        const out = tailMessages(mgr.messages(id, -1, 2000), tail, rawRole && isMessageRole(rawRole) ? rawRole : undefined);
+        // The default reader stays inside the old 2000-row window. FULL really reads the transcript:
+        // a 2000-row hard limit here would make the "complete" answer silently incomplete.
+        const sourceLimit = full ? Number.MAX_SAFE_INTEGER : 2000;
+        const out = tailMessages(
+          mgr.messages(id, -1, sourceLimit), tail, rawRole && isMessageRole(rawRole) ? rawRole : undefined, full,
+        );
         return send(res, 200, { schema_version: COCKPIT_SCHEMA_VERSION, messages: out.rows, meta: out.meta });
       }
       if (url.pathname === "/api/cockpit/plan" && req.method === "GET") {

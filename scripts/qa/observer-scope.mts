@@ -16,7 +16,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ObserverHub } from "../../packages/server/src/observer/hub.js";
 import { OBSERVER_PROMPT_DEFAULT, OBSERVER_PROMPT_MAX } from "../../packages/server/src/settings.js";
-import { MESSAGES_TAIL_MAX, MESSAGE_ROLES, tailMessages } from "../../packages/server/src/cockpit/api.js";
+import { MESSAGES_TAIL_MAX, MESSAGE_ROLES, capabilities, tailMessages } from "../../packages/server/src/cockpit/api.js";
 import type { ServerEvent, StoredMessage } from "../../packages/shared/src/index.js";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -87,6 +87,10 @@ function check(name: string, cond: boolean, detail = ""): void {
     cap.meta.capped === true, `${cap.rows.length}/${MESSAGES_TAIL_MAX}`);
   check("B the role list is the documented one", MESSAGE_ROLES.join(",") === "user,agent,tool,thought,plan",
     MESSAGE_ROLES.join(","));
+  const msgCmd = (capabilities(false).commands as { name: string; args: string[] }[])
+    .find((c) => c.name === "session messages");
+  check("B capabilities advertises --full as the explicit complete-read exit",
+    Boolean(msgCmd?.args.includes("--full")), JSON.stringify(msgCmd?.args));
 }
 
 // ───────────────────────────────────────────────────────────── C. 两态触发语 + 同句丢弃

@@ -26,7 +26,7 @@
 
 - **Keyboard migration**: `Ctrl` in chat and `Space` in calls are no longer bound by default. Operators who used those keys can select them in the new setting.
 - **Restart required**: the release changes the web bundle and bumps the root `package.json` during versioning. Upgrading a running cockpit on `:8788` requires a restart; see Upgrading below.
-- **No fork/gateway change**: the integration build pin stays as-is. No gateway or Hermes fork restart is part of this release.
+- **No fork/gateway change**: the integration build pin stays at `studio/v0.23.0/merge-20261130-0940`. No gateway or Hermes fork restart is part of this release.
 - Install: `npx hermes-studio@0.33.0` / `npm i -g hermes-studio@0.33.0`.
 - Full changelog: https://github.com/hermes-studio-org/hermes-studio/compare/v0.32.1...v0.33.0
 
