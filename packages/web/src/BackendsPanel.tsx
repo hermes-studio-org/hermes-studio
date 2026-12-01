@@ -53,12 +53,12 @@ function draftOf(row: BackendView): BackendInput {
   };
 }
 
-/** The name a row's cached handshake calls one of its modes. Falls back to the id: a row edited
- *  before its last handshake, or a mode the agent has since dropped, must still render as SOMETHING
- *  rather than as a blank cell. */
-function modeLabel(row: BackendView, id: string): string {
-  const name = row.handshake?.modes?.names?.[id];
-  return name && name !== id ? `${name}（${id}）` : id;
+/** The single source for the permission picker's real options: only what THIS row advertised at
+ *  its last handshake. Never hardcoded ids — a row with no handshake honestly has no options.
+ *  Both the row's inline picker and the editor dialog read this, so they cannot drift apart. */
+function modesFor(row: BackendView | null): { id: string; name: string }[] {
+  const modes = row?.handshake?.modes;
+  return (modes?.available ?? []).map((id) => ({ id, name: modes?.names?.[id] ?? id }));
 }
 
 function Badge({ tone, children }: { tone: "warn" | "danger" | "dim" | "ok"; children: React.ReactNode }): JSX.Element {
@@ -138,12 +138,14 @@ export function BackendsPanel(): JSX.Element {
   const [err, setErr] = useState("");
   const [inspect, setInspect] = useState<{ id: string; data: BackendInspect } | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (): Promise<boolean> => {
     try {
       setRows(await cockpit.loadBackends());
       setErr("");
+      return true;
     } catch (e) {
       setErr(`后端列表拉取失败：${String((e as Error).message ?? e)}`);
+      return false;
     }
   }, []);
 
@@ -203,47 +205,71 @@ export function BackendsPanel(): JSX.Element {
   // row that has never run a session has no handshake, so the picker honestly offers only 「不指定」
   // (the id is not guessable from the cockpit: it is the agent's own vocabulary).
   const editingRow = editing ? rows.find((r) => r.id === editing) ?? null : null;
-  const handshakeModes = editingRow?.handshake?.modes ?? null;
-  const modeChoices = (handshakeModes?.available ?? []).map((id) => ({
-    id,
-    name: handshakeModes?.names?.[id] ?? id,
-  }));
+  const modeChoices = modesFor(editingRow);
   // A stored pick this agent no longer advertises stays visible (and selected) instead of being
   // silently dropped from the list — the row is where it must be correctable.
   const staleMode = Boolean(draft?.defaultMode) && !modeChoices.some((m) => m.id === draft?.defaultMode);
+
+  /** Build the minimal PATCH for a target row from a full draft, send it, then re-read the row.
+   *  Shared by the dialog's 保存 and the row's inline permission picker so both keep the "send only
+   *  what changed" shape: a full-body write blanks untouched env values and invalidates the cached
+   *  health/handshake. The server PATCH merges onto the existing row, so this is the safe path.
+   *  Returns false when nothing changed (no request was sent). */
+  const persistDraft = async (payload: BackendInput, targetId: string): Promise<boolean> => {
+    const before = rows.find((r) => r.id === targetId);
+    const orig = before ? draftOf(before) : null;
+    const patch: Record<string, unknown> = {};
+    if (orig) {
+      for (const [k, v] of Object.entries(payload)) {
+        if (k === "id") continue;
+        if (String((orig as Record<string, unknown>)[k] ?? "") !== String(v ?? "")) patch[k] = v;
+      }
+    } else {
+      Object.assign(patch, payload);
+      delete patch.id; // the id is the key, not a patchable field
+    }
+    if (!Object.keys(patch).length) return false;
+    await cockpit.updateBackend(targetId, patch);
+    // The write succeeded, but a UI that says 「已保存」 while showing the OLD value is lying about
+    // the state on screen. Only report success after the authoritative re-read lands.
+    if (!await load()) throw new Error("已写入，但回读后端列表失败 —— 请刷新确认实际值");
+    return true;
+  };
 
   const save = async () => {
     if (!draft) return;
     setBusy("save"); setErr(""); setMsg("");
     try {
       if (editing) {
-        // Send ONLY what changed. The server treats the PRESENCE of a spawn-relevant field as "this
-        // row was redefined" and invalidates its health + cached handshake — so a full-body save
-        // (which is what `{...draft}` is) wipes that evidence on every edit, including one that only
-        // moved the default permission. Worse, `env` arrives as the NAME list with empty values, so a
-        // full-body save silently blanks the values the operator never touched.
-        const before = rows.find((r) => r.id === editing);
-        const orig = before ? draftOf(before) : null;
-        const patch: Record<string, unknown> = {};
-        if (orig) {
-          for (const [k, v] of Object.entries(draft)) {
-            if (k === "id") continue;
-            if (String((orig as Record<string, unknown>)[k] ?? "") !== String(v ?? "")) patch[k] = v;
-          }
-        } else {
-          Object.assign(patch, draft);
-          delete patch.id; // the id is the key, not a patchable field
-        }
-        if (!Object.keys(patch).length) { setMsg("没有改动"); setDraft(null); setEditing(null); return; }
-        await cockpit.updateBackend(editing, patch);
+        const changed = await persistDraft(draft, editing);
+        setMsg(changed ? "已保存" : "没有改动");
       } else {
         await cockpit.createBackend(draft);
+        setMsg("已创建");
+        await load();
       }
-      setMsg(editing ? "已保存" : "已创建");
       setDraft(null); setEditing(null);
-      await load();
     } catch (e) {
       setErr(String((e as Error).message ?? e));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  /** Inline default-permission change on a list card: immediate save, no dialog. Disabled while the
+   *  editor is open (its draft has its own defaultMode) and while this row's write is in flight. */
+  const setRowMode = async (row: BackendView, value: string) => {
+    if (editorOpen || busy) return;
+    // A stale stored pick is shown so it can be corrected, but is NEVER written back as a new
+    // value — only 「不指定」 or a mode this row actually advertised counts as an intentional pick.
+    if (value !== "" && !modesFor(row).some((m) => m.id === value)) return;
+    if (value === (row.defaultMode ?? "")) return;
+    setBusy(`mode:${row.id}`); setErr(""); setMsg("");
+    try {
+      await persistDraft({ ...draftOf(row), defaultMode: value }, row.id);
+      setMsg(`已保存 ${row.id} 的默认权限：只改新会话的默认，不覆盖已选的会话`);
+    } catch (e) {
+      setErr(`保存 ${row.id} 的默认权限失败：${String((e as Error).message ?? e)}`);
     } finally {
       setBusy("");
     }
@@ -309,9 +335,26 @@ export function BackendsPanel(): JSX.Element {
                 {row.nativePlanSource === "acp"
                   ? <> · 计划 <code>原生帧</code></>
                   : <> · 计划 <code>studio-plan 工具</code></>}
-                {/* Where a NEW session from this row starts, permission-wise (the operator's ask:
-                    「在智能体设置中设置默认选中权限」). */}
-                {row.defaultMode ? <> · 默认权限 <code>{modeLabel(row, row.defaultMode)}</code></> : null}
+                {/* Where a NEW session from this row starts, permission-wise. A one-click picker
+                    writes only this row's defaultMode through the same patch path as the dialog.
+                    Its options are this row's own cached handshake, never hardcoded ids. */}
+                {" "}· 默认权限{" "}
+                <select
+                  className="set-select be-mode-select"
+                  value={row.defaultMode ?? ""}
+                  disabled={editorOpen || Boolean(busy)}
+                  aria-label={`${row.id} 的默认权限（只影响新会话）`}
+                  onChange={(e) => void setRowMode(row, e.target.value)}
+                >
+                  <option value="">不指定</option>
+                  {modesFor(row).map((m) => (
+                    <option key={m.id} value={m.id}>{m.name}</option>
+                  ))}
+                  {row.defaultMode && !modesFor(row).some((m) => m.id === row.defaultMode)
+                    ? <option value={row.defaultMode}>{row.defaultMode}（不在缓存档位里）</option>
+                    : null}
+                </select>
+                {busy === `mode:${row.id}` ? <span className="be-dim"> 保存中…</span> : null}
               </div>
               {row.notes ? <div className="be-row-note">{row.notes}</div> : null}
               {(row.warnings ?? []).map((w, i) => <div key={i} className="hint-warn">{w}</div>)}

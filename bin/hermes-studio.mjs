@@ -44,7 +44,10 @@ Options
   -h, --help         this text
   -v, --version      print the version
 
-Commands (client side — they need the identity the cockpit gives an agent it spawns)
+Commands (client side — agent verbs use the cockpit identity; OPERATOR ONLY ones use <DATA>/auth.token)
+  hermes-studio backend list                     OPERATOR ONLY — backend rows + their handshake mode tiers
+  hermes-studio backend mode <id> <档位|--clear>  OPERATOR ONLY — set a row's NEW-session default mode;
+                                                 never overrides a session that already chose a mode
   hermes-studio voice-hotwords list [--session <id>] [--effective]
                                    manage speech recognition (ASR) voice hotwords — correct words the
                                    recogniser gets wrong; --effective shows the words the next ASR
@@ -105,9 +108,10 @@ function fail(message) {
 //
 // `session` is the noun the session-scoped verbs hang off; `workflow` is the Agent工作流 noun
 // (template / instance / node); `voice-hotwords` manages ASR hotwords (words the recogniser gets
-// wrong); `capabilities` and `skill` sit at the top level because they describe the CLI itself,
-// not a session. `hotwords` is deliberately NOT an alias — it is a brand-new noun with no back-compat.
-const CLIENT_NOUNS = new Set(["session", "workflow", "voice-hotwords", "capabilities", "skill"]);
+// wrong); `backend` configures a backend row's NEW-session default mode (operator-only, refused for
+// in-session agents); `capabilities` and `skill` sit at the top level because they describe the CLI
+// itself, not a session. `hotwords` is deliberately NOT an alias — it is a brand-new noun with no back-compat.
+const CLIENT_NOUNS = new Set(["session", "backend", "workflow", "voice-hotwords", "capabilities", "skill"]);
 if (CLIENT_NOUNS.has(process.argv[2])) {
   const child = spawn(process.execPath, [path.join(PKG_ROOT, "bin/cli.mjs"), ...process.argv.slice(2)], {
     stdio: "inherit",

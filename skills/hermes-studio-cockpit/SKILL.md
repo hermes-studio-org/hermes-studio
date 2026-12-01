@@ -1,9 +1,9 @@
 ---
 name: hermes-studio-cockpit
-description: "Use when you need to see other sessions in the Hermes Studio cockpit — their state, transcript, or plan — or to hand a message to one of them, or to drive Agent工作流 (templates, instances, DAG nodes, human gates), or to manage speech recognition (ASR) voice hotwords (correct words the recogniser gets wrong). Runs as a CLI; read this before your first call."
+description: "Use when you need to see other sessions in the Hermes Studio cockpit — their state, transcript, or plan — or to hand a message to one of them, or to drive Agent工作流 (templates, instances, DAG nodes, human gates), or to manage speech recognition (ASR) voice hotwords (correct words the recogniser gets wrong). Backend rows' new-session default mode is operator-only and refused for in-session agents. Runs as a CLI; read this before your first call."
 author: Hermes Studio
 license: MIT
-version: 1.2.0
+version: 1.3.0
 platforms: [macos, linux]
 metadata:
   hermes:
@@ -15,7 +15,9 @@ metadata:
 You are running inside an Hermes Studio session, which means there is a cockpit around you: the operator's
 screen with other sessions on it. This skill is how you look at that cockpit from the inside —
 read-only over sessions, plus one gated write (`send`), plus `voice-hotwords` (ASR hotwords that
-correct words the recogniser gets wrong), which agents may write.
+correct words the recogniser gets wrong), which agents may write. Backend default modes are different:
+`backend list|mode` is **operator-only** and refuses any in-session agent (stable code
+`agents_may_not_configure_backend`).
 
 **Call `capabilities` before anything else.** The CLI is self-describing, and its answers are the
 contract: field names, truncation sizes, and whether `send` is currently allowed come from the
@@ -48,7 +50,7 @@ commands that are *not* about a session sit at the top level.
 "$HERMES_STUDIO_COCKPIT_BIN" session list [flags]                  # who you are (self) + the sessions in scope
 "$HERMES_STUDIO_COCKPIT_BIN" session rename <id> "…name…" | --auto # name a session (attributed to you)
 "$HERMES_STUDIO_COCKPIT_BIN" session show <id>                     # one session in detail, plus any approval it waits on
-"$HERMES_STUDIO_COCKPIT_BIN" session messages <id> --tail 20       # recent transcript, each message COMPLETE (only the row count is capped)
+"$HERMES_STUDIO_COCKPIT_BIN" session messages <id> [--tail N]     # 默认最多最后 40 条，每条完整不截断；--tail N 只会减少条数
 "$HERMES_STUDIO_COCKPIT_BIN" session model <id> [<provider/model>] [--remember]  # read or switch the session's model
 "$HERMES_STUDIO_COCKPIT_BIN" session context-window <id> [--256k|--512k|--1m|--auto]  # read or set the context window
 "$HERMES_STUDIO_COCKPIT_BIN" session plan <id>                     # the plan object the operator's card renders
@@ -56,6 +58,15 @@ commands that are *not* about a session sit at the top level.
 "$HERMES_STUDIO_COCKPIT_BIN" session create <cwd> --title "…" [--backend <id>]  # new slot in the operator's rail
 "$HERMES_STUDIO_COCKPIT_BIN" session wake <id>                     # start a cold slot's process
 "$HERMES_STUDIO_COCKPIT_BIN" session stop <id> [--close]           # interrupt the turn / stop the process
+
+# 语音识别热词、agent 可写（ASR hotwords，纠正识别错的词；不碰历史/进程）：
+"$HERMES_STUDIO_COCKPIT_BIN" voice-hotwords list [--session <id>] [--effective]   # fixed[] 总是返回；--effective 加 words[]/dynamic/context
+"$HERMES_STUDIO_COCKPIT_BIN" voice-hotwords add <词|词=权重>… [--file <path>] [--replace] [--dry-run]
+"$HERMES_STUDIO_COCKPIT_BIN" voice-hotwords remove <词>… [--file <path>] [--dry-run]
+"$HERMES_STUDIO_COCKPIT_BIN" voice-hotwords set <词|词=权重>… [--file <path>] [--dry-run]
+# OPERATOR ONLY — 会话内 agent 一律拒（agents_may_not_configure_backend）：
+"$HERMES_STUDIO_COCKPIT_BIN" backend list                          # 后端行 + 该行握手缓存里的可用档位（id + name）
+"$HERMES_STUDIO_COCKPIT_BIN" backend mode <id> <档位|--clear>       # 只改该后端新会话默认模式，不覆盖已选会话
 ```
 
 `session list` is the cheap one: one call, one row per session, enough to answer "what is the
@@ -212,6 +223,8 @@ clean stdout is not an accident.
 | `target_cold` | the target has no process (cold slot) | pass `--wake`, or `session wake <id>` first — waking is explicit because it costs a process |
 | `out_of_scope` | not a session you may see (archived / unknown) | stop; do not probe ids |
 | `bad_request` | missing/empty `to` or `message`, or bad JSON | fix the call |
+| `agents_may_not_configure_backend` | you tried `backend list` / `backend mode` from inside a session | backend config is an operator action; do not work around it — the operator runs it from a terminal |
+| `invalid_mode` | `backend mode <id> <档位>` used a tier not in that row's handshake cache | ask the operator (they can run `backend list`) for a valid tier, or `--clear` |
 
 ## Handing off a whole task to a parallel session
 
@@ -241,10 +254,19 @@ the target's turn finishes, so a handoff that makes the child do ten minutes of 
 until it times out and looks like a failure even though the message was delivered. With
 `--reply-on-done` the call returns at once and the cockpit drops a 【完成回推】 into your session when
 That turn ends. Then read the result with `session messages <id>` — the notice carries the duration
-and id, never the answer body. **Each message in that transcript is cut to the documented size**, so a
-long final report arrives truncated mid-sentence: treat what you get as a pointer and verify the claim
-against the artifact — the files on disk, the tests it claims to have run, the service actually
-answering on its port — before repeating any of it to the operator.
+and id, never the answer body. **Only the row count is capped** (default and current cap 40, overridable
+by `HERMES_STUDIO_MESSAGES_TAIL_MAX`; `--tail N` only asks for FEWER rows);
+**each returned message is COMPLETE — it is not cut mid-sentence**. Still treat what you get as a
+pointer and verify the claim against the artifact — the files on disk, the tests it claims to have run,
+the service actually answering on its port — before repeating any of it to the operator.
+
+**One `--reply-on-done` registers exactly ONE turn's reply, bound to `turnSeq` and settled once when
+that turn ends.** If the target session is woken again *after* that turn by its own background /
+sub-agent completion notices and opens new turns to keep working, those turns **are not pushed back
+to the originator**. So: either require the whole batch to finish and stop inside one turn, or send
+each batch as its own `session send --reply-on-done`. **No push-back does not mean no work was done**
+— use `session messages <id>` to read it proactively. A reply you did receive may be only an
+intermediate turn, not the final conclusion.
 
 A delivered task can also leave a **service running under the child's shell**. A port that answers
 right after the handoff is not proof it survives: check `lsof -nP -iTCP:<port> -sTCP:LISTEN` for the
