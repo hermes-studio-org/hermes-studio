@@ -260,6 +260,14 @@ by `HERMES_STUDIO_MESSAGES_TAIL_MAX`; `--tail N` only asks for FEWER rows);
 pointer and verify the claim against the artifact — the files on disk, the tests it claims to have run,
 the service actually answering on its port — before repeating any of it to the operator.
 
+**One `--reply-on-done` registers exactly ONE turn's reply, bound to `turnSeq` and settled once when
+that turn ends.** If the target session is woken again *after* that turn by its own background /
+sub-agent completion notices and opens new turns to keep working, those turns **are not pushed back
+to the originator**. So: either require the whole batch to finish and stop inside one turn, or send
+each batch as its own `session send --reply-on-done`. **No push-back does not mean no work was done**
+— use `session messages <id>` to read it proactively. A reply you did receive may be only an
+intermediate turn, not the final conclusion.
+
 A delivered task can also leave a **service running under the child's shell**. A port that answers
 right after the handoff is not proof it survives: check `lsof -nP -iTCP:<port> -sTCP:LISTEN` for the
 process and its parent, and tell the operator it needs a supervisor (launchd / systemd) before they
