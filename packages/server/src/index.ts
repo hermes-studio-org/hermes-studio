@@ -1230,8 +1230,17 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           } catch {
             return send(res, 400, { error: COCKPIT_ERRORS.badRequest, code: COCKPIT_ERRORS.badRequest, message: "malformed JSON body" });
           }
+          // A JSON scalar is still valid JSON, but not a writable request body. Reject it as a clean
+          // bad_request instead of letting `"expected" in body` throw a TypeError into the top-level 500.
+          if (!body || typeof body !== "object" || Array.isArray(body)) {
+            return send(res, 400, {
+              error: COCKPIT_ERRORS.badRequest,
+              code: COCKPIT_ERRORS.badRequest,
+              message: "body must be a JSON object",
+            });
+          }
           // `expected` is a CAS token, not a truthy value — an EMPTY fixed list must be sendable too.
-          if (!("expected" in body) || !Array.isArray(body.expected)) {
+          if (!Array.isArray(body.expected)) {
             return send(res, 400, {
               error: COCKPIT_ERRORS.badRequest,
               code: COCKPIT_ERRORS.badRequest,

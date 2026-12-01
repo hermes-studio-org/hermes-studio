@@ -122,7 +122,8 @@ another one
   hermes-studio voice-hotwords add <词|词=权重>… [--file <path>] [--replace] [--dry-run]
   hermes-studio voice-hotwords remove <词>… [--file <path>] [--dry-run]
   hermes-studio voice-hotwords set <词|词=权重>… [--file <path>] [--dry-run]
-                                       add / remove / replace the fixed ASR hotwords (OPEN TO AGENTS —
+                                       add / remove / replace the fixed ASR voice hotwords — correct
+                                       words the recogniser gets wrong (OPEN TO AGENTS —
                                        no operator-only gate). Words may come from args, --file (one per
                                        line), or stdin (no args, no --file); @path reads a file only if
                                        it exists, otherwise it is a literal word. Prints before -> after
@@ -475,7 +476,8 @@ function renderTable(data) {
 }
 
 // ---- voice-hotwords: speech-recognition (ASR) hotwords that correct words the recogniser gets wrong ----
-const VOICE_HOTWORDS_USAGE = `usage: hermes-studio voice-hotwords list [--session <id>] [--effective]
+const VOICE_HOTWORDS_USAGE = `manage speech recognition (ASR) voice hotwords — correct words the recogniser gets wrong
+usage: hermes-studio voice-hotwords list [--session <id>] [--effective]
    hermes-studio voice-hotwords add <词|词=权重>… [--file <path>] [--replace] [--dry-run]
    hermes-studio voice-hotwords remove <词>… [--file <path>] [--dry-run]
    hermes-studio voice-hotwords set <词|词=权重>… [--file <path>] [--dry-run]`;
@@ -1296,9 +1298,13 @@ the full contract, and \`workflow template params <defId>\` before \`instance st
   } else usage(`unknown workflow group: ${group} (want template | instance | node)`);
 } else if (cmd === "voice-hotwords") {
   const [verb, ...args] = rest;
+  if (!verb) {
+    process.stderr.write(`${VOICE_HOTWORDS_USAGE}\n`);
+    process.exit(0);
+  }
   if (!["list", "add", "remove", "set"].includes(verb)) {
     process.stderr.write(VOICE_HOTWORDS_USAGE);
-    fail("bad_request", `unknown voice-hotwords verb: ${verb ?? "(none)"}`);
+    fail("bad_request", `unknown voice-hotwords verb: ${verb}`);
   }
   const { positional, flags } = parseVoiceHotwordsArgs(verb, args);
   if (verb === "list") {

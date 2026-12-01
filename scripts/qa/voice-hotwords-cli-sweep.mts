@@ -8,6 +8,7 @@ import "../../packages/shared/src/env-alias.mjs"; // env-alias: mirror legacy AG
 //   cd worktrees/agentus-hotwords
 //   node_modules/.bin/tsx scripts/qa/voice-hotwords-cli-sweep.mts
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -82,6 +83,29 @@ const cli = (args: string[], opts: { stdin?: string; extra?: Record<string, stri
  *  (the launcher itself refuses an unknown noun as an unknown OPTION, before the CLI is reached). */
 const cliDirect = (args: string[]) => runCli(path.join(REPO, "bin/cli.mjs"), args);
 
+/** Async variant for cases where the CLI must talk to an HTTP stub IN THIS PROCESS: spawnSync would
+ *  block the event loop the stub needs to answer, so the child would hang forever. Used only for the
+ *  injected-CAS-conflict test. */
+const cliAsync = (
+  args: string[],
+  opts: { extra?: Record<string, string> } = {},
+): Promise<{ code: number; doc: any; stderr: string }> => new Promise((resolve) => {
+  const env = { ...cleanEnv(), HERMES_STUDIO_DATA: DATA, HERMES_STUDIO_PORT: String(PORT),
+    HERMES_STUDIO_ENDPOINT: BASE, ...(opts.extra ?? {}) };
+  const child = spawn(process.execPath, [BIN, ...args], { cwd: REPO, env, stdio: ["pipe", "pipe", "pipe"] });
+  let stdout = "";
+  let stderr = "";
+  child.stdout?.on("data", (b: Buffer) => { stdout += b.toString(); });
+  child.stderr?.on("data", (b: Buffer) => { stderr += b.toString(); });
+  child.on("error", (e) => resolve({ code: -1, doc: null, stderr: String(e) }));
+  child.on("close", (code, signal) => {
+    let doc: any = null;
+    try { doc = stdout ? JSON.parse(stdout) : null; } catch { /* help is not JSON */ }
+    resolve({ code: code ?? (signal ? -1 : -1), doc, stderr });
+  });
+  child.stdin?.end();
+});
+
 let sid = "";
 let agentSid = "";
 try {
@@ -110,15 +134,18 @@ try {
   check("capabilities says voice-hotwords writes are OPEN TO AGENTS",
     /OPEN TO AGENTS/.test(String(caps?.scope?.voice_hotwords ?? "")) && /OPEN TO AGENTS/.test(String(caps?.auth?.voice_hotwords ?? ""))
       && !/agents_may_not_write/.test(JSON.stringify(caps)));
-  check("a raw REST call to the retired route is 404 (no alias)", (await api("/api/cockpit/hotwords")).status === 404,
-    String((await api("/api/cockpit/hotwords")).status));
+  const retired = await api("/api/cockpit/hotwords");
+  check("a raw REST call to the retired route is 404 (no alias)", retired.status === 404,
+    String(retired.status));
   const oldNoun = cliDirect(["hotwords", "list"]);
   check("the old `hotwords` noun is bad_request via the CLI (and refused by the launcher too)",
     oldNoun.code !== 0 && oldNoun.doc?.error?.code === "bad_request" && cli(["hotwords", "list"]).code !== 0,
     JSON.stringify(oldNoun.doc?.error));
   const noVerb = cli(["voice-hotwords"]);
-  check("`voice-hotwords` with no verb is bad_request", noVerb.code !== 0 && noVerb.doc?.error?.code === "bad_request",
-    JSON.stringify(noVerb.doc?.error));
+  check("`voice-hotwords` with no verb prints the ASR help and exits 0 (the launcher points here)",
+    noVerb.code === 0 && /manage speech recognition \(ASR\) voice hotwords/.test(noVerb.stderr)
+      && /voice-hotwords add/.test(noVerb.stderr),
+    JSON.stringify({ code: noVerb.code, stderr: noVerb.stderr.slice(0, 120) }));
 
   // ── list: `fixed` is always an array ──
   const list0 = cli(["voice-hotwords", "list"]);
@@ -213,11 +240,45 @@ try {
   check("PUT without `expected` is bad_request", noExpected.status === 400 && noExpected.body?.error === "bad_request",
     JSON.stringify(noExpected.body));
 
+  // The operator's rule is about the CLI, not just the route: a 409 must make the CLI exit non-zero
+  // and print a failure, never a before -> after receipt that reads as a successful write. Drive the
+  // real CLI against a local endpoint that injects one 409, leaving the real server untouched.
+  const conflictFixed = (await api("/api/cockpit/voice-hotwords")).body.fixed;
+  const conflictStub = http.createServer((req: http.IncomingMessage, res: http.ServerResponse) => {
+    res.setHeader("content-type", "application/json");
+    if (req.method === "GET") {
+      res.writeHead(200);
+      res.end(JSON.stringify({ schema_version: 2, fixed: conflictFixed }));
+      return;
+    }
+    if (req.method === "PUT") {
+      req.resume();
+      req.on("end", () => {
+        res.writeHead(409);
+        res.end(JSON.stringify({ error: "conflict", code: "conflict", before: conflictFixed,
+          message: "injected CLI CAS conflict" }));
+      });
+      return;
+    }
+    res.writeHead(405);
+    res.end("{}");
+  });
+  await new Promise<void>((r) => conflictStub.listen(0, "127.0.0.1", r));
+  const stubPort = (conflictStub.address() as { port: number }).port;
+  const cliConflict = await cliAsync(["voice-hotwords", "add", "conflict=5"], {
+    extra: { HERMES_STUDIO_ENDPOINT: `http://127.0.0.1:${stubPort}` },
+  });
+  await new Promise<void>((r) => conflictStub.close(() => r()));
+  check("a CLI write that gets 409/conflict exits non-zero, reports code:conflict and never claims success",
+    cliConflict.code !== 0 && cliConflict.doc?.success === false && cliConflict.doc?.error?.code === "conflict"
+      && !/voice hotwords:.*->/.test(cliConflict.stderr) && !/wrote|successfully/i.test(cliConflict.stderr),
+    JSON.stringify({ code: cliConflict.code, error: cliConflict.doc?.error, stderr: cliConflict.stderr.slice(0, 160) }));
+
   // ── effective=1 reuses the ASR engine + dictation context ──
   const made = await api("/api/sessions", { method: "POST", body: JSON.stringify({ backend: "mock", cwd: "/tmp", title: "vh-qa-effective" }) });
   sid = String(made.body?.id ?? "");
-  await api(`/api/sessions/${sid}`, { method: "DELETE" }); // cold: no mock turn appends rows behind us
-  const dbFile = fs.readdirSync(DATA).find((f) => f.endsWith(".sqlite"));
+  await api(`/api/sessions/${sid}`, { method: "DELETE" }); // purge the row; the user rows below are a deliberately limited fixture (no live turn can append behind us)
+  const dbFile = fs.readdirSync(DATA).find((f: string) => f.endsWith(".sqlite"));
   const { Store } = await import("../../packages/server/src/store/store.js");
   const store = new Store(path.join(DATA, dbFile ?? "hermes-studio.sqlite"));
   for (let i = 0; i < 3; i += 1) {
@@ -230,7 +291,9 @@ try {
     eff.code === 0 && Array.isArray(eff.doc?.data?.fixed) && Array.isArray(eff.doc?.data?.words)
       && Array.isArray(eff.doc?.data?.dynamic) && typeof eff.doc?.data?.contextTurns === "number"
       && Array.isArray(eff.doc?.data?.context) && eff.doc?.data?.contextTurns >= 3
-      && eff.doc?.data?.words?.some((w: any) => w.origin === "fixed"),
+      && eff.doc?.data?.words?.some((w: any) => w.origin === "fixed")
+      && eff.doc?.data?.context?.some((c: any) => String(c.text).includes("热词上下文"))
+      && eff.doc?.data?.dynamic?.some((w: any) => String(w.word).includes("热词上下文")),
     JSON.stringify({ fixed: eff.doc?.data?.fixed, words: eff.doc?.data?.words?.length, turns: eff.doc?.data?.contextTurns }));
 
   // ── an AGENT identity can write (no operator-only gate) ──

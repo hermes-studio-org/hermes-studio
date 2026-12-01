@@ -3,7 +3,7 @@ name: hermes-studio-cockpit
 description: "Use when you need to see other sessions in the Hermes Studio cockpit — their state, transcript, or plan — or to hand a message to one of them, or to drive Agent工作流 (templates, instances, DAG nodes, human gates), or to manage speech recognition (ASR) voice hotwords (correct words the recogniser gets wrong). Runs as a CLI; read this before your first call."
 author: Hermes Studio
 license: MIT
-version: 1.1.0
+version: 1.2.0
 platforms: [macos, linux]
 metadata:
   hermes:

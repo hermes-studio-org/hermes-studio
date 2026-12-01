@@ -30,9 +30,11 @@ const STOP = new Set([
   "using", "useful", "here", "there", "when", "what", "which", "while", "please", "thanks",
 ]);
 
-/** The ONE weight rule for every entry point: 1..5, or 50 for the super-hotword (anything >=50
- *  collapses to 50). Kept as a single function so the ASR read path (`parseHotword`) and the CLI
- *  write path (`normalizeFixedHotwords`) can never drift into two answers for the same word. */
+/** The ONE numeric weight rule for every entry point: 1..5, or 50 for the super-hotword (anything
+ *  >=50 collapses to 50). Kept as a single function so the ASR read path (`parseHotword`) and the CLI
+ *  write path (`normalizeFixedHotwords`) cannot drift on what a given parsed weight means. The write
+ *  path applies stricter INPUT validation before accepting a batch (see below); this function only
+ *  defines how an accepted weight collapses into the stored form. */
 export function normalizeHotwordWeight(raw: number): number {
   if (!Number.isFinite(raw)) return 4;
   return raw >= 50 ? 50 : Math.min(5, Math.max(1, Math.round(raw)));
