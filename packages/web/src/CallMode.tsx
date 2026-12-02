@@ -27,6 +27,7 @@
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { busyNow, cockpit, type MsgView } from "./state";
+import { flushTail, freshTailCursor, tailFrame, type TailCursor } from "./call-tail";
 import { dictation, micEchoCancelled, micInfo, pausePlayback, playbackLevel, playbackRms, playbackWave, resumePlayback, setCallActive, speaker, useSpeaker, useVoicePrefs } from "./voice";
 import { hotkeyAllowed, hotkeyOf, HOT_KEY_HOLD_MS, isHotkeyDown, isHotkeyUp } from "./voiceHotkey";
 import { audioCtx as sfxCtx, bedAvailable, loadSfx, playCut as playCutSound, setBed, setWork, ready as sfxReadyBufs, sfxStatus, unlockAudio } from "./sfx";
@@ -132,6 +133,8 @@ const MUTE_MS = 15000;
 const STUCK_MS = 45000;
 /** How long after dialling a late-arriving transcript still counts as history (see bootLockedRef). */
 const BOOT_GRACE_MS = 3000;
+/** #129: a tail that stops growing for this long while not running is settled. */
+const TAIL_SILENCE_MS = 300;
 
 /** 干活期间的进度播报（#58）默认开；关掉它就只剩答案本身。 */
 const BRIEF_KEY = "hermes-studio.call.brief";
@@ -340,7 +343,9 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
   /** 那半句属于哪条 agent 消息（= `agentKey`）。没有归属的裸字符串会在打断之后
    *  被下一次 key 变更当成"上一轮欠的那句"念出来 —— 也就是新答案的第一句是旧答案说了一半的话。 */
   const heldTailKeyRef = useRef("");
-  const tailQueuedRef = useRef(false);  // 那半句是否已经进了队列（回合收尾时补念过）
+  const tailQueuedRef = useRef(false);  // 当前 key 的尾句是否已经整段进了队列
+  /** #129: the incremental tail cursor — spoken prefix + true→false edge detector. */
+  const tailCursorRef = useRef<TailCursor>(freshTailCursor());
   /** 干活期间的进度播报（#58）：判定（说什么、隔多久、什么时候闭嘴）在 call-brief.ts，
    *  这里只负责把 cue 交给喇叭和一句字幕。 */
   const briefRef = useRef<BriefPlanner>(new BriefPlanner());
@@ -425,7 +430,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
         // 从接通开始，这段听写就归通话。上一个页面的残留一律丢掉：`stop()` 会把它留给
         // “输入框”消费，而通话结束后那个输入框正是聊天页的 composer。
         dictation.cancel();
-        if (live?.busy) {
+        if (busyNow(live)) {
           if (dead) return;
           sentRef.current = true;             // a turn is already in flight
           joinedRef.current = true;           // …and it is the reply we want to hear
@@ -765,7 +770,9 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
   const failureText = lastMetaIdx > lastUserIdx && msgs[lastMetaIdx]?.kind === "meta"
     ? (msgs[lastMetaIdx] as { text: string }).text
     : "";
-  const busy = Boolean(active?.busy);
+  // #129: the whole call reads `runningNow`, not the bare `busy` mirror — a foreign turn
+  // admitted without our prompt() has busy === false for its entire life.
+  const runningNow = busyNow(active);
 
   // ---- the face (Tus 模式) ---------------------------------------------------------------
   // 三层来源按操作者拍板叠加：相位层（永远在，见 TusFace 的帧循环）→ 本地派生（无标签时的
@@ -784,7 +791,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
   })();
   /** 比相位更细的活动：工具在跑 / 在等授权 / 在想。这正是"没有标准输出"的那些分钟。 */
   const faceActivity = activityOf({
-    busy: busy || phase === "thinking",
+    busy: runningNow || phase === "thinking",
     pending,
     newestKind: newest?.kind,
   });
@@ -793,7 +800,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
    *  走完了，脸该回到想/说，而不是一直停在"完成"上。 */
   const newestTool = newest?.kind === "tool" ? newest : undefined;
   const faceSubstate: ToolSubstate = substateOf({
-    busy: busy || phase === "thinking",
+    busy: runningNow || phase === "thinking",
     pending,
     newestKind: newest?.kind,
     newestToolStatus: newestTool?.status,
@@ -821,6 +828,18 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
    *  a prefetch issued only when its turn comes could miss exactly that one. */
   const warmQueue = (): void => {
     for (const s of queueRef.current.slice(0, PREFETCH_SENTENCES)) speaker.prefetch(s, prefs);
+  };
+
+  /** #129: the ONE place a tail reaches the speaker. Every path (running edge, silence timer,
+   *  tool flush) goes through the cursor so a fragment is never handed over twice. */
+  const speakTailDelta = (delta: string): void => {
+    if (!delta || !aliveRef.current) return;
+    queueRef.current.push(delta);
+    tailQueuedRef.current = true;
+    setPlaying(true);
+    setReply((r) => `${r}${r ? " " : ""}${delta}`);
+    if (phaseRef.current !== "speaking") setPhase("speaking");
+    warmQueue();
   };
 
   useEffect(() => {
@@ -897,7 +916,12 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
     const { done, tail } = splitSentences(tidyForSpeech(stripEmoTags(agentText)));
     heldTailRef.current = tail;            // still owed to the ear until the turn ends
     if (tail) heldTailKeyRef.current = agentKey;
-    tailQueuedRef.current = false;
+    // #129: the tail is spoken on the running→idle EDGE, never on a streaming delta. `busy` here
+    // used to be the bare mirror, so a foreign turn flushed its cumulative prefix on every chunk.
+    const decision = tailFrame(tailCursorRef.current, { key: agentKey, tail, runningNow });
+    tailCursorRef.current = decision.cursor;
+    tailQueuedRef.current = Boolean(tail) && decision.cursor.key === agentKey
+      && decision.cursor.spoken === tail;
     const fresh = done.slice(queuedRef.current);
     if (fresh.length) {
       queuedRef.current = done.length;
@@ -907,24 +931,35 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
       if (phaseRef.current !== "speaking") setPhase("speaking");
       warmQueue();                                   // ask for it the moment it exists
     }
-    if (!busy && tail) {                             // turn over: flush the last fragment
-      if (queuedRef.current >= done.length) {
-        queuedRef.current = done.length + 1;
-        tailQueuedRef.current = true;
-        queueRef.current.push(tail);
-        setPlaying(true);                            // 最后半句也要念
-        if (phaseRef.current !== "speaking") setPhase("speaking"); // 短回复只有 tail 时也要进播报相位
-        setReply((r) => `${r}${r ? " " : ""}${tail}`);
-      }
+    if (decision.flushed && decision.delta) {
+      queuedRef.current = done.length + 1;       // 尾句已结算：下一帧别再补 done
+      speakTailDelta(decision.delta);
     }
-    if (!busy && phaseRef.current === "thinking" && !queueRef.current.length && done.length === 0 && !tail) {
+    if (!runningNow && phaseRef.current === "thinking" && !queueRef.current.length && done.length === 0 && !tail) {
       // a turn with no text at all: do not sit in "thinking" forever, and say why if the
       // server said anything (turn failed, permission denied, …)
       if (failureText) setErr(failureText);
       void backToListening(false);
     }
+    // Silence fallback: a foreign turn whose running frame we never observed still has to land.
+    // Each new delta re-runs this effect and clears the old timer, so it fires only once the tail
+    // has stopped growing for TAIL_SILENCE_MS — and re-checks "not running" before speaking.
+    let tailTimer: ReturnType<typeof setTimeout> | null = null;
+    if (tail && !decision.flushed && tailCursorRef.current.spoken !== tail) {
+      tailTimer = setTimeout(() => {
+        if (!aliveRef.current) return;
+        if (busyNow(cockpit.byId.get(sessionId))) return;   // a running frame arrived meanwhile
+        const cur = tailCursorRef.current;
+        if (cur.key !== agentKey || heldTailKeyRef.current !== agentKey) return;
+        const d = flushTail(cur, agentKey, heldTailRef.current);
+        tailCursorRef.current = d.cursor;
+        tailQueuedRef.current = true;
+        if (d.delta) speakTailDelta(d.delta);
+      }, TAIL_SILENCE_MS);
+    }
+    return () => { if (tailTimer) clearTimeout(tailTimer); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agentText, agentKey, busy, failureText, reviveTick]);
+  }, [agentText, agentKey, runningNow, failureText, reviveTick]);
 
   /** splitter 把末尾的短句扣在 heldTail 里等下一句合并（防句间静音，见 speech.ts）。
    *  但工具一进来，这一轮就不会再有下一句来跟它合并了 —— 再扣着就会把它拖到工具结束、
@@ -938,10 +973,13 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
     if (heldTailKeyRef.current && heldTailKeyRef.current !== replyKeyRef.current) return;
     toolFlushRef.current = id;                 // 只有真 flush 了才记，空工具回合让位给后续文本
     const frag = heldTailRef.current;
+    const key = heldTailKeyRef.current || replyKeyRef.current;
+    const d = flushTail(tailCursorRef.current, key, frag);   // #129: 与尾句边沿共用同一游标
+    tailCursorRef.current = d.cursor;
     tailQueuedRef.current = true;
-    queueRef.current.push(frag);
+    if (d.delta) queueRef.current.push(d.delta);
     setPlaying(true);
-    setReply((r) => `${r}${r ? " " : ""}${frag}`);
+    if (d.delta) setReply((r) => `${r}${r ? " " : ""}${d.delta}`);
     if (phaseRef.current !== "speaking") setPhase("speaking");
     warmQueue();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1026,7 +1064,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
   useEffect(() => {
     // 「有音」判据是任一通道可用，不是 buffer 解码成功（解不开 m4a 的 WebView 上 buffer
     // 为空，按 buffer 判就把 <audio> 兜底一起关了，见 sfx.ts bedAvailable）。
-    const soundState = playing ? "playing" : ((busy || phase === "thinking") && sfxReady) ? "working" : "idle";
+    const soundState = playing ? "playing" : ((runningNow || phase === "thinking") && sfxReady) ? "working" : "idle";
     const bedOn = soundState === "working" && bedAvailable();
     const workOn = soundState === "working" && toolRunning;
 
@@ -1036,7 +1074,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
       bedOn ? { playing: true, level: 0.1 } : { playing: false, level: 0 };
     (window as unknown as { __callSound?: { state: string; bed: boolean; work: boolean } }).__callSound =
       { state: soundState, bed: bedOn, work: workOn };
-  }, [playing, busy, phase, sfxReady, toolStatus]);
+  }, [playing, runningNow, phase, sfxReady, toolStatus]);
 
   // 离开通话页时别把底噪留在后台
   useEffect(() => () => { setBed(false, 0); setWork(false, 0); }, []);
@@ -1118,22 +1156,22 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
   const prevBusyRef = useRef(false);
   useEffect(() => {
     const now = Date.now();
-    if (busy && !prevBusyRef.current) {
+    if (runningNow && !prevBusyRef.current) {
       briefRef.current = new BriefPlanner();
       briefSeenRef.current = new Set();
       briefRef.current.turnStarted(now);
       setCueLine("");
-    } else if (!busy && prevBusyRef.current) {
+    } else if (!runningNow && prevBusyRef.current) {
       briefRef.current.turnEnded();
       setCueLine("");            // the turn is over: nothing on screen may claim it is still working
     }
-    prevBusyRef.current = busy;
-  }, [busy]);
+    prevBusyRef.current = runningNow;
+  }, [runningNow]);
 
   // The cue SOURCES: a tool call starting, a plan step moving. Both are real events the transcript
   // already carries — nothing here is inferred from silence.
   useEffect(() => {
-    if (!busy || !briefOnRef.current) return;
+    if (!runningNow || !briefOnRef.current) return;
     const last = msgs[msgs.length - 1];
     if (!last) return;
     if (briefSeenRef.current.has(last.key)) return;
@@ -1150,12 +1188,12 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
     }
     if (cue) void speakCue(cue);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [msgs, busy, briefOn]);
+  }, [msgs, runningNow, briefOn]);
 
   // The heartbeat: the only place a coalesced cue can come out (and the leading ack, once thinking
   // has gone on long enough). 500 ms is cheap and keeps the gap rules honest to the wall clock.
   useEffect(() => {
-    if (!busy || !briefOn) return;
+    if (!runningNow || !briefOn) return;
     const t = window.setInterval(() => {
       const now = Date.now();
       const cue = briefRef.current.thinking(now) ?? briefRef.current.tick(now);
@@ -1163,7 +1201,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
     }, 500);
     return () => window.clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [busy, briefOn]);
+  }, [runningNow, briefOn]);
 
   // the speaker: one sentence at a time, in order
   useEffect(() => {
@@ -1210,13 +1248,13 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
         if (aliveRef.current && phaseRef.current === "speaking" && !queueRef.current.length) {
           setPlaying(false);
         }
-        if (aliveRef.current && phaseRef.current === "speaking" && !queueRef.current.length && !busy) {
+        if (aliveRef.current && phaseRef.current === "speaking" && !queueRef.current.length && !runningNow) {
           void backToListening(false);
         }
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, reply, busy]);
+  }, [phase, reply, runningNow]);
 
   // ---- watchdog: the call is never left mute ---------------------------------------------
   // 「打着打着，他突然不播放了」 has no single cause — a reply that reached the queue through a path
@@ -1225,7 +1263,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
   // nothing playing, no turn in flight. So the state is what gets checked, not the cause, and the
   // call hands the floor back instead of sitting silent until it is hung up and reopened.
   const busyRef = useRef(false);
-  busyRef.current = busy;
+  busyRef.current = runningNow;
   const spokenRef = useRef(spoken);
   spokenRef.current = spoken;
   const starveRef = useRef(0);
@@ -2136,7 +2174,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
                   msgs,
                   sid: sessionId,
                   backend: active.info.backend,
-                  busy: Boolean(active.busy),
+                  busy: busyNow(active),
                   base: active.info.workspace || active.info.cwd,
                   // 耳朵里已经在念这句话了，转录里就不该再标「思考中…」——两个相反的信号。
                   speaking: phase === "speaking",
