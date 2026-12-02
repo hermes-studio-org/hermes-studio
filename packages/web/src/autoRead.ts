@@ -24,6 +24,9 @@ export interface AutoReadMsg { key: string; kind: string; text?: string | null }
 export interface AutoReadView {
   msgs: ReadonlyArray<AutoReadMsg>;
   busy: boolean;
+  /** #129: the running derivation (`busyNow`) when the caller has one. A foreign turn has busy=false
+   *  yet its last block is still streaming, so `busy` alone cannot answer "settled". */
+  running?: boolean;
   loaded: boolean;
   lastAt: number;
 }
@@ -46,6 +49,7 @@ export const AUTO_READ_FRESH_MS = 30_000;
 export function settledReplies(v: AutoReadView | undefined, now = Date.now()): ReadTarget[] | null {
   if (!v || !v.loaded) return null;
   if (now - v.lastAt > AUTO_READ_FRESH_MS) return null;
+  const running = v.running ?? v.busy;
   // The turn starts after the operator's own last message; anything above it is an earlier turn
   // (already read) or history (never read).
   let start = 0;
@@ -60,7 +64,7 @@ export function settledReplies(v: AutoReadView | undefined, now = Date.now()): R
     const m = v.msgs[i];
     const text = String(m.text ?? "");
     if (m.kind !== "agent" || !text.trim()) continue;
-    if (v.busy && i === v.msgs.length - 1) continue;   // still streaming: not landed yet
+    if (running && i === v.msgs.length - 1) continue;   // still streaming: not landed yet
     out.push({ key: m.key, text: stripEmoTags(text) });
   }
   return out;

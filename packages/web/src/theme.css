@@ -244,6 +244,12 @@ button { font: inherit; }
    optical centre (measured at 9px). */
 .badge.bg { border-color: var(--accent-dim); color: var(--accent-text); font-variant-numeric: tabular-nums;
   display: inline-flex; align-items: center; gap: 3px; }
+/* #129 三态：等唤醒 = 只脉冲这枚蓝系小徽章（头像不亮）；真在跑（含外来回合）= 头像绿环 +
+   主 agent 星标呼吸；结束 = 全灭。复用现有 pulse 节奏，reduced-motion 给静态替代。 */
+.badge.bg[data-wake="1"] { animation: pulse 1.8s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .badge.bg[data-wake="1"] { animation: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent); }
+}
 
 /* ---- background tasks above the composer (issue #22) ----
    A turn ends when the agent stops talking, not when its work does. This row is the only place that

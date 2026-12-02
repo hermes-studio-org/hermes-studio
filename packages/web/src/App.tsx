@@ -609,7 +609,7 @@ const STATUS_WORD: Record<string, string> = {
   reaped: "已回收（空闲）",
 };
 
-function BackendAvatar({ backend, cold, status, wake }: { backend: string; cold: boolean; status: string; wake?: boolean }): JSX.Element {
+function BackendAvatar({ backend, cold, status, wake, foreignBusy }: { backend: string; cold: boolean; status: string; wake?: boolean; foreignBusy?: boolean }): JSX.Element {
   const mark = markOf(backend);
   const [broken, setBroken] = useState(false);
   const useIcon = mark.icon && !broken;
@@ -626,10 +626,10 @@ function BackendAvatar({ backend, cold, status, wake }: { backend: string; cold:
   //     fact worth scanning for disappear into a rail of green pixels (operator, 2026-10-11:
   //     「绿点点是 acp 进程运行中…能不能改成灰色的，然后进行中的不仅显示光流也显示当前这个绿色」).
   //     The status WORD (待命/运行中/出错) stays in the tooltip and in the row, never in a 7px pixel.
-  // 「还在跑」有两种：回合在进行（status），以及回合已经结束但有一个唤醒型后台进程在等
-  // 结果回来（issue #35）。后者同样意味着这个会话没有收工 —— 呼吸灯必须继续亮，否则
-  // 语义正好反了：会话明明在等唤醒续跑，却亮成「已结束待查看」。
-  const live = !cold && (status === "running" || wake === true);
+  // #129: three states, three carriers. A TURN running (our own status OR a foreign turn the
+  // gateway admitted) lights the green ring; WAITING for a background wake only pulses the small
+  // badge (below). `wake` must not light the ring — that made 等唤醒 and 回合在跑 the same green.
+  const live = !cold && (status === "running" || foreignBusy === true);
   return (
     <span
       className={`be-avatar be-${backend} ${cold ? "cold" : ""} ${live ? "live" : ""}`}
@@ -637,7 +637,7 @@ function BackendAvatar({ backend, cold, status, wake }: { backend: string; cold:
       data-letter={mark.letter}
       // "cold" is about the PROCESS, not about the archive — the row's own title says whether the
       // session was put away, and a crashed slot must not be labelled 已归档 (that is the bug).
-      title={`${mark.label} · ${cold ? "无进程" : wake && status !== "running" ? "等后台任务唤醒" : STATUS_WORD[status] ?? status}`}
+      title={`${mark.label} · ${cold ? "无进程" : foreignBusy ? "回合进行中" : wake && status !== "running" ? "等后台任务唤醒" : STATUS_WORD[status] ?? status}`}
       aria-hidden="true"
     >
       {useIcon
@@ -735,7 +735,7 @@ function SessionMenu({ x, y, trigger, info, cold, archived, unread, canFork, onD
       onClick={(e) => e.stopPropagation()}
     >
       <div className="sess-menu-head">
-        <BackendAvatar backend={info.backend} cold={cold} status={info.status} />
+        <BackendAvatar backend={info.backend} cold={cold} status={info.status} foreignBusy={info.foreignBusy} />
         <span className="sess-menu-title" title={info.workspace || info.cwd}>{info.title}</span>
       </div>
       {/* 标签：与拖动同一个写口，菜单是手机上更够得着的入口。当前组高亮，点别的即改（不自动流转）。 */}
@@ -1356,6 +1356,7 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
                         cold={cold}
                         status={s.status}
                         wake={(cockpit.byId.get(s.id)?.background ?? []).some((t) => t.status === "running")}
+                        foreignBusy={cockpit.byId.get(s.id)?.info.foreignBusy}
                       />
                     )}
                     {editing === s.id ? (
@@ -1384,7 +1385,7 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
                         {s.role === "main" ? (
                           <IconStar
                             size={11}
-                            className={`main-star${cockpit.byId.get(s.id)?.busy ? " breathing" : ""}`}
+                            className={`main-star${busyNow(cockpit.byId.get(s.id)) ? " breathing" : ""}`}
                           />
                         ) : null}
                         {s.role === "main" ? "Main Bot" : s.title}
@@ -1422,7 +1423,11 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
                     {(() => {
                       const running = cockpit.byId.get(s.id)?.background?.filter((t) => t.status === "running").length ?? 0;
                       return running ? (
-                        <span className="badge bg" title={`${running} 个后台任务还在跑（完成后会唤醒会话）`}>
+                        <span
+                          className="badge bg"
+                          data-wake={!busyNow(cockpit.byId.get(s.id)) ? "1" : undefined}
+                          title={`${running} 个后台任务还在跑（完成后会唤醒会话）`}
+                        >
                           <IconActivity size={9} />{running}
                         </span>
                       ) : null;
@@ -1442,7 +1447,7 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
                         live mark, a pending approval has the ⚿ badge, and a second dot there would
                         answer a question nobody asked. */}
                     {cockpit.isUnread(s.id)
-                      && !cockpit.byId.get(s.id)?.busy
+                      && !busyNow(cockpit.byId.get(s.id))
                       && !cockpit.byId.get(s.id)?.perms.length
                       // 等唤醒 ≠ 跑完等你看 (#35)：蓝点说「停下来了，回来看」，而这个会话
                       // 马上会因为后台结果自己继续 —— 蓝点会把「还在干活」读成「干完了」。
@@ -1865,7 +1870,9 @@ function Main({ onMenu, settingsOpen, onCloseSettings, onPermClick, panelWidth, 
   // 喇叭档位是**这个会话**的 (issue #68): resolved here once, then read by the head, the auto-read
   // and the brief speaker — one answer, three consumers.
   const speak = useSessionSpeak(active?.info.id);
-  useAutoRead(settledReplies(active), Boolean(active && active.loaded), speak.mode);
+  // #129: skip the still-streaming last block of a FOREIGN turn too — its `busy` is false throughout.
+  useAutoRead(settledReplies(active ? { ...active, running: busyNow(active) } : undefined),
+    Boolean(active && active.loaded), speak.mode);
   // 工作播报: the cockpit's own one-line briefs about this session (issue #16). Same speaker, a
   // different source — and the SERVER owns the policy (throttle, what is worth saying, the fallback
   // when no observer can speak), so this side never has to decide.
@@ -2532,7 +2539,7 @@ function BackgroundRow({ v }: { v: SessionView }): JSX.Element | null {
             reason the row exists. */}
         {/* Only when the turn is over: during a turn the tail line already says the agent is working, and
             the point of this sentence is that the conversation looks finished while the work does not. */}
-        {!v.busy ? <span className="bg-hint">会话已空闲，后台仍在跑</span> : null}
+        {!busyNow(v) ? <span className="bg-hint">会话已空闲，后台仍在跑</span> : null}
         <span className="bg-caret" aria-hidden="true">{open ? "▾" : "▸"}</span>
       </button>
       {open && (
@@ -2742,6 +2749,7 @@ function Stream({ v }: { v: SessionView }): JSX.Element {
   const lastSH = useRef(0);
   const [follow, setFollow] = useState(true);
   const [unseen, setUnseen] = useState(false);
+  const runningNow = busyNow(v);   // #129: re-fold on a foreign turn ending, not on the raw mirror
 
   // ---- leaving is DIRECTION, returning is a small number ----------------------
   // What this replaces, measured 2026-10-13 (track §99): ONE threshold (140px) decided both
@@ -2858,7 +2866,7 @@ function Stream({ v }: { v: SessionView }): JSX.Element {
     if (v.msgs.length) setUnseen(true); // output arrived off-screen: say so on the button
     // v.rev, not v.msgs: chunks merge into the bubble above, so the array identity is
     // stable and this effect would never run on new output.
-  }, [v.rev, v.busy, v.perms.length]);
+  }, [v.rev, runningNow, v.perms.length]);
 
   // The same follow, driven by GEOMETRY rather than by data events: late layout (an image, syntax
   // highlighting, a markdown re-parse, a row folding) changes scrollHeight without any `v.rev`, and
@@ -3355,6 +3363,7 @@ function PlanBar({ v }: { v: SessionView }): JSX.Element | null {
   const [open, setOpen] = useState(false);
   const bodyRef = useRef<HTMLOListElement | null>(null);
   const plan = v.plan;
+  const runningNow = busyNow(v);   // #129: a foreign turn makes the plan "进行中" too
   // Phone only: a step that wraps doubles the card's height and breaks the icon column, so shrink it
   // until it fits (see plan-fit.ts). Runs after layout, when the real width is known.
   useLayoutEffect(() => { if (open) fitPlanSteps(bodyRef.current); }, [open, plan]);
@@ -3367,8 +3376,8 @@ function PlanBar({ v }: { v: SessionView }): JSX.Element | null {
     : plan.terminal === "failed" ? "运行出错"
     : plan.terminal === "ended" ? "回合结束"
     : allDone ? "已完成"
-    : v.busy ? "进行中" : "待命中";
-  const stateClass = plan.terminal ? "terminal" : allDone ? "done" : v.busy ? "running" : "";
+    : runningNow ? "进行中" : "待命中";
+  const stateClass = plan.terminal ? "terminal" : allDone ? "done" : runningNow ? "running" : "";
   return (
     <div className={`plan-bar ${allDone && !plan.terminal ? "completed" : ""}`}>
       <button
@@ -4840,7 +4849,7 @@ function UsageRow({ v }: { v: SessionView }): JSX.Element | null {
       ) : null}
       {/* A nearly-full window gets the useful action in place, using the command this agent
           advertised — never a button for a command it does not have. */}
-      {level === "hot" && has("compress") && !v.busy ? (
+      {level === "hot" && has("compress") && !busyNow(v) ? (
         <button
           className="usage-act"
           onClick={() => runCommand("compress")}
