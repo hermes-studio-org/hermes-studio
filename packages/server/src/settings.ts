@@ -22,6 +22,17 @@ import path from "node:path";
 import type { BackendId } from "../../shared/src/index.js";
 import type { Store } from "./store/store.js";
 
+/** A word the operator corrected after dictation. Stored separately from the fixed list so
+ *  explicit learning can be reviewed and undone without touching the CLI-managed vocabulary. */
+export interface CorrectedHotword {
+  word: string;
+  /** Always 4 at capture time; 50 is reserved for the operator's manual fixed words. */
+  weight: number;
+  sessionId?: string;
+  createdAt: number;
+  hits: number;
+}
+
 export interface VoiceSettings {
   provider: "browser" | "openai" | "dashscope";
   /** base URL. dashscope: the MaaS root (…/compatible-mode stripped) or the full
@@ -47,9 +58,11 @@ export interface VoiceSettings {
   ttsFormat: "wav" | "mp3";
   /** fixed hotwords, each "词" or "词=权重" (weight 1..5, 50 = super-hotword) */
   hotwords: string[];
+  /** words learned from the operator correcting dictation; weight 4 only, undoable */
+  correctedHotwords: CorrectedHotword[];
   /** draw extra hotwords from recent transcript text (context enhancement) */
   dynamicHotwords: boolean;
-  /** max hotwords sent per request */
+  /** max hotwords sent per request (vendor instant-vocabulary ceiling is 2000) */
   hotwordLimit: number;
 }
 
@@ -518,8 +531,9 @@ const DEFAULTS: VoiceSettings = {
   // click away for anyone who wants it.
   ttsFormat: "mp3",
   hotwords: [],
+  correctedHotwords: [],
   dynamicHotwords: true,
-  hotwordLimit: 30,
+  hotwordLimit: 100,
 };
 
 let db: Store | null = null;
@@ -586,8 +600,18 @@ export function initSettings(dataDir: string, store: Store): Settings {
       fs.renameSync(legacyFile, `${legacyFile}.imported`);
     } catch { /* no legacy file: nothing to migrate */ }
   }
+  const storedVoice = (stored.voice ?? {}) as Partial<VoiceSettings>;
+  const rawLimit = Number(storedVoice.hotwordLimit);
+  const safeLimit = Number.isFinite(rawLimit) ? Math.max(0, Math.min(2000, Math.round(rawLimit))) : DEFAULTS.hotwordLimit;
+  const safeCorrected = Array.isArray(storedVoice.correctedHotwords)
+    ? storedVoice.correctedHotwords.filter((c): c is CorrectedHotword => Boolean(c)
+      && typeof c.word === "string" && c.word.length > 0 && c.word.length <= 60
+      && c.weight === 4 && (c.sessionId === undefined || typeof c.sessionId === "string")
+      && typeof c.createdAt === "number" && Number.isFinite(c.createdAt)
+      && typeof c.hits === "number" && Number.isFinite(c.hits) && c.hits >= 0).slice(0, 2000)
+    : [];
   cache = {
-    voice: { ...DEFAULTS, ...(stored.voice ?? {}) },
+    voice: { ...DEFAULTS, ...storedVoice, hotwordLimit: safeLimit, correctedHotwords: safeCorrected },
     theme: { ...THEME_DEFAULT, ...(stored.theme ?? {}) },
     call: pickCall(stored.call),
     prefs: pickPrefs(stored.prefs),
@@ -787,6 +811,7 @@ export function publicSettings(): Record<string, unknown> {
     ttsVoice: v.ttsVoice,
     ttsFormat: v.ttsFormat,
     hotwords: v.hotwords,
+    correctedHotwords: v.correctedHotwords ?? [],
     dynamicHotwords: v.dynamicHotwords,
     hotwordLimit: v.hotwordLimit,
     prefs: cache.prefs,
@@ -844,8 +869,15 @@ export function saveSettings(patch: Record<string, unknown>): Settings {
   pick("ttsVoice", (x): x is string => typeof x === "string" && x.length <= 100);
   pick("ttsFormat", (x): x is "wav" | "mp3" => x === "wav" || x === "mp3");
   pick("dynamicHotwords", (x): x is boolean => typeof x === "boolean");
-  pick("hotwordLimit", (x): x is number => typeof x === "number" && x >= 0 && x <= 200);
+  pick("hotwordLimit", (x): x is number => typeof x === "number" && x >= 0 && x <= 2000);
   pick("hotwords", (x): x is string[] => Array.isArray(x) && x.every((i) => typeof i === "string" && i.length <= 60));
+  pick("correctedHotwords", (x): x is CorrectedHotword[] => Array.isArray(x) && x.length <= 2000 && x.every((i) =>
+    Boolean(i) && typeof i === "object"
+    && typeof i.word === "string" && i.word.length > 0 && i.word.length <= 60
+    && i.weight === 4
+    && (i.sessionId === undefined || typeof i.sessionId === "string")
+    && typeof i.createdAt === "number" && Number.isFinite(i.createdAt)
+    && typeof i.hits === "number" && Number.isFinite(i.hits) && i.hits >= 0));
   if ("apiKey" in patch) {
     const raw = patch.apiKey;
     if (raw === null || raw === undefined) { /* keep */ }

@@ -2771,6 +2771,8 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
 }
 .set-chip.fixed { border-color: var(--accent-dim); color: var(--text); }
 .set-chip.dynamic { border-style: dashed; }
+.set-chip.corrected { border-style: dotted; border-color: var(--accent); color: var(--accent-text); }
+.set-chip-x { margin-left: 6px; padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; font-size: 11px; }
 .set-chip b { color: var(--accent-text); margin-left: 4px; font-size: 10.5px; }
 .set-err {
   max-width: 900px; width: 100%; align-self: center; display: flex; gap: 8px; align-items: center;

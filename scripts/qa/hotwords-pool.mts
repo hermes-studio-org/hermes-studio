@@ -19,7 +19,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 const { Store } = await import("../../packages/server/src/store/store.ts");
-const { contextTexts, dictationContext, rowText, stripFencedCode, hotwordsFor } = await import("../../packages/server/src/hotwords.ts");
+const { initSettings, saveSettings, getSettings } = await import("../../packages/server/src/settings.ts");
+const {
+  contextTexts, contextItems, dictationContext, rowText, stripFencedCode, hotwordsFor,
+  extractWeightedHotwords, learnFromCorrection, forgetCorrectedHotword,
+} = await import("../../packages/server/src/hotwords.ts");
 
 let pass = 0, fail = 0;
 const check = (name: string, ok: boolean, detail = ""): void => {
@@ -29,6 +33,8 @@ const check = (name: string, ok: boolean, detail = ""): void => {
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agentus-hotwords-"));
 const store = new Store(path.join(dir, "hermes-studio.sqlite"));
+initSettings(dir, store);
+saveSettings({ hotwords: [], correctedHotwords: [], dynamicHotwords: true, hotwordLimit: 100 });
 const SID = "sess-voice-probe";
 const OTHER = "sess-voice-other";
 for (const id of [SID, OTHER]) {
@@ -170,6 +176,110 @@ check("…and it is the spelling seen most often (`release` 3 vs `Release` 1)",
 const hermesForms = dupWords.filter((w) => w.toLowerCase() === "hermes");
 check("…a fixed word is not repeated by a differently-cased dynamic twin",
   hermesForms.length === 1, `hermes-like: ${hermesForms.join(",")} / ${dupWords.join(",")}`);
+
+// ---- 8. capacity ceiling and the 50 super-hotword guard ----
+store.setSetting("voice", { ...getSettings().voice, hotwordLimit: 5000 });
+initSettings(dir, store);
+check("hotwordLimit is clamped to the vendor ceiling (2000)", getSettings().voice.hotwordLimit === 2000,
+  String(getSettings().voice.hotwordLimit));
+const manyFixed = Array.from({ length: 2050 }, (_, i) => `词${i}`);
+saveSettings({ hotwords: manyFixed, correctedHotwords: [], dynamicHotwords: false });
+check("vocabulary never exceeds 2000 words", hotwordsFor(store).length === 2000, String(hotwordsFor(store).length));
+
+let warned = "";
+const oldWarn = console.warn;
+console.warn = (...args: unknown[]) => { warned += args.join(" "); };
+try {
+  const manySuper = Array.from({ length: 52 }, (_, i) => `超级词${i}=50`);
+  saveSettings({ hotwords: manySuper, correctedHotwords: [], hotwordLimit: 2000 });
+  const shipped = hotwordsFor(store);
+  check("at most 50 fixed super-hotwords survive", shipped.filter((h) => h.weight === 50).length === 50,
+    String(shipped.filter((h) => h.weight === 50).length));
+  check("the rest are demoted to 5, not dropped", shipped.filter((h) => h.word.startsWith("超级词")).length === 52
+    && shipped.filter((h) => h.word.startsWith("超级词") && h.weight === 5).length === 2);
+  check("a warning records the demotion", warned.includes("super hotwords"), warned);
+} finally {
+  console.warn = oldWarn;
+  saveSettings({ hotwords: [], correctedHotwords: [], dynamicHotwords: true, hotwordLimit: 100 });
+}
+
+// ---- 9. explicit learning: server-side diff, pollution filters, cap, undo ----
+const learned = learnFromCorrection("sess-learn",
+  "识别成 结果不对",
+  "改成：长飞光纤 / kasmvnc / 量化交易 / a551e / https://x.com / 客户 / 朋友 / 然后 / 另一个词 / 第四个词 / 第五个词");
+check("only genuinely new, well-shaped words are learned (max 3)",
+  learned.learned.length === 3 && learned.learned.every((h) => h.origin === "corrected" && h.weight === 4),
+  learned.learned.map((h) => h.word).join(","));
+check("generic words, hex ids, URLs and code are refused",
+  !learned.learned.some((h) => ["客户", "朋友", "然后", "a551e", "https", "x.com"].includes(h.word))
+  && learned.skipped.length > 0,
+  `skipped: ${learned.skipped.join(",")}`);
+const noiseOnly = learnFromCorrection("sess-learn-noise", "原文", "a551e https://x.com 客户 朋友 ```ts const x=1```");
+check("a correction made only of noise learns nothing and reports every rejected shape",
+  noiseOnly.learned.length === 0 && ["a551e", "https", "x.com", "客户", "朋友"].every((w) => noiseOnly.skipped.includes(w)),
+  `skipped: ${noiseOnly.skipped.join(",")}`);
+check("learned words are persisted with session/time and shown as corrected",
+  getSettings().voice.correctedHotwords.some((c) => c.word === "kasmvnc" && c.sessionId === "sess-learn"
+    && c.createdAt > 0 && c.hits === 1)
+  && hotwordsFor(store).some((h) => h.origin === "corrected" && h.word === "kasmvnc"));
+check("re-learning an existing correction increments hits instead of duplicating",
+  learnFromCorrection("sess-learn", "不对", "改成：kasmvnc").learned.length === 1
+  && getSettings().voice.correctedHotwords.filter((c) => c.word === "kasmvnc").length === 1);
+check("a correction can be forgotten without touching fixed words",
+  forgetCorrectedHotword("KASMVNC")
+  && !getSettings().voice.correctedHotwords.some((c) => c.word === "kasmvnc"));
+
+// ---- 10. dynamic scoring weights user-typed and recent turns; one-offs need proper-noun shape ----
+const oneOff = extractWeightedHotwords([
+  { text: "模型正文里偶然提到 长飞光纤", kind: "agent", recent: false },
+], 10);
+check("a one-off term in model prose still needs a second occurrence",
+  !oneOff.some((h) => h.word === "长飞光纤"), oneOff.map((h) => h.word).join(","));
+const typedOnce = extractWeightedHotwords([
+  { text: "长飞光纤", kind: "user", recent: true },
+], 10);
+check("a one-off proper noun the operator typed is collected once",
+  typedOnce.some((h) => h.word === "长飞光纤" && h.weight === 4), typedOnce.map((h) => `${h.word}:${h.weight}`).join(","));
+const scored = extractWeightedHotwords([
+  { text: "kasmvnc kasmvnc", kind: "user", recent: true },
+  { text: "betabox betabox betabox", kind: "agent", recent: false },
+], 10);
+check("score >= 5 gets weight 5, otherwise 4 (never 50)",
+  scored.find((h) => h.word === "kasmvnc")?.weight === 4   // 2 + 1 typed + 1 recent
+  && scored.find((h) => h.word === "betabox")?.weight === 4 // 3 prose-only + 0 + 0
+  && scored.every((h) => h.weight <= 5),
+  scored.map((h) => `${h.word}:${h.weight}`).join(","));
+const oftenTyped = extractWeightedHotwords([
+  { text: "kasmvnc kasmvnc kasmvnc", kind: "user", recent: true },
+], 10);
+check("three user-typed recent occurrences cross the weight-5 threshold",
+  oftenTyped.find((h) => h.word === "kasmvnc")?.weight === 5,
+  oftenTyped.map((h) => `${h.word}:${h.weight}`).join(","));
+// ---- 11. "recent" counts usable turns, not raw rows (code-heavy windows) ----
+const noisy = "sess-voice-fenced";
+store.upsertSession({
+  id: noisy, backend: "mock", acpSessionId: "a", cwd: "/tmp", title: noisy, status: "idle",
+  pid: null, createdAt: 1, closedAt: null, home: null,
+} as never);
+for (let i = 0; i < 70; i += 1) {
+  add("agent", { content: { type: "text", text: "```ts\nconst hidden = 1;\n```" }, messageId: `nz${i}`, sessionUpdate: "agent_message_chunk" }, noisy);
+}
+for (let i = 0; i < 3; i += 1) add("user", { text: "kasmvnc", attachments: [] }, noisy);
+for (let i = 0; i < 7; i += 1) {
+  add("agent", { content: { type: "text", text: "```ts\nconst hidden = 2;\n```" }, messageId: `nz${i + 70}`, sessionUpdate: "agent_message_chunk" }, noisy);
+}
+const noisyItems = contextItems(store, noisy);
+const noisyWords = noisyItems.filter((i) => i.text === "kasmvnc");
+check("fenced-only rows do not erase the recent flag of the last usable turns",
+  noisyWords.length === 3 && noisyWords.every((i) => i.recent),
+  JSON.stringify(noisyWords));
+check("…so the +1 recency bonus still crosses the weight-5 threshold",
+  extractWeightedHotwords(noisyWords, 10).find((h) => h.word === "kasmvnc")?.weight === 5,
+  extractWeightedHotwords(noisyWords, 10).map((h) => `${h.word}:${h.weight}`).join(","));
+
+reset: {
+  saveSettings({ hotwords: [], correctedHotwords: [], dynamicHotwords: true, hotwordLimit: 100 });
+}
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -19,7 +19,7 @@ import { WebNotifySettings } from "./WebNotifySettings";
 import { BackendsPanel } from "./BackendsPanel";
 import { getBedLevel, loadSfx, playCut, previewBed, previewWork, setBedLevel, sfxStatus, unlockAudio as unlockSfxAudio } from "./sfx";
 import {
-  dictation, getVoicePrefs, loadVoiceCaps, NO_CAPS, playBlob, unlockAudio, useDictation,
+  dictation, forgetVoiceCorrection, getVoicePrefs, loadVoiceCaps, NO_CAPS, playBlob, unlockAudio, useDictation,
   useVoicePrefs, voiceCaps, type VoiceCaps, type VoicePrefs,
 } from "./voice";
 import { VOICE_HOTKEYS, hotkeyOf } from "./voiceHotkey";
@@ -134,9 +134,11 @@ interface Models {
 }
 
 interface HotwordList {
-  words: { word: string; weight: number; origin: "fixed" | "dynamic" }[];
+  words: { word: string; weight: number; origin: "fixed" | "dynamic" | "corrected" }[];
   fixed: number;
   dynamic: number;
+  corrected?: number;
+  correctedWords?: { word: string; weight: number; origin: "corrected"; sessionId: string | null; createdAt: number; hits: number }[];
   /** Natural-language turns the next recognition would carry as `input.context` — the other
    *  half of the request, which used to be 0 forever (issue #21). */
   contextTurns?: number;
@@ -1497,8 +1499,9 @@ export function SettingsPage({ onClose, sessionId }: { onClose: () => void; sess
         <section className="set-card" id="set-hotwords" data-setgroup="voice">
           <h3>热词</h3>
           <p className="set-hint">
-            固定热词每行一个，可写 <code>词=权重</code>（1–5，<code>50</code> 是超级热词）；
-            动态热词从当前会话的上下文里自动抽取高频实体词，一起送进识别。
+            固定热词每行一个，可写 <code>词=权重</code>（1–5，<code>50</code> 是超级热词，最多 50 个）；
+            动态热词从当前会话的上下文里自动抽取高频实体词；<b>纠正热词</b>是你把语音识别结果改对后
+            自动学来的词，权重固定 4、随时可撤销，不会混进固定词表。
           </p>
           <textarea
             className="set-textarea"
@@ -1521,8 +1524,8 @@ export function SettingsPage({ onClose, sessionId }: { onClose: () => void; sess
                   className="set-num"
                   type="number"
                   min={0}
-                  max={200}
-                  value={draft?.hotwordLimit ?? 30}
+                  max={2000}
+                  value={draft?.hotwordLimit ?? 100}
                   onChange={(e) => field("hotwordLimit", Number(e.target.value))}
                 />
               </label>
@@ -1531,7 +1534,7 @@ export function SettingsPage({ onClose, sessionId }: { onClose: () => void; sess
           <div className="set-hot">
             <span className="set-hot-title">
               {hot
-                ? `下次识别携带 ${hot.words.length} 个热词（固定 ${hot.fixed} / 动态 ${hot.dynamic}）` +
+                ? `下次识别携带 ${hot.words.length} 个热词（固定 ${hot.fixed} / 纠正 ${hot.corrected ?? 0} / 动态 ${hot.dynamic}）` +
                   `，上下文 ${hot.contextTurns ?? 0} 轮`
                 : "…"}
             </span>
@@ -1545,6 +1548,33 @@ export function SettingsPage({ onClose, sessionId }: { onClose: () => void; sess
               {hot && !hot.words.length ? <span className="set-hint">还没有热词：写几个固定词，或先聊两句再回来看动态抽取。</span> : null}
             </div>
           </div>
+          {(hot?.correctedWords?.length ?? 0) > 0 ? (
+            <div className="set-row">
+              <label>已学纠正词</label>
+              <div className="set-hot-list">
+                {hot?.correctedWords?.map((c) => (
+                  <span key={c.word} className="set-chip corrected" title={`来自 ${c.sessionId ?? "未知会话"} · ${new Date(c.createdAt).toLocaleString()} · 命中 ${c.hits}`}>
+                    {c.word}
+                    <button
+                      type="button"
+                      className="set-chip-x"
+                      aria-label={`撤销 ${c.word}`}
+                      onClick={() => {
+                        void forgetVoiceCorrection(c.word).then((ok) => {
+                          if (!ok) return;
+                          const q = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : "";
+                          void fetch(`/api/voice/hotwords${q}`, { credentials: "same-origin" })
+                            .then((r) => r.ok ? r.json() : null)
+                            .then((next) => { if (next) setHot(next as HotwordList); });
+                        });
+                      }}
+                    >✕</button>
+                  </span>
+                ))}
+              </div>
+              <p className="set-hint">权重固定 4。点 ✕ 只删这一条，固定词表不受影响。</p>
+            </div>
+          ) : null}
         </section>
 
         {/* ---------- 语音合成 ---------- */}

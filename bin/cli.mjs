@@ -124,7 +124,7 @@ another one
                                        manage speech recognition (ASR) voice hotwords — correct words
                                        the recogniser gets wrong. "fixed" (the stored array) is always
                                        returned; --effective adds the exact words[] the next ASR request
-                                       carries plus dynamic / contextTurns / context.
+                                       carries plus dynamic / corrected / contextTurns / context.
   hermes-studio voice-hotwords add <词|词=权重>… [--file <path>] [--replace] [--dry-run]
   hermes-studio voice-hotwords remove <词>… [--file <path>] [--dry-run]
   hermes-studio voice-hotwords set <词|词=权重>… [--file <path>] [--dry-run]

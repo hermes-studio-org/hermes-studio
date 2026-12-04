@@ -43,7 +43,8 @@ import {
   type SpeechSummary,
 } from "./speechSummary";
 import {
-  browserDictationAvailable, dictation, getSpeakScript, hushSpeech, isCallActive, loadServerVoicePrefs, loadVoiceCaps,
+  browserDictationAvailable, dictation, getSpeakScript, hushSpeech, isCallActive, learnVoiceCorrections,
+  loadServerVoicePrefs, loadVoiceCaps,
   speaker, speakDurationLabel, subscribeSpeakScripts, speakScriptsVersion, useAutoRead,
   useBriefSpeak, useDictation,
   subscribeVoiceCaps, useSpeaker, useVoicePrefs, voiceCaps, type VoicePrefs,
@@ -5194,6 +5195,10 @@ const draftsBySession = new Map<string, string>();
 
 function Composer({ v, call, tus, onCloseCall }: { v: SessionView; call: boolean; tus: boolean; onCloseCall: () => void }): JSX.Element {
   const [text, setText] = useState(() => draftsBySession.get(v.info.id) ?? "");
+  // ASR original kept just long enough to learn from an operator correction. `prefix` is the
+  // text that was already in the box before dictation, so only the dictated segment is diffed.
+  const lastAsrRef = useRef<{ sessionId: string; original: string; prefix: string; at: number } | null>(null);
+  const [learnedNote, setLearnedNote] = useState("");
   // #62-1 冷却排序：server 记的是"这个 agent 上每个模型被成功切过几次"，这里只读。
   const modelHeat = useModelUsage(v.info.backend);
   // a phone-width placeholder that wraps to a second line just looks broken
@@ -5408,8 +5413,26 @@ function Composer({ v, call, tus, onCloseCall }: { v: SessionView; call: boolean
     }
   };
 
+  // Any send consumes the pending ASR pair and lets the server decide what (if anything) was truly
+  // corrected. The client never diffs — it only forwards the two strings it already holds.
+  const maybeLearnFromAsr = (final: string): void => {
+    const snap = lastAsrRef.current;
+    lastAsrRef.current = null;
+    if (!snap || snap.sessionId !== v.info.id || Date.now() - snap.at > 10 * 60 * 1000) return;
+    const corrected = snap.prefix && final.startsWith(snap.prefix)
+      ? final.slice(snap.prefix.length).trim()
+      : final.trim();
+    if (!corrected || corrected === snap.original) return;
+    void learnVoiceCorrections(snap.sessionId, snap.original, corrected).then((words) => {
+      if (!words.length) return;
+      setLearnedNote(`已学习热词：${words.join("、")}`);
+      window.setTimeout(() => setLearnedNote(""), 8000);
+    });
+  };
+
   const send = () => {
     const t = text.trim();
+    maybeLearnFromAsr(t);
     // @ 转交：这句话的收件人是别的会话。走服务端那一条请求，别落进本会话的队列。
     // 选了目标却没写正文时**必须出声** —— 空正文连一条消息都不构成，静默返回会让人以为已经发过去了。
     if (tokenLive && mTarget) {
@@ -5476,6 +5499,7 @@ function Composer({ v, call, tus, onCloseCall }: { v: SessionView; call: boolean
    *  through `sendToCold` like Enter does (one wake, deduped, and its drain already interrupts). */
   const sendNow = () => {
     const t = text.trim();
+    maybeLearnFromAsr(t);
     if (!t && !drafts.length) return;
     hushSpeech();     // 插话 = 发起新回合，旧播报同样没有资格念下去 (#66)
     const attachments = attachmentsOf();
@@ -5506,11 +5530,13 @@ function Composer({ v, call, tus, onCloseCall }: { v: SessionView; call: boolean
     // box stayed empty — the operator's 「点停止后没有填到输入框里」.
     if (!dictation.owns("chat")) return;
     if (dict.status !== "idle" || !dict.text) return;
-    const heard = dictation.consume();
+    const { text: heard, original } = dictation.consumeWithOriginal();
     if (!heard) return;
+    const prefix = text.trim() ? `${text.trim()} ` : "";
+    lastAsrRef.current = { sessionId: v.info.id, original, prefix, at: Date.now() };
     setText((cur) => (cur.trim() ? `${cur.trim()} ${heard}` : heard));
     ta.current?.focus();
-  }, [dict.status, dict.text, call]);
+  }, [dict.status, dict.text, call, text, v.info.id]);
 
   // 按住快捷键说话：默认右 Option（#51 的 Ctrl / 通话的空格已按操作者拍板移除）。
   // 短按 = 开/停切换；按住越过 HOT_KEY_HOLD_MS = 立刻开麦，松手发送。修饰键类在聊天输入框有焦点时
@@ -5961,6 +5987,7 @@ function Composer({ v, call, tus, onCloseCall }: { v: SessionView; call: boolean
             server-voice failure silently switched the operator to the system voice.
             Surfacing it here is the honest half of that fallback. */}
         {spoken.note ? <div className="composer-note">{spoken.note}</div> : null}
+        {learnedNote ? <div className="composer-note" role="status">{learnedNote}</div> : null}
         {spoken.error ? <div className="composer-note err">{spoken.error}</div> : null}
         {/* 转交的回执要是**看得见**的东西：它曾经只是输入框上方一行小字，操作员按了几次回车
             都以为没生效（这个功能的失败模式是"沉默"，所以回执必须抢眼、可点、可跳过去）。
@@ -6457,6 +6484,9 @@ function StartPage({ cwd: initialCwd, onClose, onSubmit, showAttachments = true,
   const [dir, setDir] = useState(initialCwd ?? "");
   const fixedDir = initialCwd ?? "";
   const [text, setText] = useState("");
+  // The start page has no session yet, but it still owns a dictation transcript. Keep the ASR
+  // original so a correction made here can be learned globally; the server stores no sessionId.
+  const lastAsrRef = useRef<{ original: string; prefix: string; at: number } | null>(null);
   // Attachments belong to the start page too: reading a file is a FileReader result, so nothing here
   // needs a session — the drafts ride out with the first message as `PromptAttachment`s, on the same
   // `enqueuePrompt` the chat composer uses.
@@ -6542,11 +6572,13 @@ function StartPage({ cwd: initialCwd, onClose, onSubmit, showAttachments = true,
   useEffect(() => {
     if (!dictation.owns("start")) return;
     if (dict.status !== "idle" || !dict.text) return;
-    const heard = dictation.consume();
+    const { text: heard, original } = dictation.consumeWithOriginal();
     if (!heard) return;
+    const prefix = text.trim() ? `${text.trim()} ` : "";
+    lastAsrRef.current = { original, prefix, at: Date.now() };
     setText((cur) => (cur.trim() ? `${cur.trim()} ${heard}` : heard));
     ta.current?.focus();
-  }, [dict.status, dict.text]);
+  }, [dict.status, dict.text, text]);
 
   const choices = backendChoices(rows, dev);
   const sel = rows.find((b) => b.id === backend) ?? null;
@@ -6606,6 +6638,14 @@ function StartPage({ cwd: initialCwd, onClose, onSubmit, showAttachments = true,
 
   const send = async () => {
     const msg = text.trim();
+    const snap = lastAsrRef.current;
+    lastAsrRef.current = null;
+    if (snap && Date.now() - snap.at <= 10 * 60 * 1000) {
+      const corrected = snap.prefix && msg.startsWith(snap.prefix)
+        ? msg.slice(snap.prefix.length).trim()
+        : msg;
+      if (corrected && corrected !== snap.original) void learnVoiceCorrections(undefined, snap.original, corrected);
+    }
     // An attachment alone is a message: the same bargain the chat composer makes.
     if ((!msg && !drafts.length) || !backend || !dir.trim()) return;
     setBusy(true); setErr("");
