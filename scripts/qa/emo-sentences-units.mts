@@ -86,6 +86,23 @@ const allUnits = (r: { done: { text: string; mood: string | null }[]; tail: { te
     show(all.map((u) => u.text)));
 }
 
+// 4e. 串尾中文半写标签：整体剥掉，不把"开心"当正文念出来。
+{
+  const r = splitEmoSentences("[emo:happy]今天天气真的很好呀，阳光灿烂。[emo:开心");
+  const all = allUnits(r);
+  check("a trailing Chinese half tag is removed whole, not read out",
+    all.length >= 1 && all.every((u) => !u.text.includes("开心") && !hasTag(u.text)),
+    show(all.map((u) => u.text)));
+}
+
+// 4f. 同句首个标签非法、第二个合法：取第一个合法的，不把整句钉成继承。
+{
+  const r = splitEmoSentences("[emo:bogus][emo:happy]今天天气真的很好呀，阳光特别灿烂。好了开始工作吧。");
+  const all = allUnits(r);
+  check("a valid tag after an invalid one in the same sentence is used",
+    all.length >= 1 && all[0].mood === "happy", show(all.map((u) => ({ t: u.text, m: u.mood }))));
+}
+
 // 5. 向后兼容：老消息只有一个开头标签 —— 该 mood 传给所有剥标签后的句子。
 {
   const r = splitEmoSentences("[emo:calm]这是一段完整的话，没有任何中间标签，足够长能独立成句播报出来。");

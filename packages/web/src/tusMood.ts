@@ -844,12 +844,13 @@ export function readEmoTags(text: string): TusMood[] {
   return out;
 }
 
-/** A half-written tag at the very end of a streamed frame: `[emo:hap` / `[emo:`.
+/** A half-written tag at the very end of a streamed frame: `[emo:hap` / `[emo:开心`.
  *
- *  ASCII-letter prefix ONLY. Including Chinese here made `[emo:ha气真好阳光灿烂…` match all the
- *  way to the end of the sentence and silently delete its body. A Chinese value mid-stream is
- *  ordinary text until the closing `]` arrives and EMO_TAG removes the whole tag. */
-const EMO_HALF_TAG = /\s*\[\s*(?:emo|emotion)\s*[:：]\s*[a-zA-Z_-]{0,16}$/i;
+ *  VALUE chars include Chinese (a Chinese value cut mid-stream must be removed, not read out), but
+ *  NOT punctuation — so `[emo:ha气真好呀，阳光灿烂。` cannot match to the end of the sentence and
+ *  eat its body; the generic ASCII-skeleton strip below removes just `[emo:ha` there and keeps the
+ *  Chinese body. Anchored at `$` so a mid-stream fragment is never mistaken for a tail. */
+const EMO_HALF_TAG = /\s*\[\s*(?:emo|emotion)\s*[:：]\s*[a-zA-Z\u4e00-\u9fa5_-]{0,16}$/i;
 /** Non-global twin of `EMO_TAG` — `.test()` on a `/g` regex is stateful and would skip matches. */
 const EMO_TAG_TEST = new RegExp(EMO_TAG.source, "i");
 
@@ -1524,11 +1525,11 @@ export function splitEmoSentences(text: string): { done: EmoSentence[]; tail: Em
     last = (m.index ?? 0) + m[0].length;
   }
   clean += src.slice(last);
-  // Any UNCLOSED tag skeleton left in the stream (e.g. `[emo:ha` mid-sentence) is stripped as a
-  // skeleton only — keep the Chinese body after it. The old half-tag regex included Chinese in its
-  // value class and silently deleted the rest of the sentence. A complete `[emo:x]` was already
-  // removed by EMO_TAG above, so what remains here is only a fragment.
-  clean = clean.replace(/\[\s*(?:emo|emotion)\s*[:：]\s*[a-zA-Z_-]{0,16}/gi, "");
+  // Strip an UNCLOSED tag skeleton left in the stream. A Chinese value cut at the very end of the
+  // frame is removed whole by EMO_HALF_TAG (above); any remaining skeleton is ASCII-only, so
+  // `[emo:ha气真好呀…` keeps its Chinese body instead of losing the whole sentence. A complete
+  // `[emo:x]` was already removed by EMO_TAG, so only fragments reach here.
+  clean = clean.replace(EMO_HALF_TAG, "").replace(/\[\s*(?:emo|emotion)\s*[:：]\s*[a-zA-Z_-]{0,16}/gi, "");
 
   // 2) Cut the CLEAN text on the same enders, with the punctuation KEPT on the sentence — exactly
   //    the contract of speech.ts:splitSentences (that punctuation carries the TTS pause/intonation,
@@ -1553,8 +1554,12 @@ export function splitEmoSentences(text: string): { done: EmoSentence[]; tail: Em
   const moodFor = (start: number, end: number, text: string): { mood: TusMood | null; tagged: boolean } => {
     while (tagIdx < tags.length && tags[tagIdx].at < start) tagIdx++;   // tags of earlier sentences
     if (tagIdx < tags.length && tags[tagIdx].at < end) {
-      const t = tags[tagIdx++];
-      if (t.mood) return { mood: t.mood, tagged: true };
+      // 同句多标签：取第一个**合法**的（与提示词"只有第一个生效"对齐）。首个是胡写的非法值
+      // 时继续看下一个，而不是把整句钉成 null 并永久跳过后面的合法标签。
+      while (tagIdx < tags.length && tags[tagIdx].at < end) {
+        const t = tags[tagIdx++];
+        if (t.mood) return { mood: t.mood, tagged: true };
+      }
     }
     return { mood: lastMood ?? deriveEmotion(text), tagged: false };
   };

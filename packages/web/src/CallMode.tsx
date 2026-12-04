@@ -916,8 +916,8 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
       queueRef.current = [];
       queueMoodRef.current = [];
       // 不在这里重置 gate/spokenMood：上一轮已经 shift 的那句还在 speaker.speak() 里 await
-      // （0.5–1.5 s），脸必须继续跟着那句。重置推迟到该句念完、下一句 shift 之前完成。
-      // 清等待区只丢"还没开始念"的句子，不打断 in-flight 的那句（最新优先三规则）。
+      // （0.5–1.5 s），脸必须继续跟着那句。这里只清"还没开始念"的等待区，不打断 in-flight
+      // 那句；gate 随下一句 shift 自然接续（无显式 reset，避免抹掉还在念的句的表情）。
       // The previous reply may still OWE a sentence. A turn that switches to a tool does not end
       // its message: `busy` stays true, so the fragment held back for merging is never flushed —
       // and clearing the queue here dropped it for good, which is exactly the reported
@@ -1290,6 +1290,15 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
         /* speak() reports its own failures; a throw here must not kill the loop's lock */
       } finally {
         queueRunRef.current = false;
+        // 末句若曾被 hold 挡下，循环退出前兑现它——否则最后一张脸一次都不出现（短句 +
+        // 不同族时 pending 只在窗口内写入，没有下一句来触发顶部 flush）。
+        if (aliveRef.current && phaseRef.current === "speaking") {
+          const tailFlush = flushMoodGate(moodGateRef.current, Date.now());
+          if (tailFlush !== moodGateRef.current) {
+            moodGateRef.current = tailFlush;
+            setSpokenMood(tailFlush.mood);
+          }
+        }
         // 念完了（队列 drain 且没被打断）-> 播报周期结束,状态音可以回来。
         // 若还有句子(理论上不会,while 条件是队列空才退出)或被 break,保持 playing。
         if (aliveRef.current && phaseRef.current === "speaking" && !queueRef.current.length) {

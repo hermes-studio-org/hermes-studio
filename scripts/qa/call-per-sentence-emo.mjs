@@ -92,7 +92,6 @@ async function click(selector) {
   const ok = await ev(`(() => { const b = document.querySelector(${JSON.stringify(selector)}); if (!b) return false; b.click(); return true; })()`);
   if (!ok) throw new Error(`no such element: ${selector}`);
 }
-
 try {
   await ev(`(async () => { await fetch('/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ username: 'admin', password: [1,2,3,4,5,6].join('') }) }).catch(() => {}); return true; })()`);
@@ -126,9 +125,9 @@ try {
           if (!el) return;
           const m = el.dataset.spokenMood;
           if (m && window.__spokenMoods[window.__spokenMoods.length - 1] !== m) window.__spokenMoods.push(m);
-          // Also watch the REAL face wiring: data-mood = faceEmotion handed to TusFace,
-          // data-face = the mood TusFace actually rendered. Watching only data-spoken-mood
-          // lets a deletion of the faceEmotion wiring pass green while no face ever changes.
+          // Also watch data-mood = faceEmotion (the value handed to TusFace). Watching only
+          // data-spoken-mood lets a deletion of the faceEmotion wiring pass green. (data-face is
+          // Tus-only and needs a real mic in this headless run, so it is recorded but not asserted.)
           const cur = JSON.stringify({ sm: el.dataset.spokenMood || null, m: el.dataset.mood || null, f: el.dataset.face || null });
           if (window.__faceSeq[window.__faceSeq.length - 1] !== cur) window.__faceSeq.push(cur);
         };
