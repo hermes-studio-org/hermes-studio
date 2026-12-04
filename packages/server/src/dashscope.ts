@@ -612,8 +612,18 @@ export function openDashscopeStream(opts: {
     done = true;
     opts.onClose();
   };
-  const vocab: Record<string, number> = { ...(opts.vocabulary ?? {}) };
+  let vocab: Record<string, number> = { ...(opts.vocabulary ?? {}) };
   for (const w of opts.contextWords ?? []) if (!(w in vocab)) vocab[w] = 4;
+  // Instant + any other channel must not exceed the vendor's 2000-word ceiling; keep the
+  // highest-priority words (fixed → corrected → dynamic) and warn instead of failing the task.
+  const maxHotwords = 2000;
+  const allKeys = Object.keys(vocab);
+  if (allKeys.length > maxHotwords) {
+    console.warn(`[dashscope] ${allKeys.length} hotwords supplied, trimming to ${maxHotwords}`);
+    const trimmed: Record<string, number> = {};
+    for (const key of allKeys.slice(0, maxHotwords)) trimmed[key] = vocab[key];
+    vocab = trimmed;
+  }
 
   socket.on("open", () => {
     socket.send(JSON.stringify({

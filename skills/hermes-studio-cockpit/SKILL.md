@@ -60,7 +60,7 @@ commands that are *not* about a session sit at the top level.
 "$HERMES_STUDIO_COCKPIT_BIN" session stop <id> [--close]           # interrupt the turn / stop the process
 
 # 语音识别热词、agent 可写（ASR hotwords，纠正识别错的词；不碰历史/进程）：
-"$HERMES_STUDIO_COCKPIT_BIN" voice-hotwords list [--session <id>] [--effective]   # fixed[] 总是返回；--effective 加 words[]/dynamic/context
+"$HERMES_STUDIO_COCKPIT_BIN" voice-hotwords list [--session <id>] [--effective]   # fixed[] 总是返回；--effective 加 words[]/dynamic/corrected/context
 "$HERMES_STUDIO_COCKPIT_BIN" voice-hotwords add <词|词=权重>… [--file <path>] [--replace] [--dry-run]
 "$HERMES_STUDIO_COCKPIT_BIN" voice-hotwords remove <词>… [--file <path>] [--dry-run]
 "$HERMES_STUDIO_COCKPIT_BIN" voice-hotwords set <词|词=权重>… [--file <path>] [--dry-run]
@@ -81,7 +81,7 @@ delete/archive door does not apply, because writes only change the ASR vocabular
 processes.
 
 ```bash
-"$HERMES_STUDIO_COCKPIT_BIN" voice-hotwords list [--session <id>] [--effective]   # fixed[] always; --effective adds words[] / dynamic / contextTurns / context
+"$HERMES_STUDIO_COCKPIT_BIN" voice-hotwords list [--session <id>] [--effective]   # fixed[] always; --effective adds words[] / dynamic / corrected / contextTurns / context
 "$HERMES_STUDIO_COCKPIT_BIN" voice-hotwords add <词|词=权重>… [--file <path>] [--replace] [--dry-run]
 "$HERMES_STUDIO_COCKPIT_BIN" voice-hotwords remove <词>… [--file <path>] [--dry-run]
 "$HERMES_STUDIO_COCKPIT_BIN" voice-hotwords set <词|词=权重>… [--file <path>] [--dry-run]
@@ -91,6 +91,13 @@ processes.
   nor `--file` is given. An `@path` reads a file ONLY if that file exists; otherwise it is a literal
   word (so `@mentions` stay words). Weight is `词=权重`: `1..5` or `50` (super-hotword), default `4`;
   a word is at most 60 chars; dedupe is case-insensitive and duplicates are reported in the receipt.
+  At most 50 super-hotwords are honoured; if more are fixed, the first 50 stay at 50 and the rest
+  are demoted to 5 with a warning instead of failing recognition.
+- **Three origins in `--effective`**: `fixed` (the stored list above), `dynamic` (mined from recent
+  transcript, user-typed and recent turns weighted), and `corrected` (words the operator edited after
+  dictation). Corrected words live in `settings.voice.correctedHotwords`, are always weight `4`, and
+  can be undone individually in Settings → 语音 → 热词; they are never added to the fixed list by
+  the system. The dynamic limit is now `0..2000` (default `100`, quality first).
 - **Read before you write.** Every write GETs `fixed` first, computes the next list, then PUTs with
   that array as `expected`. If the operator edits hotwords in the settings page between your GET and
   PUT, the write is refused with `code:conflict` — nothing is overwritten and the CLI does NOT retry

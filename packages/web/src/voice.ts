@@ -2436,9 +2436,15 @@ class Dictation {
 
   /** Called by the composer once it has taken `text`. */
   consume(): string {
-    const out = this.#state.text.trim();
+    return this.consumeWithOriginal().text;
+  }
+
+  /** Same hand-off, but returns the ASR text BEFORE it is cleared so the composer can keep an
+   *  original snapshot for explicit correction learning. */
+  consumeWithOriginal(): { text: string; original: string } {
+    const original = this.#state.text.trim();
     this.#set({ status: "idle", text: "", interim: "", seconds: 0 });
-    return out;
+    return { text: original, original };
   }
 
   /** Which composer owns the transcript.
@@ -2497,6 +2503,42 @@ if (typeof window !== "undefined") {
 
 export function useDictation(): DictationState {
   return useSyncExternalStore(dictation.subscribe, dictation.getSnapshot);
+}
+
+/** Explicit learning: the browser only forwards the captured pair; the SERVER owns the diff and
+ *  all word-shape rules. Fire-and-forget — a failed fetch must never block the prompt. */
+export async function learnVoiceCorrections(
+  sessionId: string | undefined,
+  original: string,
+  corrected: string,
+): Promise<string[]> {
+  try {
+    const res = await fetch("/api/voice/hotwords/learn", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sessionId, original, corrected }),
+    });
+    if (!res.ok) return [];
+    const data = await res.json() as { learned?: { word: string }[] };
+    return (data.learned ?? []).map((h) => h.word);
+  } catch {
+    return [];
+  }
+}
+
+export async function forgetVoiceCorrection(word: string): Promise<boolean> {
+  try {
+    const res = await fetch(`/api/voice/hotwords/learn?word=${encodeURIComponent(word)}`, {
+      method: "DELETE",
+      credentials: "same-origin",
+    });
+    if (!res.ok) return false;
+    const data = await res.json() as { removed?: boolean };
+    return data.removed === true;
+  } catch {
+    return false;
+  }
 }
 
 // Preferences are a module store, not component state: the composer's settings

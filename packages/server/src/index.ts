@@ -32,7 +32,7 @@ import { createFrameGate } from "./ws-order.js";
 import * as ide from "./ide/proxy.js";
 import { terms } from "./term.js";
 import { VoiceError, listVoiceModels, setHotwordSource, synthesize, transcribe, voiceCapabilities } from "./voice.js";
-import { dictationContext, hotwordsFor, normalizeFixedHotwords, vocabularyOf } from "./hotwords.js";
+import { dictationContext, forgetCorrectedHotword, hotwordsFor, learnFromCorrection, normalizeFixedHotwords, vocabularyOf } from "./hotwords.js";
 import { DashscopeTtsConnection, openDashscopeStream, summarizeForSpeech, summaryReasoningEffort } from "./dashscope.js";
 import { bridgeTitle, buildBridgeEnvelope } from "./bridge.js";
 import {
@@ -1228,6 +1228,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             fixed,
             words: words.map((h) => ({ word: h.word, weight: h.weight, origin: h.origin })),
             dynamic: words.filter((h) => h.origin === "dynamic").map((h) => ({ word: h.word, weight: h.weight, origin: h.origin })),
+            corrected: words.filter((h) => h.origin === "corrected").map((h) => ({ word: h.word, weight: h.weight, origin: h.origin })),
             contextTurns: context.length,
             context: context.map((c) => ({ role: c.role, text: c.text.slice(0, 80) })),
           });
@@ -2509,9 +2510,32 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
         words: words.map((h) => ({ word: h.word, weight: h.weight, origin: h.origin })),
         fixed: words.filter((h) => h.origin === "fixed").length,
         dynamic: words.filter((h) => h.origin === "dynamic").length,
+        corrected: words.filter((h) => h.origin === "corrected").length,
+        correctedWords: (getSettings().voice.correctedHotwords ?? []).map((c) => ({
+          word: c.word, weight: 4, origin: "corrected", sessionId: c.sessionId ?? null,
+          createdAt: c.createdAt, hits: c.hits,
+        })),
         contextTurns: context.length,
         context: context.map((c) => ({ role: c.role, text: c.text.slice(0, 80) })),
       });
+    }
+    // Explicit learning: the browser captured the ASR original and the edited text that was
+    // actually sent; the server owns the diff and the word-shape rules.
+    if (url.pathname === "/api/voice/hotwords/learn" && req.method === "POST") {
+      let body: Record<string, unknown>;
+      try { body = await readJson(req); }
+      catch { return send(res, 400, { error: "malformed JSON body" }); }
+      if (!body || typeof body !== "object" || typeof body.original !== "string" || typeof body.corrected !== "string") {
+        return send(res, 400, { error: "original and corrected must be strings" });
+      }
+      const sid = typeof body.sessionId === "string" ? body.sessionId : undefined;
+      const result = learnFromCorrection(sid, body.original, body.corrected);
+      return send(res, 200, { ok: true, ...result });
+    }
+    if (url.pathname === "/api/voice/hotwords/learn" && req.method === "DELETE") {
+      const word = url.searchParams.get("word") ?? "";
+      if (!word.trim()) return send(res, 400, { error: "word is required" });
+      return send(res, 200, { ok: true, removed: forgetCorrectedHotword(word) });
     }
     // What the browser should offer: it can always speak/read text itself, and the
     // server adds a configured provider (voice.ts) — 百炼 or any OpenAI-compatible one.

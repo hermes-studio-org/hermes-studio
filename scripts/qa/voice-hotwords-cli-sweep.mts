@@ -286,15 +286,21 @@ try {
     store.appendMessage({ sessionId: sid, kind: "user", payload: { text: `热词上下文 ${i}` }, createdAt: Date.now() + i });
   }
   store.close();
+  const learned = await api("/api/voice/hotwords/learn", {
+    method: "POST", body: JSON.stringify({ sessionId: sid, original: "识别成 qodercli", corrected: "kasmvnc" }),
+  });
   const eff = cli(["voice-hotwords", "list", "--session", sid, "--effective"]);
-  check("--effective returns fixed + words[]{word,weight,origin} + dynamic + contextTurns + context",
-    eff.code === 0 && Array.isArray(eff.doc?.data?.fixed) && Array.isArray(eff.doc?.data?.words)
-      && Array.isArray(eff.doc?.data?.dynamic) && typeof eff.doc?.data?.contextTurns === "number"
+  check("--effective returns fixed + words[]{word,weight,origin} + dynamic + corrected + contextTurns + context",
+    learned.status === 200 && Array.isArray(eff.doc?.data?.fixed) && Array.isArray(eff.doc?.data?.words)
+      && Array.isArray(eff.doc?.data?.dynamic) && Array.isArray(eff.doc?.data?.corrected)
+      && typeof eff.doc?.data?.contextTurns === "number"
       && Array.isArray(eff.doc?.data?.context) && eff.doc?.data?.contextTurns >= 3
       && eff.doc?.data?.words?.some((w: any) => w.origin === "fixed")
+      && eff.doc?.data?.words?.some((w: any) => w.origin === "corrected" && w.word === "kasmvnc" && w.weight === 4)
+      && eff.doc?.data?.corrected?.some((w: any) => w.word === "kasmvnc")
       && eff.doc?.data?.context?.some((c: any) => String(c.text).includes("热词上下文"))
       && eff.doc?.data?.dynamic?.some((w: any) => String(w.word).includes("热词上下文")),
-    JSON.stringify({ fixed: eff.doc?.data?.fixed, words: eff.doc?.data?.words?.length, turns: eff.doc?.data?.contextTurns }));
+    JSON.stringify({ fixed: eff.doc?.data?.fixed, words: eff.doc?.data?.words?.length, corrected: eff.doc?.data?.corrected, turns: eff.doc?.data?.contextTurns }));
 
   // ── an AGENT identity can write (no operator-only gate) ──
   // A FRESH live session: the --effective fixture above was deliberately closed (cold, no pid).
