@@ -42,6 +42,9 @@ const LOST_MARKER = path.join(DATA, "lost.marker");
 const proc = spawn(path.join(ROOT, "node_modules/.bin/tsx"), ["packages/server/src/index.ts"], {
   detached: true, cwd: ROOT,
   env: { ...process.env, NODE_ENV: "development", HERMES_STUDIO_PORT: String(PORT), HERMES_STUDIO_DATA: DATA,
+    // 0.39.0: 契约套件按「回合结束即投」的旧时序写的（固定 sleep）；把静默期设为 0，
+    // 让这些历史断言仍成立。静默期本身由 reply-on-done-v2.mjs 单独、用短参数专测。
+    HERMES_STUDIO_REPLY_QUIET_MS: "0",
     MOCK_LOST_TURN_FILE: LOST_MARKER },
   stdio: ["ignore", "pipe", "pipe"],
 });

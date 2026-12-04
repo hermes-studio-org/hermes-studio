@@ -106,6 +106,12 @@ another one
                                        deliver a message into another session (stdin if no text);
                                        --wake also starts the target when it is cold;
                                        --interrupt cancels the turn it is running first (explicit)
+  hermes-studio session replies list [--all] [--table]
+                                       list your outstanding --reply-on-done registrations (target,
+                                       state, brief, elapsed); --all is operator-only (everyone's)
+  hermes-studio session replies cancel <replyId>
+                                       cancel one registration (only your own, unless operator);
+                                       posts a 【完成回推】(已取消) to the dispatching session
   hermes-studio session wake <id>            start a cold session's process (same switch as send)
   hermes-studio session discard-lost-turn <id>  acknowledge a turn lost in a restart (destructive)
   hermes-studio session create <cwd> [--backend <id>] [--title <text>]
@@ -823,11 +829,47 @@ if (cmd === "capabilities") {
             ? "the target was BUSY: its turn was interrupted (cancelled, then the session was waited to really stop) before yours started — the words it had already produced stay in its transcript."
             : null,
           body?.reply_on_done
-            ? "reply-on-done: this call returned as soon as the target's turn STARTED. When that turn ends, the cockpit posts a 【完成回推】 notice into this session and wakes you; read the actual result with `session messages <target>`."
+            ? "reply-on-done: this call returned as soon as the target's turn STARTED. The cockpit now posts a 【完成回推】 only when the WHOLE dispatch chain goes idle (not merely when one turn ends) — a delegation that spawns subagents reports when they finish, not the 29-second 'i dispatched them' turn. The notice carries the target id and wall-clock duration, NOT the answer body; read that with `session messages <target>`. Track/regret it with `session replies list` / `session replies cancel <id>`."
             : "delivered means the target agent received it and started a turn — it does NOT mean it read or agreed. Only the operator sees the reply.",
         ].filter(Boolean).join(" "),
       },
     });
+  } else if (verb === "replies") {
+    // 0.39.0: 查/取消跨会话 --reply-on-done 的挂起登记。回执代表整条派活链收尾，不再仅仅回合结束。
+    // `session replies list [--all] [--table]`  /  `session replies cancel <replyId>`
+    const sub = args[0];
+    if (sub === "list") {
+      const flags = args.slice(1);
+      const wantAll = flags.includes("--all");
+      const table = flags.includes("--table");
+      const stray = flags.filter((f) => f !== "--all" && f !== "--table");
+      if (stray.length) fail("bad_request", `unknown flag ${stray[0]} (usage: hermes-studio session replies list [--all] [--table])`);
+      const data = await call(`/api/cockpit/replies${wantAll ? "?all=1" : ""}`);
+      if (table) {
+        const rows = data?.replies ?? [];
+        const head = "ID  TARGET  STATE  BRIEF  ELAPSED";
+        const lines = rows.map((r) => [r.id, r.target, r.state, String(r.brief).slice(0, 30),
+          `${Math.round(Number(r.elapsedMs ?? 0) / 1000)}s`].join("  "));
+        process.stdout.write([head, ...lines].join("\n") + "\n");
+      } else {
+        out({ success: true, data, meta: meta(data) });
+      }
+    } else if (sub === "cancel") {
+      const replyId = args[1];
+      if (!replyId) fail("bad_request", "usage: hermes-studio session replies cancel <replyId>  (run `session replies list` first)");
+      if (args.length > 2) fail("bad_request", `unexpected argument "${args[2]}" (usage: hermes-studio session replies cancel <replyId>)`);
+      const data = await postJSON("/api/cockpit/replies", { id: replyId });
+      out({
+        success: true,
+        data,
+        meta: meta(data),
+        note: data?.already
+          ? "already settled or unknown — nothing was cancelled (idempotent, no duplicate receipt)"
+          : "cancelled: a 【完成回推】(已取消) notice was posted to the dispatching session; work already produced stays in the target's transcript",
+      });
+    } else {
+      fail("bad_request", "usage: hermes-studio session replies list [--all] [--table] | session replies cancel <replyId>");
+    }
   } else if (verb === "wake") {
     // #41: the explicit, gated version of what opening a cold session in the rail does. Kept separate
     // from send because it is a DECISION with a cost (a process, its memory) — an agent must be able

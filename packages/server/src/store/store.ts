@@ -425,6 +425,31 @@ export interface EdgeRow {
   lastAt: number;
 }
 
+/** 一行回执登记（turn_replies 表）。0.39.0：跨会话 --reply-on-done 的持久真相源。
+ *  phase: waiting-turn（回合还在跑）→ waiting-idle（回合结束、等链真闲）→
+ *    neutral-sent（30min 中性回执，非终态）→ delivered（真闲「跑完了」）|
+ *    timed-out（2h 停止等待）| cancelled（发起方取消）。
+ *  终态行保留 24h 供 list 查询，之后清理。 */
+export interface TurnReplyRow {
+  id: string;
+  target: string;
+  origin: string;
+  origin_title: string | null;
+  brief: string;
+  at: number;
+  turn_seq: number | null;
+  phase: "waiting-turn" | "waiting-idle" | "neutral-sent" | "timed-out" | "cancelled" | "delivered";
+  arm_at: number | null;
+  duration_ms: number | null;
+  stop_reason: string | null;
+  last_activity_at: number | null;
+  neutral_at: number | null;
+  delivered_at: number | null;
+  cancelled_at: number | null;
+}
+
+export type TurnReplyPhase = TurnReplyRow["phase"];
+
 export class Store {
   #db: DatabaseSync;
   /** Kept for the one-time fold's backup file (see #foldStreamedChunks). */
@@ -534,6 +559,32 @@ export class Store {
         version integer not null,
         at integer not null
       );
+      -- 跨会话 --reply-on-done 的回执登记（0.39.0 根治）：0.38 及以前它只在内存里，
+      -- 服务端重启就静默丢；而且回合结束即结算，误把「派了子代理就收工」当成完成（假完成）。
+      -- 现在登记挂起直到整条链真闲，并把状态持久化以扛重启。这是持久真相源，内存 map 只是
+      -- 运行期索引（还额外持有 timer 等非持久字段）。终态行保留 24h 供 session replies list
+      -- 查询历史，之后由 purgeTurnRepliesBefore 清掉。
+      -- phase: waiting-turn | waiting-idle | neutral-sent | timed-out | cancelled | delivered
+      --        (中性回执不是终态：之后真闲了仍会再投一条「跑完了」)
+      create table if not exists turn_replies (
+        id text primary key,
+        target text not null,
+        origin text not null,
+        origin_title text,
+        brief text not null,
+        at integer not null,
+        turn_seq integer,
+        phase text not null,
+        arm_at integer,
+        duration_ms integer,
+        stop_reason text,
+        last_activity_at integer,
+        neutral_at integer,
+        delivered_at integer,
+        cancelled_at integer
+      );
+      create index if not exists idx_turn_replies_target on turn_replies (target);
+      create index if not exists idx_turn_replies_origin on turn_replies (origin);
     `);
     // The DB now holds the speech endpoint's key, so it is the operator's secret material:
     // 0600 like the file it replaced (a default 0644 sqlite file would be a downgrade).
@@ -1859,6 +1910,74 @@ export class Store {
 
   close(): void {
     this.#db.close();
+  }
+
+  // ---- turn_replies (0.39.0): the durable truth for outstanding --reply-on-done receipts ----
+  // 内存里的 #turnReplies 是运行期索引（还持有 timer），DB 是真相源：重启后靠它恢复挂起登记，
+  // 否则一次重启就让所有在等回执的调用方静默落空。所有写都走这几个方法，避免两处状态漂移。
+
+  /** Insert or replace a registration row in one statement (id is the primary key). */
+  saveTurnReply(r: TurnReplyRow): void {
+    this.#db.prepare(`insert into turn_replies
+      (id, target, origin, origin_title, brief, at, turn_seq, phase, arm_at,
+       duration_ms, stop_reason, last_activity_at, neutral_at, delivered_at, cancelled_at)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      on conflict(id) do update set
+        phase=excluded.phase, arm_at=excluded.arm_at, duration_ms=excluded.duration_ms,
+        stop_reason=excluded.stop_reason, last_activity_at=excluded.last_activity_at,
+        neutral_at=excluded.neutral_at, delivered_at=excluded.delivered_at,
+        cancelled_at=excluded.cancelled_at`).run(
+      r.id, r.target, r.origin, r.origin_title, r.brief, r.at, r.turn_seq, r.phase,
+      r.arm_at, r.duration_ms, r.stop_reason, r.last_activity_at, r.neutral_at,
+      r.delivered_at, r.cancelled_at,
+    );
+  }
+
+  /** Patch just the mutable state of one row. No-op when the id is already gone. */
+  patchTurnReply(id: string, fields: Partial<Pick<TurnReplyRow,
+    "phase" | "arm_at" | "duration_ms" | "stop_reason" | "last_activity_at" |
+    "neutral_at" | "delivered_at" | "cancelled_at">>): void {
+    const allowed = ["phase", "arm_at", "duration_ms", "stop_reason", "last_activity_at",
+      "neutral_at", "delivered_at", "cancelled_at"] as const;
+    const keys = allowed.filter((k) => k in fields);
+    if (!keys.length) return;
+    const set = keys.map((k) => `${k} = ?`).join(", ");
+    this.#db.prepare(`update turn_replies set ${set} where id = ?`).run(
+      ...keys.map((k) => (fields[k] ?? null)), id,
+    );
+  }
+
+  getTurnReply(id: string): TurnReplyRow | null {
+    return (this.#db.prepare("select * from turn_replies where id = ?").get(id) as
+      | TurnReplyRow | undefined) ?? null;
+  }
+
+  listTurnReplies(): TurnReplyRow[] {
+    return this.#db.prepare("select * from turn_replies order by at asc").all() as unknown as TurnReplyRow[];
+  }
+
+  deleteTurnReply(id: string): void {
+    this.#db.prepare("delete from turn_replies where id = ?").run(id);
+  }
+
+  /** 只清理终态行：挂起行（waiting-turn/waiting-idle/neutral-sent）哪怕很旧也不能删——它可能
+   *  是一条长审批/长链，删了调用方永远收不到回执（PERSIST-2）。终态保留 24h 供 list，然后 purge。 */
+  purgeTurnRepliesBefore(cutoff: number): number {
+    return Number(this.#db.prepare(
+      "delete from turn_replies where at <= ? and phase in ('delivered','cancelled','timed-out')",
+    ).run(cutoff).changes ?? 0);
+  }
+
+  /** Highest numeric suffix of the `reply-N` ids, so restored registrations resume numbering
+   *  instead of colliding with a row that survived the restart. */
+  maxTurnReplySeq(): number {
+    const rows = this.#db.prepare("select id from turn_replies").all() as { id: string }[];
+    let max = 0;
+    for (const { id } of rows) {
+      const n = /^reply-(\d+)$/.exec(id);
+      if (n) max = Math.max(max, Number(n[1]));
+    }
+    return max;
   }
   /** The permission mode this slot was put in, or null when nobody ever chose one for it.
    *  Read by `resume()` to decide whether the conversation has an answer of its own. */
