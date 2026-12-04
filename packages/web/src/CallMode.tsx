@@ -33,10 +33,9 @@ import { hotkeyAllowed, hotkeyOf, HOT_KEY_HOLD_MS, isHotkeyDown, isHotkeyUp } fr
 import { audioCtx as sfxCtx, bedAvailable, loadSfx, playCut as playCutSound, setBed, setWork, ready as sfxReadyBufs, sfxStatus, unlockAudio } from "./sfx";
 import { MiniMarkdown } from "./MiniMarkdown";
 import { turnUsageText } from "./tokens";
-import { splitSentences } from "./speech";
 import { BriefPlanner, type Cue } from "./call-brief";
 import { TusFace } from "./TusFace";
-import { activityOf, deriveEmotion, readEmoTags, stripEmoTags, substateOf, tidyForSpeech, toolIsTerminal, type TusMood, type ToolSubstate } from "./tusMood";
+import { activityOf, deriveEmotion, moodGate, flushMoodGate, readEmoTags, splitEmoSentences, stripEmoTags, substateOf, toolIsTerminal, initialMoodGate, type MoodGateState, type TusMood, type ToolSubstate } from "./tusMood";
 import { vadStep, newVad, type VadState } from "./vad";
 import { silero } from "./silero";
 import { beginSuspect, newSuspectState, suspectStep, type SuspectState } from "./barge-in";
@@ -323,6 +322,18 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
   const prevSpeechRef = useRef(false);
   const eotProbRef = useRef<number | null>(null);
   const queueRef = useRef<string[]>([]);
+  /** 与 queueRef 一一对应的每句表情。切句时由 splitEmoSentences 产出，播放循环 shift 出一句时
+   *  同步 shift 它的 mood，过 moodGate 节流后上脸。queueRef 仍是纯文本 —— tail/cursor 那套
+   *  流式稳定逻辑完全不碰，只是多带一条并行的 mood 轨道。 */
+  const queueMoodRef = useRef<Array<TusMood | null>>([]);
+  /** 逐句表情的节流状态 + 当前真正上脸的 mood（state 给 TusFace、ref 给播放循环）。 */
+  const moodGateRef = useRef<MoodGateState>(initialMoodGate());
+  const [spokenMood, setSpokenMood] = useState<TusMood | null>(null);
+  /** 当前句已确定表情（可能是 null = 句内无标签）与「还没有任何播放句」分开：
+   *  前者 faceEmotion 必须返回该句的值，不能回退全文派生（否则会把后句标签提前贴到这句上）。 */
+  const [spokenMoodSet, setSpokenMoodSet] = useState(false);
+  /** heldTail 欠着的那半句对应的 mood（flush 时补进 mood 轨道）。 */
+  const heldTailMoodRef = useRef<TusMood | null>(null);
   const queueRunRef = useRef(false);
   /** 播报周期：从第一句入队到最后一句念完。状态音的唯一权威来源。
    *  不是从 spoken.speaking/phase/ref 去猜 —— 那些在句间、合成等待期会假静/假忙。
@@ -811,7 +822,14 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
    *  证明不了动的是哪张脸 —— sweep 和操作者都需要一个能读的答案。mood 变了才 setState，
    *  不是每帧（帧循环 30 fps，每帧 setState 会把整页会话一起重渲染）。 */
   const [faceMood, setFaceMood] = useState<TusMood | null>(null);
+  /** 逐句表情：播报中，脸跟的是**当前正在念的那句**的 mood（播放循环经 moodGate 设置），
+   *  不再是一次性从整条回复算出的"整轮一个表情"。没在播报时回退到全文派生 —— 那只是
+   *  thinking/listening 相位下的一个预览，moodFor 在这些相位本来也不读 emotion。 */
   const faceEmotion: TusMood | null = (() => {
+    // 播报相位下，脸只认**正在念的那句**的表情——哪怕它是 null（这句无标签）也不能回退全文
+    // 派生：全文里含后一句的标签，回退会把后一句表情提前贴到这句上。用 phase 而非 playing：
+    // 念完最后一句但 agent 仍 busy 时 phase 仍是 speaking，此时跳回全文派生同样会错脸。
+    if (phase === "speaking" && spokenMoodSet) return spokenMood;
     const tagged = readEmoTags(agentText);
     if (tagged.length) return tagged[tagged.length - 1];
     return deriveEmotion(stripEmoTags(agentText));
@@ -835,6 +853,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
   const speakTailDelta = (delta: string): void => {
     if (!delta || !aliveRef.current) return;
     queueRef.current.push(delta);
+    queueMoodRef.current.push(heldTailMoodRef.current);
     tailQueuedRef.current = true;
     setPlaying(true);
     setReply((r) => `${r}${r ? " " : ""}${delta}`);
@@ -895,6 +914,10 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
       // 不清会把整段回复 FIFO 念到底：文字早刷完了还在从头念，正是他报的现象。
       // 半句（下面 heldTail）是"正在念这句的尾巴"，属于要念完的那句，仍先念，不在这里丢。
       queueRef.current = [];
+      queueMoodRef.current = [];
+      // 不在这里重置 gate/spokenMood：上一轮已经 shift 的那句还在 speaker.speak() 里 await
+      // （0.5–1.5 s），脸必须继续跟着那句。这里只清"还没开始念"的等待区，不打断 in-flight
+      // 那句；gate 随下一句 shift 自然接续（无显式 reset，避免抹掉还在念的句的表情）。
       // The previous reply may still OWE a sentence. A turn that switches to a tool does not end
       // its message: `busy` stays true, so the fragment held back for merging is never flushed —
       // and clearing the queue here dropped it for good, which is exactly the reported
@@ -906,15 +929,21 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
       // with the old answer's half sentence.
       if (heldTailRef.current && !tailQueuedRef.current && heldTailKeyRef.current === replacedKey) {
         queueRef.current.push(heldTailRef.current);
+        queueMoodRef.current.push(heldTailMoodRef.current);
         tailQueuedRef.current = true;
         setPlaying(true);                  // 欠的半句要念了 -> 进入播报周期
         warmQueue();
       }
       queuedRef.current = 0;
     }
-    // [emo:x] 是给脸看的，不是给人念的。`splitForSpeech` 不剥方括号，所以必须在**进队列之前**剥。
-    const { done, tail } = splitSentences(tidyForSpeech(stripEmoTags(agentText)));
+    // [emo:x] 是给脸看的，不是给人念的：splitEmoSentences 切句时按句提取 mood、剥掉标签，
+    // done/tail 的 text 已经是干净的 TTS 文本，mood 是这句该上脸的表情。
+    const { done: emoDone, tail: emoTail } = splitEmoSentences(agentText);
+    const done = emoDone.map((u) => u.text);
+    const doneMoods = emoDone.map((u) => u.mood);
+    const tail = emoTail?.text ?? "";
     heldTailRef.current = tail;            // still owed to the ear until the turn ends
+    heldTailMoodRef.current = emoTail?.mood ?? null;
     if (tail) heldTailKeyRef.current = agentKey;
     // #129: the tail is spoken on the running→idle EDGE, never on a streaming delta. `busy` here
     // used to be the bare mirror, so a foreign turn flushed its cumulative prefix on every chunk.
@@ -923,9 +952,11 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
     tailQueuedRef.current = Boolean(tail) && decision.cursor.key === agentKey
       && decision.cursor.spoken === tail;
     const fresh = done.slice(queuedRef.current);
+    const freshMoods = doneMoods.slice(queuedRef.current);
     if (fresh.length) {
       queuedRef.current = done.length;
       queueRef.current.push(...fresh);
+      queueMoodRef.current.push(...freshMoods);
       setPlaying(true);                          // 有句子要念 -> 播报周期开始,状态音全静
       setReply((r) => `${r}${r ? " " : ""}${fresh.join(" ")}`);
       if (phaseRef.current !== "speaking") setPhase("speaking");
@@ -977,7 +1008,10 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
     const d = flushTail(tailCursorRef.current, key, frag);   // #129: 与尾句边沿共用同一游标
     tailCursorRef.current = d.cursor;
     tailQueuedRef.current = true;
-    if (d.delta) queueRef.current.push(d.delta);
+    if (d.delta) {
+      queueRef.current.push(d.delta);
+      queueMoodRef.current.push(heldTailMoodRef.current);
+    }
     setPlaying(true);
     if (d.delta) setReply((r) => `${r}${r ? " " : ""}${d.delta}`);
     if (phaseRef.current !== "speaking") setPhase("speaking");
@@ -1213,7 +1247,20 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
       // speaker again — a mute call with no error anywhere (#44's 「打着打着突然不播放了」).
       try {
         while (aliveRef.current && queueRef.current.length && phaseRef.current !== "error") {
+          // 先兑现上一句 hold 窗口里被挡下的候选：pending 只写不读会让短句连发时脸冻结在第一句。
+          const flushed = flushMoodGate(moodGateRef.current, Date.now());
+          if (flushed !== moodGateRef.current) {
+            moodGateRef.current = flushed;
+            setSpokenMood(flushed.mood);
+          }
           const sentence = queueRef.current.shift() as string;
+          const sentenceMood = queueMoodRef.current.shift() ?? null;
+          // 这句要念了，提交它的表情：有标签走 gate（可能被节流暂缓），无标签则继承 gate 里
+          // 已有的 mood。无论哪种都置 spokenMoodSet=true，让 faceEmotion 认这句、不回退全文。
+          const gated = moodGate(moodGateRef.current, sentenceMood, Date.now());
+          moodGateRef.current = gated;
+          setSpokenMood(gated.mood);
+          setSpokenMoodSet(true);
           // Generate the NEXT sentences while this one plays. Sequentially, the call went silent
           // between sentences for as long as the next one took to synthesise and arrive
           // (0.5–1.5 s measured) — the operator hears that as "播报很慢".
@@ -1243,6 +1290,15 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
         /* speak() reports its own failures; a throw here must not kill the loop's lock */
       } finally {
         queueRunRef.current = false;
+        // 末句若曾被 hold 挡下，循环退出前兑现它——否则最后一张脸一次都不出现（短句 +
+        // 不同族时 pending 只在窗口内写入，没有下一句来触发顶部 flush）。
+        if (aliveRef.current && phaseRef.current === "speaking") {
+          const tailFlush = flushMoodGate(moodGateRef.current, Date.now());
+          if (tailFlush !== moodGateRef.current) {
+            moodGateRef.current = tailFlush;
+            setSpokenMood(tailFlush.mood);
+          }
+        }
         // 念完了（队列 drain 且没被打断）-> 播报周期结束,状态音可以回来。
         // 若还有句子(理论上不会,while 条件是队列空才退出)或被 break,保持 playing。
         if (aliveRef.current && phaseRef.current === "speaking" && !queueRef.current.length) {
@@ -1352,6 +1408,11 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
     const wasBusy = running || queueRunRef.current || phase === "speaking" || phase === "thinking";
     if (wasBusy) confirmTakeFloor();
     queueRef.current = [];
+    queueMoodRef.current = [];
+    moodGateRef.current = initialMoodGate();
+    setSpokenMood(null);
+    setSpokenMoodSet(false);
+    heldTailMoodRef.current = null;
     setPlaying(false);                 // 抢过话筒 -> 播报周期结束,状态音全静
     queuedRef.current = 0;
     queueRunRef.current = false;
@@ -1376,6 +1437,11 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
     manualRef.current = false;          // 轮到别人的时候，点按式收音不该还挂着
     setManual(false);
     queueRef.current = [];
+    queueMoodRef.current = [];
+    moodGateRef.current = initialMoodGate();
+    setSpokenMood(null);
+    setSpokenMoodSet(false);
+    heldTailMoodRef.current = null;
     setPlaying(false);                 // 回到听 -> 播报周期结束
     queuedRef.current = 0;
     queueRunRef.current = false;
@@ -2064,8 +2130,10 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
     </div>
   );
 
+  // data-mood / data-spoken-mood 是跨模式的 QA 钩子： Tus 关着时也要能证明"脸该是哪张"
+  // 已经跟着播放句切换了（data-face 才是 Tus 模式的真实渲染结果）。这里有意不按 tus 门控。
   return createPortal(
-    <div className="call-mode" data-phase={phase} data-mood={tus ? faceEmotion : undefined} data-face={tus ? faceMood ?? undefined : undefined} data-substate={tus ? faceSubstate : undefined} data-caption={caption} data-tus={tus ? "true" : "false"} role="dialog" aria-modal="true" aria-label={tus ? "Tus 模式通话" : "语音通话"}>
+    <div className="call-mode" data-phase={phase} data-mood={faceEmotion ?? undefined} data-spoken-mood={spokenMood ?? undefined} data-face={tus ? faceMood ?? undefined : undefined} data-substate={tus ? faceSubstate : undefined} data-caption={caption} data-tus={tus ? "true" : "false"} role="dialog" aria-modal="true" aria-label={tus ? "Tus 模式通话" : "语音通话"}>
       <button
         type="button"
         className="call-gear"
