@@ -871,6 +871,33 @@ const agent = () => ({
       }, 2800);
     }
 
+    // `[hold-delegation:N]` — 0.39.0 reply-on-done 红证夹具：一个「回合很快结束、但子代理还在跑 N 秒」
+    // 的形状（79b06288 事故）。回合结束后立刻发 running 子代理快照，N 秒后再发 completion +
+    // exited。回执必须等到 exited 之后 + 静默期才投，不能在「我派了子代理」那个短回合就假完成。
+    if (/\[hold-delegation:\d+\]/.test(text)) {
+      const secs = Number(/\[hold-delegation:(\d+)\]/.exec(text)?.[1] ?? 3);
+      const subId = `deleg-hold-${sessionId}`;
+      const snap = (rows) => ({
+        sessionUpdate: "agent_thought_chunk",
+        _meta: { hermes: { kind: "background", tasks: rows } },
+        content: { type: "text", text: "" },
+      });
+      const row = {
+        id: subId, kind: "delegation", command: "子代理并行查资料", pid: null,
+        status: "running", phase: "running", uptimeSeconds: 1, notifyOnComplete: true, taskCount: 3,
+      };
+      void send(agent._conn, sessionId, snap([row])).catch(() => undefined);
+      setTimeout(() => {
+        void send(agent._conn, sessionId, {
+          sessionUpdate: "agent_thought_chunk",
+          _meta: { hermes: { kind: "completion", text: "子代理已完成：并行查资料结束", processId: subId } },
+          content: { type: "text", text: "" },
+        }).catch(() => undefined);
+        void send(agent._conn, sessionId, snap([{ ...row, status: "exited", phase: "completed", exitCode: 0 }]))
+          .catch(() => undefined);
+      }, secs * 1000);
+    }
+
     // `[bgquiet]` — a SILENT background process: running, no notify, no completion carrier. This is
     // what the agent's own polling looks like, and the cockpit hides it by default (issue #35).
     if (/\[bgquiet\]/.test(text)) {

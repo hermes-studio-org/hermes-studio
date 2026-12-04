@@ -1784,6 +1784,41 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             : {}),
         });
       }
+      // 0.39.0: session replies list / cancel —— 查/取消跨会话 --reply-on-done 的挂起登记。
+      // agent 只看/取消自己发起的（origin === caller），操作者（?all=1 / 无 caller）看全部。
+      if (url.pathname === "/api/cockpit/replies" && req.method === "GET") {
+        // `--all` 是操作者专属：普通 agent 拿着自己的 token 也不能靠 ?all=1 提权看别人的登记。
+        // isOperator 由 loopback + <DATA>/auth.token 的机器令牌判定（见上方 990 行）。
+        const all = url.searchParams.get("all") === "1" && isOperator;
+        const origin = all || !caller ? null : caller;
+        const rows = mgr.listTurnReplies(origin).map((r) => {
+          const target = rowOf(String(r.target));
+          return { ...r, targetTitle: target?.title ?? r.targetTitle };
+        });
+        return send(res, 200, { schema_version: COCKPIT_SCHEMA_VERSION, replies: rows, count: rows.length });
+      }
+      if (url.pathname === "/api/cockpit/replies" && req.method === "POST") {
+        // cancel 会给发起方投一条【完成回推】（起进程 / 注入完成帧），是写动作，和 send 同闸。
+        if (!writeOk) return send(res, 403, { error: COCKPIT_ERRORS.sendsDisabled });
+        const body = await readJson(req);
+        if (!body) return send(res, 400, { error: COCKPIT_ERRORS.badRequest, message: "malformed JSON body" });
+        const id = String(body.id ?? "");
+        if (!id) return send(res, 400, { error: COCKPIT_ERRORS.badRequest, message: "id is required" });
+        // agent 只能取消自己发起的；caller 为空是操作者，可取消任意一条。
+        const result = mgr.cancelTurnReply(id, caller || null);
+        if (result.status === "forbidden") {
+          return send(res, 403, {
+            error: COCKPIT_ERRORS.outOfScope,
+            message: "this reply belongs to another session; an agent may only cancel its own",
+          });
+        }
+        return send(res, 200, {
+          schema_version: COCKPIT_SCHEMA_VERSION,
+          cancelled: result.status === "cancelled",
+          already: result.status === "already",
+          ...(result.row ? { reply: result.row } : {}),
+        });
+      }
       if (url.pathname === "/api/cockpit/wake" && req.method === "POST") {
         const body = await readJson(req);
         const id = String(body.id ?? "");

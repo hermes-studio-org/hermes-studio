@@ -42,7 +42,7 @@ import type { BackendHandshake, CheckErrorCode } from "./registry.js";
 import {
   cleanAgentTitle, deriveTitle, isPromptSliceText, titleFromLatestPrompt, TITLE_INSTRUCTION,
 } from "../title.js";
-import type { Store, SessionRow, TitleSrc } from "../store/store.js";
+import type { Store, SessionRow, TitleSrc, TurnReplyRow, TurnReplyPhase } from "../store/store.js";
 import { textOf, withText } from "../store/store.js";
 import type {
   AttachmentSummary,
@@ -359,6 +359,48 @@ export interface TurnReply {
   /** The turn this registration is about. `#settleTurnReplies` only settles entries whose turn is
    *  this one or older, so a second `--interrupt` dispatch cannot be swallowed by the turn it killed. */
   turnSeq: number | null;
+  // ---- 0.39.0 根治：挂起态。内存索引持有这些字段，DB（turn_replies）是持久真相源 ----
+  /** waiting-turn = 回合还在跑；waiting-idle = 回合结束了、等整条链真闲；
+   *  neutral-sent = 已发 30min 中性回执（非终态，真闲后仍会再发一条「跑完了」）。 */
+  phase: TurnReplyPhase;
+  /** 回合结束、开始等整条链空闲的时刻（ms epoch）。 */
+  armAt: number | null;
+  /** 回合结算时记下的耗时，真闲投递时写进「跑完了（X秒）」。 */
+  durationMs: number | null;
+  stopReason: string | null;
+  /** 最近一次观察到「这条链还有活动」的时刻——静默期防抖靠它重置。 */
+  lastActivityAt: number;
+  neutralAt: number | null;
+  deliveredAt: number | null;
+  cancelledAt: number | null;
+  /** 重启恢复的行专用（不持久化）：必须先在重启后观察到「目标 live 且真闲」才能投「跑完了」。
+   *  冷目标 / 从未观察到空闲 → 不许凭旧时间戳假完成；硬超时仍会给「停止等待」终态交代。 */
+  needsLiveIdle?: boolean;
+}
+
+/** 把内存索引写回持久表所需的完整行（id 由调用方带上）。 */
+function turnReplyRow(id: string, target: string, r: TurnReply): TurnReplyRow {
+  return {
+    id, target, origin: r.origin, origin_title: r.originTitle, brief: r.brief, at: r.at,
+    turn_seq: r.turnSeq, phase: r.phase, arm_at: r.armAt, duration_ms: r.durationMs,
+    stop_reason: r.stopReason, last_activity_at: r.lastActivityAt, neutral_at: r.neutralAt,
+    delivered_at: r.deliveredAt, cancelled_at: r.cancelledAt,
+  };
+}
+
+/** 结算时间点常量（0.39.0）。可经 env 覆盖以便 sweep 用短参数测，不真等 30min/2h。 */
+const IDLE_QUIET_MS = 1500;
+const NEUTRAL_MS = 30 * 60_000;
+const HARD_TIMEOUT_MS = 2 * 60 * 60_000;
+const REPLY_SWEEP_MS = 1000;
+const TURN_REPLY_KEEP_MS = 24 * 60 * 60_000;
+
+/** Read a ms-valued timing override from env, falling back to the default on missing/invalid. */
+function envMs(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw == null || raw === "") return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
 
 /** 一段派活消息 → 回执里那半句话（#93-2）：压成一行、截断。放在这里因为它属于回执的措辞，
@@ -653,6 +695,17 @@ export class SessionManager {
    *  `origin` 是发起方会话（send 的调用者），投递走的是 #39 那条「唤醒某会话」的链子。 */
   #turnReplies = new Map<string, Map<string, TurnReply>>();
   #replySeq = 0;
+  /** 静默期计时器：id -> timeout。重检时发现链仍闲会重置（防抖）；delivered 时清掉。 */
+  #idleTimers = new Map<string, NodeJS.Timeout>();
+  /** 兜底扫描定时器：所有挂起登记每 REPLY_SWEEP_MS 扫一遍，防止「事件都不来」时挂死。 */
+  #replySweepTimer: NodeJS.Timeout | null = null;
+  /** Timing override for sweeps (env HERMES_STUDIO_REPLY_QUIET_MS / _NEUTRAL_MS / _HARD_MS, ms).
+   *  缺省走 1.5s / 30min / 2h。只在构造时读一次——运行期不改，避免回执时序漂移。 */
+  #replyTiming = {
+    quietMs: IDLE_QUIET_MS,
+    neutralMs: NEUTRAL_MS,
+    hardMs: HARD_TIMEOUT_MS,
+  };
   /** The newest turn a session has already finished. A registration that arrives with an older (or
    *  equal) number is describing a turn that is over: it is answered at once instead of being stored,
    *  because the settle that should have delivered it has already run. */
@@ -672,6 +725,27 @@ export class SessionManager {
     // (measured on live: `0bb50670|main|Friendly greeting #3|Friendly greeting #3`). Nothing on the
     // page waits for the operator to press a button to fix that: the repair happens here, on boot.
     this.repairMainBotTitles();
+    // 0.39.0: env 可覆盖三个回执时间点，供 sweep 用短参数测 30min/2h 而不真等。
+    this.#replyTiming = {
+      quietMs: envMs("HERMES_STUDIO_REPLY_QUIET_MS", IDLE_QUIET_MS),
+      neutralMs: envMs("HERMES_STUDIO_REPLY_NEUTRAL_MS", NEUTRAL_MS),
+      hardMs: envMs("HERMES_STUDIO_REPLY_HARD_MS", HARD_TIMEOUT_MS),
+    };
+    // 0.39.0: 从 DB 恢复上次运行挂起的回执登记（重启前没投出的那些），续上 reply-N 序号，
+    // 并启动兜底扫描。清掉超 24h 的终态历史行。必须在任何会话事件进来之前完成。
+    this.#restoreTurnReplies();
+  }
+
+  /** 计算「这条链是否还有会让 agent 继续说话的后续工作」。判据全在服务端现成数据里：
+   *  busy / foreignBusy（回合在跑）、pendingCompletions（待投完成项）、
+   *  在跑且会唤醒的 background（kind=delegation 或 notifyOnComplete，子代理经 background 帧上报）。 */
+  #hasFollowWork(s: LiveSession | undefined): boolean {
+    if (!s) return false;
+    if (s.busy || s.foreignBusy) return true;
+    if (s.pendingCompletions.length) return true;
+    return s.background.some(
+      (t) => t.status === "running" && (t.kind === "delegation" || t.notifyOnComplete === true),
+    );
   }
 
   /** Bring every 主 agent row's `title` AND `autoTitle` back to the canonical name.
@@ -803,10 +877,13 @@ export class SessionManager {
     r: { origin: string; originTitle?: string | null; turnSeq?: number | null; brief?: string },
   ): string {
     const id = `reply-${++this.#replySeq}`;
+    const now = Date.now();
     const entry: TurnReply = {
       origin: r.origin, originTitle: r.originTitle ?? null,
       brief: r.brief?.trim() || target.slice(0, 8),
-      at: Date.now(), turnSeq: r.turnSeq ?? null,
+      at: now, turnSeq: r.turnSeq ?? null,
+      phase: "waiting-turn", armAt: null, durationMs: null, stopReason: null,
+      lastActivityAt: now, neutralAt: null, deliveredAt: null, cancelledAt: null,
     };
     const settled = this.#lastSettledTurn.get(target);
     if (r.turnSeq != null && settled != null && r.turnSeq <= settled) {
@@ -820,25 +897,114 @@ export class SessionManager {
     const rows = this.#turnReplies.get(target) ?? new Map<string, TurnReply>();
     rows.set(id, entry);
     this.#turnReplies.set(target, rows);
+    // 持久真相源：崩溃/重启后靠这一行恢复，否则调用方静默落空。
+    this.#store.saveTurnReply(turnReplyRow(id, target, entry));
     return id;
   }
 
-  dropTurnReply(target: string, id: string): void {
+  /** 登记项的公共收尾：清静默计时器、删内存条目、DB 标终态字段。DB 行保留 24h 供 list 查历史。 */
+  #retireTurnReply(target: string, id: string, patch: Partial<TurnReply>): TurnReply | null {
+    const timer = this.#idleTimers.get(id);
+    if (timer) { clearTimeout(timer); this.#idleTimers.delete(id); }
     const rows = this.#turnReplies.get(target);
-    if (!rows) return;
-    rows.delete(id);
-    if (!rows.size) this.#turnReplies.delete(target);
+    const entry = rows?.get(id);
+    if (rows) {
+      rows.delete(id);
+      if (!rows.size) this.#turnReplies.delete(target);
+    }
+    if (entry) {
+      Object.assign(entry, patch);
+      this.#store.patchTurnReply(id, {
+        phase: entry.phase,
+        arm_at: entry.armAt, duration_ms: entry.durationMs, stop_reason: entry.stopReason,
+        last_activity_at: entry.lastActivityAt, neutral_at: entry.neutralAt,
+        delivered_at: entry.deliveredAt, cancelled_at: entry.cancelledAt,
+      });
+    }
+    return entry ?? null;
+  }
+
+  dropTurnReply(target: string, id: string): void {
+    this.#retireTurnReply(target, id, { phase: "cancelled", cancelledAt: Date.now() });
   }
 
   /** send 本身送不进去（抢话头没抢到、目标进程死了…）：登记项不能就那么悬着，否则调用方
    *  永远不知道消息根本没落地。把它当成一次「失败回推」投出去。 */
   failTurnReply(target: string, id: string, why: string): void {
-    const rows = this.#turnReplies.get(target);
-    const entry = rows?.get(id);
-    if (!entry) return;
-    rows!.delete(id);
-    if (!rows!.size) this.#turnReplies.delete(target);
-    void this.#deliverTurnReplies(target, [entry], { failed: why });
+    const entry = this.#retireTurnReply(target, id, { phase: "delivered", deliveredAt: Date.now() });
+    if (entry) void this.#deliverTurnReplies(target, [entry], { failed: why });
+  }
+
+  /** 0.39.0 `session replies list`：某发起方的挂起/近期回执登记。origin 为空表示操作者看全部
+   *  （?all=1）。以 DB 为真相源，内存里在飞的登记覆盖其即时状态（state 更实时）。 */
+  listTurnReplies(origin: string | null): Array<Record<string, unknown>> {
+    const live = new Map<string, TurnReply>();
+    for (const [target, rows] of this.#turnReplies) {
+      for (const [id, r] of rows) live.set(id, { ...r, target } as TurnReply & { target: string });
+    }
+    const now = Date.now();
+    const out: Array<Record<string, unknown>> = [];
+    for (const row of this.#store.listTurnReplies()) {
+      if (origin && row.origin !== origin) continue;
+      const running = live.get(row.id) as (TurnReply & { target: string }) | undefined;
+      const phase: TurnReplyPhase = running?.phase ?? row.phase;
+      const armAt = running?.armAt ?? row.arm_at;
+      const deadline = armAt != null ? armAt + this.#replyTiming.hardMs : null;
+      out.push({
+        id: row.id,
+        target: row.target,
+        targetTitle: row.origin_title, // 占位，服务端路由会用 rowOf 覆盖成目标标题
+        brief: row.brief,
+        state: phase,
+        origin: row.origin,
+        registeredAt: row.at,
+        armAt,
+        deadline,
+        elapsedMs: now - row.at,
+        neutralAt: row.neutral_at,
+        deliveredAt: row.delivered_at,
+        cancelledAt: row.cancelled_at,
+      });
+    }
+    return out.sort((a, b) => Number(a.registeredAt) - Number(b.registeredAt));
+  }
+
+  /** 0.39.0 `session replies cancel <id>`：取消一条挂起登记。返回 null=不存在/已终态（幂等），
+   *  out_of_scope=跨会话越权，或成功后的登记摘要。取消会给发起方投一条「已取消」回执。 */
+  cancelTurnReply(
+    id: string, caller: string | null,
+  ): { status: "cancelled" | "already"; row?: Record<string, unknown> } | { status: "forbidden" } {
+    // 安全判定放在最前：越权就是越权，不能因为那一行已经终态/不在内存就退化成 `already`——
+    // 否则 `already` 只出现在「别人的在飞登记」上，变成一个探测别人作业的 oracle。
+    // caller 为空 = 操作者，可取消任意一条。
+    const row = this.#store.getTurnReply(id);
+    if (!row) return { status: "already" };
+    if (caller && row.origin !== caller) return { status: "forbidden" };
+    const terminal = row.phase === "delivered" || row.phase === "cancelled" || row.phase === "timed-out";
+    if (terminal) return { status: "already" };
+    // 非终态但不在内存 map（重启恢复后尚未被扫到，或写 DB 后内存错位）：按 DB 行照常取消，
+    // 这样「取消后重启保留」与「重启后仍可取消」都成立。
+    const note = caller
+      ? "这次等待已被取消（发起方主动取消）"
+      : "这次等待已被操作者取消";
+    if (this.#turnReplies.get(row.target)?.has(id)) {
+      const entry = this.#retireTurnReply(row.target, id, { phase: "cancelled", cancelledAt: Date.now() });
+      if (entry) void this.#deliverTurnReplies(row.target, [entry], { note });
+    } else {
+      this.#store.patchTurnReply(id, { phase: "cancelled", cancelled_at: Date.now() });
+      // 发起方可能冷了；仍要投一条「已取消」，从 DB 行重建最小条目。
+      void this.#deliverTurnReplies(row.target, [{
+        origin: row.origin, originTitle: row.origin_title, brief: row.brief, at: row.at,
+        turnSeq: row.turn_seq, phase: "cancelled", armAt: row.arm_at, durationMs: row.duration_ms,
+        stopReason: row.stop_reason, lastActivityAt: row.last_activity_at ?? row.at,
+        neutralAt: row.neutral_at, deliveredAt: row.delivered_at, cancelledAt: Date.now(), id,
+      }], { note });
+    }
+    this.#emitSessions();
+    return {
+      status: "cancelled",
+      row: { id, target: row.target, brief: row.brief, state: "cancelled" },
+    };
   }
 
   /** Reclaim orphans from a previous server run (AC5): kill recorded pids — but only the ones that are
@@ -1165,11 +1331,14 @@ export class SessionManager {
 
   /** Graceful shutdown: SIGTERM every live child before server exit. */
   async shutdown(): Promise<void> {
-    // No time to deliver these properly (we are going down), but the registrations must not outlive
-    // the process as a promise nobody keeps: log one line per waiter so the trace exists.
+    // 0.39.0: 登记已持久化在 turn_replies，进程优雅退出不清 DB——下次启动 #restoreTurnReplies
+    // 会把挂起的登记恢复并继续等空闲。这里只清内存索引与计时器（进程没了它们就是泄漏）。
+    for (const timer of this.#idleTimers.values()) clearTimeout(timer);
+    this.#idleTimers.clear();
+    if (this.#replySweepTimer) { clearInterval(this.#replySweepTimer); this.#replySweepTimer = null; }
     for (const [target, rows] of this.#turnReplies) {
       for (const r of rows.values()) {
-        console.log(`[hermes-studio] turn reply dropped on shutdown: ${target} -> ${r.origin}`);
+        console.log(`[hermes-studio] turn reply left pending in DB for recovery on shutdown: ${target} -> ${r.origin}`);
       }
     }
     this.#turnReplies.clear();
@@ -1535,6 +1704,8 @@ export class SessionManager {
           // A completion that arrived during the foreign turn was held (see #queueOrWakeCompletion).
           // Now that the floor is free, hand it back — otherwise that background result is lost.
           this.#drainHeldCompletion(s);
+          // 0.39.0: 外来回合（我们的 finally 看不到）结束，也是挂起登记变空闲的候选点。
+          this.#maybeDeliverIdleReplies(s.info.id);
         }
       }
     }
@@ -2130,7 +2301,7 @@ export class SessionManager {
     // operator watched their slot flicker into the archive for a second — measured on :8901).
     // Mark the swap BEFORE the signal, so the exit we are causing is not read as a dead agent.
     live.replacing = true;
-    this.#settleTurnReplies(id, live.turnSeq, { failed: "目标会话正在重启", failureKind: "turn" });
+    this.#settleTurnReplies(id, live.turnSeq, { failed: "目标会话正在重启", failureKind: "turn", fatal: true });
     this.#dropPending(live);
     live.busy = false;
     // show the swap honestly: "starting" with no pid, not a pid that is already gone
@@ -2752,6 +2923,8 @@ export class SessionManager {
       // scheduled rather than awaited so this prompt's own teardown finishes first, and only one at a
       // time because each opens its own turn.
       this.#drainHeldCompletion(s);
+      // 0.39.0: 回合结束、busy 已清——这是挂起登记的第一个真正空闲候选点。
+      this.#maybeDeliverIdleReplies(s.info.id);
     }
     // 把真实结局交给调用方（Agent工作流验收要判 cancelled/refusal/error）。普通调用方忽略即可。
     return outcome;
@@ -2889,7 +3062,7 @@ export class SessionManager {
   #settleTurnReplies(
     target: string,
     upToTurn: number | null,
-    outcome: { failed?: string; failureKind?: "send" | "turn"; durationMs?: number; stopReason?: string | null },
+    outcome: { failed?: string; failureKind?: "send" | "turn"; durationMs?: number; stopReason?: string | null; fatal?: boolean },
   ): void {
     // #93-3: the exemption is valid for exactly the turn an interrupt killed, so match on the turn
     // number and consume it here (a leftover name would silently excuse a later receipt).
@@ -2903,20 +3076,176 @@ export class SessionManager {
     }
     const rows = this.#turnReplies.get(target);
     if (!rows || !rows.size) return;
+    // 终止事件（被取消 / 失败 / 关闭 / 重启）：立即投递，保持 #93-3 豁免与既有语义。
+    // 「取消」是终态快报，不能等整条链空闲——那条链已经被打断了。
+    // 回合结束 ≠ 任务完成：refusal/max_tokens 这类「没真正做完」的终止不能报「跑完了」。
+    const noSuccess = outcome.stopReason === "refusal" || outcome.stopReason === "max_tokens";
+    // refusal/max_tokens 也走终态快报，但措辞不能说「跑完了」。
+    const terminal = Boolean(outcome.failed) || outcome.stopReason === "cancelled" || upToTurn === null || noSuccess;
+    // 「整条会话/agent 没了」的致命收尾（restart/close/child-exit 显式带 fatal，或 upToTurn===null）：
+    // 必须把所有已挂起（waiting-idle/neutral-sent）的登记也一起终态化，否则它们留在 map 里，
+    // 1s sweep 看到冷目标就误判真闲、投出假「跑完了」。而普通的后续回合结束 / 回合级失败 / 回合级
+    // cancel 不能碰已结算的登记（重排 armAt 造成回执饥饿、或误报别人的中断）。
+    // 注意不能用 Boolean(failed) 代替：同一会话里后续回合的失败也会带 failed，那不是整条链没了，
+    // 不能据此终态化上一条还在等的登记（复审 finding）。只有真正的 teardown 调用点显式传 fatal。
+    const sessionFatal = outcome.fatal === true || upToTurn === null;
     const entries: (TurnReply & { id?: string })[] = [];
     for (const [id, r] of [...rows.entries()]) {
       // 只结算「这一回合及更早」的登记。后来的登记属于后面的回合 —— 把它一起吞掉，调用方就再也
       // 收不到回执（这正是 --interrupt 派活时会发生的事：被取消的那一轮结束时把人家的登记吃掉了）。
-      if (upToTurn !== null && r.turnSeq !== null && r.turnSeq > upToTurn) continue;
-      rows.delete(id);
-      entries.push({ id, ...r });
+      // 致命收尾例外：整条会话都没了，任何回合号的挂起登记都必须收尾。
+      if (!sessionFatal && upToTurn !== null && r.turnSeq !== null && r.turnSeq > upToTurn) continue;
+      // 一条登记一旦进入 waiting-idle/neutral-sent 就已经结算过、归空闲检测器管。后续同一 target
+      // 又开新回合（子代理唤醒继跑、别人再发一条）时，那个回合的结束/中断不许重排 armAt 造成
+      // 「回执饥饿」、也不许误投成「被取消/失败」。但整条会话/agent 没了的致命收尾必须连它一起
+      // 终态化，否则残留登记会被 sweep 当冷目标假完成。
+      const stillWaitingTurn = r.phase === "waiting-turn";
+      if (!stillWaitingTurn && !sessionFatal) continue;
+      if (terminal) {
+        this.#retireTurnReply(target, id, {
+          phase: "delivered", deliveredAt: Date.now(), durationMs: outcome.durationMs ?? r.durationMs,
+        });
+        entries.push({ id, ...r });
+      } else {
+        // 0.39.0 根治：正常完成不再「回合结束即投」。标记挂起、留在 map，等整条链真闲再投。
+        r.phase = "waiting-idle";
+        r.armAt = Date.now();
+        r.durationMs = outcome.durationMs ?? r.durationMs;
+        r.stopReason = outcome.stopReason ?? r.stopReason;
+        r.lastActivityAt = Date.now();
+        this.#store.patchTurnReply(id, {
+          phase: r.phase, arm_at: r.armAt, duration_ms: r.durationMs,
+          stop_reason: r.stopReason, last_activity_at: r.lastActivityAt,
+        });
+      }
+    }
+    if (terminal) {
+      if (!rows.size) this.#turnReplies.delete(target);
+      void this.#deliverTurnReplies(target, entries, {
+        ...outcome, cancelledBy,
+        ...(noSuccess ? { note: `这一轮没能做完（${outcome.stopReason}），不是完成回执；要看内容用 session messages ${target}` } : {}),
+      });
+      // The 主 agent's rail row draws one dot per outstanding delegation; a settled receipt is exactly
+      // the instant that dot must go away, so the frame is emitted HERE rather than waiting for the
+      // next unrelated session event (「干完立刻消失，别留残点」 — the operator).
+      if (entries.length) this.#emitSessions();
+    } else {
+      // 刚挂起的登记要开始等空闲：这一拍 busy 还是 true（settle 在 try 里、finally 才清），
+      // 所以重检会先记活动、不投递；finally 里再调一次重检，才是第一个真正的空闲候选点。
+      this.#maybeDeliverIdleReplies(target);
+    }
+  }
+
+  /** 0.39.0 核心重检：对 target 下 waiting-idle / neutral-sent 的登记判定能否投递。
+   *  由五个事件触发（回合结束 finally、drain、foreignBusy 看门狗、background 帧、兜底扫描）。
+   *  判据：没有 followWork（busy/foreignBusy/pendingCompletions/在跑唤醒型后台）且静默期已过。
+   *  超时兜底：30min 中性回执（非终态，之后真闲仍会补「跑完了」）、2h 停止等待（终态）。 */
+  #maybeDeliverIdleReplies(target: string): void {
+    const rows = this.#turnReplies.get(target);
+    if (!rows || !rows.size) return;
+    const now = Date.now();
+    const s = this.#sessions.get(target);
+    const follow = this.#hasFollowWork(s);
+    let settled = false;
+    for (const [id, r] of [...rows.entries()]) {
+      if (r.phase !== "waiting-idle" && r.phase !== "neutral-sent") continue;
+      const armAt = r.armAt ?? r.at;
+      // 时钟可能回跳（NTP/手调）：挂钟差钳到 >=0，避免负 waited 压住中性/超时，
+      // 也避免静默期 rest 被算成 quiet+Δ 把回执推迟数小时。DST 对 epoch ms 无影响。
+      const waited = Math.max(0, now - armAt);
+      // 2h 硬超时 → 终态「停止等待」。先于空闲判定，保证「永远不闲」也有交代。
+      // 文案里的时长跟着实际阈值走（QA 用短参数跑，不能谎称 2 小时/30 分钟）。
+      const hardMin = Math.round(this.#replyTiming.hardMs / 60000);
+      const neutralMin = Math.round(this.#replyTiming.neutralMs / 60000);
+      if (waited >= this.#replyTiming.hardMs) {
+        settled = true;
+        const entry = this.#retireTurnReply(target, id, { phase: "timed-out", deliveredAt: now });
+        if (entry) void this.#deliverTurnReplies(target, [entry], { note: `等待超过 ${hardMin} 分钟仍未收尾，已停止等待（不代表失败，可能仍在审批/运行中）` });
+        continue;
+      }
+      // 重启恢复的行：目标此刻是冷会话（没有 live session）就不许凭旧时间戳投任何「进行中/跑完了」——
+      // 子代理可能还在旧网关里跑，进程被 SIGKILL 只丢了我们的内存。硬超时在上面已处理。
+      // 等目标真正被唤醒、能看到 live session 后，才恢复常规空闲/中性判定。
+      if (r.needsLiveIdle) {
+        if (!s) continue;               // 冷目标：既不信「跑完了」也不说「进行中」；1s sweep 稍后再看
+        // 目标刚被唤醒：清守卫的同时把静默计时从「现在」重新起表。否则恢复时写的旧
+        // lastActivityAt 会立刻满足静默期，凭崩溃前的时间戳假完成（复审 finding 2）。
+        r.needsLiveIdle = false;
+        r.lastActivityAt = now;
+        this.#store.patchTurnReply(id, { last_activity_at: now });
+      }
+      // 30min 中性回执（只发一次，非终态）：让调用方知道「回合结束但仍有后继」，不谎报完成。
+      // 必须在 follow 判定之前 —— 正是「链还在跑/一直不闲」时才需要这条中性交代。
+      if (r.phase === "waiting-idle" && waited >= this.#replyTiming.neutralMs) {
+        r.phase = "neutral-sent";
+        r.neutralAt = now;
+        this.#store.patchTurnReply(id, { phase: r.phase, neutral_at: now });
+        void this.#deliverTurnReplies(target, [{ id, ...r }], { note: `这一回合已结束，会话还有后继工作在进行中（已等 ${neutralMin} 分钟）。这不代表失败` });
+      }
+      if (follow) {
+        // 链还有活动：记下时刻、撤掉静默计时器（稍后重检会重新起表，等价于防抖重置）。
+        r.lastActivityAt = now;
+        const timer = this.#idleTimers.get(id);
+        if (timer) { clearTimeout(timer); this.#idleTimers.delete(id); }
+        this.#store.patchTurnReply(id, { last_activity_at: now });
+        continue;
+      }
+      // 真空闲 + 静默期已过 → 投递「跑完了」终态。耗时用登记到此刻的墙钟时间
+      // （链式续跑跨多轮，最后一轮自己的 duration 会低估整笔活的真实耗时）。钳到 >=0 防时钟回跳。
+      const quietElapsed = Math.max(0, now - r.lastActivityAt);
+      if (quietElapsed >= this.#replyTiming.quietMs) {
+        settled = true;
+        const entry = this.#retireTurnReply(target, id, { phase: "delivered", deliveredAt: now });
+        if (entry) void this.#deliverTurnReplies(target, [entry], { durationMs: Math.max(0, now - r.at) });
+      } else if (!this.#idleTimers.has(id)) {
+        // 空闲但静默期未满：起一次性计时器，到点再重检（期间若有活动会被上面的 follow 分支撤掉）。
+        // rest 用单调时钟无关的静默剩余，钳到 [0, quietMs]：回跳不会放大成数小时的延迟。
+        const rest = Math.max(0, this.#replyTiming.quietMs - quietElapsed);
+        const timer = setTimeout(() => {
+          this.#idleTimers.delete(id);
+          this.#maybeDeliverIdleReplies(target);
+        }, rest);
+        timer.unref?.();
+        this.#idleTimers.set(id, timer);
+      }
     }
     if (!rows.size) this.#turnReplies.delete(target);
-    void this.#deliverTurnReplies(target, entries, { ...outcome, cancelledBy });
-    // The 主 agent's rail row draws one dot per outstanding delegation; a settled receipt is exactly
-    // the instant that dot must go away, so the frame is emitted HERE rather than waiting for the
-    // next unrelated session event (「干完立刻消失，别留残点」 — the operator).
-    if (entries.length) this.#emitSessions();
+    if (settled) this.#emitSessions();
+  }
+
+  /** 从 DB 恢复挂起登记，续上 reply-N 序号，启动兜底扫描，清 24h 前的终态历史。 */
+  #restoreTurnReplies(): void {
+    const cutoff = Date.now() - TURN_REPLY_KEEP_MS;
+    // 先算续号再 purge：purge 只删终态行，但顺序上先取最大值最稳，避免任何编号回退/碰撞。
+    this.#replySeq = this.#store.maxTurnReplySeq();
+    this.#store.purgeTurnRepliesBefore(cutoff);
+    const all = this.#store.listTurnReplies();
+    const now = Date.now();
+    for (const row of all) {
+      if (row.phase === "delivered" || row.phase === "cancelled" || row.phase === "timed-out") continue;
+      // waiting-turn：回合在旧进程里被打断，settle 事件不会重放。转 waiting-idle 并重新起表，
+      // 让它走中性/超时/空闲投递，不再永久静默挂死。
+      const phase: TurnReplyPhase = row.phase === "waiting-turn" ? "waiting-idle" : row.phase;
+      const armAt = phase === "waiting-idle" && row.arm_at == null ? now : row.arm_at;
+      const entry: TurnReply = {
+        origin: row.origin, originTitle: row.origin_title, brief: row.brief, at: row.at,
+        turnSeq: row.turn_seq, phase, armAt, durationMs: row.duration_ms,
+        stopReason: row.stop_reason, lastActivityAt: now,
+        neutralAt: row.neutral_at, deliveredAt: row.delivered_at, cancelledAt: row.cancelled_at,
+        needsLiveIdle: true,
+      };
+      // 把归一化后的 phase/armAt 写回 DB，保持真相源与内存一致。
+      this.#store.patchTurnReply(row.id, { phase, arm_at: armAt, last_activity_at: now });
+      const rows = this.#turnReplies.get(row.target) ?? new Map<string, TurnReply>();
+      rows.set(row.id, entry);
+      this.#turnReplies.set(row.target, rows);
+    }
+    // 兜底扫描常驻（unref）：防止「事件都不来」时挂起登记挂死。哪怕启动时没有登记，
+    // 之后 expectTurnReply 新登记的也要被扫到，所以无条件启动，不只靠启动时的存量。
+    this.#replySweepTimer = setInterval(() => {
+      for (const target of [...this.#turnReplies.keys()]) this.#maybeDeliverIdleReplies(target);
+    }, REPLY_SWEEP_MS);
+    this.#replySweepTimer.unref?.();
   }
 
   /** Hand queued completion(s) back to the agent at a turn boundary.
@@ -3858,7 +4187,7 @@ export class SessionManager {
     // Anyone waiting for this session's turn gets an answer: the child is about to be signalled and
     // #onChildExit will bail out early (the slot is deleted below), so this is the last moment that
     // can tell a dispatcher "it is not coming" instead of leaving it waiting forever.
-    this.#settleTurnReplies(live.info.id, live.turnSeq, { failed: "目标会话被关闭了", failureKind: "turn" });
+    this.#settleTurnReplies(live.info.id, live.turnSeq, { failed: "目标会话被关闭了", failureKind: "turn", fatal: true });
     live.info.pid = null;
     live.child?.kill("SIGTERM");
     const row = this.#store.getSession(live.info.id);
@@ -4151,6 +4480,10 @@ export class SessionManager {
       // 运行行仍然只是状态，撤了就撤了。这是 issue #97：显示不能靠客户端猜，也不能只活在一个页签里。
       this.#recordFinishedBackground(live, bgTasks);
       this.#emit({ t: "background", sessionId: live.info.id, tasks: visibleBackgroundTasks(bgTasks) });
+      // 0.39.0: 子代理快照是「链是否还在跑」的权威信号（服务端经这一帧看得见子代理）。
+      // running → #hasFollowWork 为真 → 重检会重置静默期（不误判空闲）；
+      // 全部 exited → followWork 为假 → 重检可以在静默期后投递「跑完了」。
+      this.#maybeDeliverIdleReplies(live.info.id);
       return;
     }
     const finishedText = completionTextOf(u);
@@ -4433,7 +4766,7 @@ export class SessionManager {
     }
     live.pendingCompletions = [];
     // #59：等这一轮的调用方不能永远等下去 —— agent 死了，那一轮不会有结尾
-    this.#settleTurnReplies(live.info.id, live.turnSeq, { failed: "agent 进程退出了", failureKind: "turn" });
+    this.#settleTurnReplies(live.info.id, live.turnSeq, { failed: "agent 进程退出了", failureKind: "turn", fatal: true });
     live.info.status = "error";
     live.info.lastError = `agent process exited (code=${code} sig=${sig})` + stderrTail(live);
     // A viewer's exit is NOT the agent's death when the vendor owns the session (0.23+ Hermes: the

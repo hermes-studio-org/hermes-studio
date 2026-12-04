@@ -55,6 +55,8 @@ commands that are *not* about a session sit at the top level.
 "$HERMES_STUDIO_COCKPIT_BIN" session context-window <id> [--256k|--512k|--1m|--auto]  # read or set the context window
 "$HERMES_STUDIO_COCKPIT_BIN" session plan <id>                     # the plan object the operator's card renders
 "$HERMES_STUDIO_COCKPIT_BIN" session send <id> "…message…" [--reply-on-done] [--wake] [--interrupt]
+"$HERMES_STUDIO_COCKPIT_BIN" session replies list [--all] [--table]             # 查你的 --reply-on-done 挂起回执（--all 仅操作者）
+"$HERMES_STUDIO_COCKPIT_BIN" session replies cancel <replyId>                   # 取消一条等待（只认自己派的；操作者可全取消）
 "$HERMES_STUDIO_COCKPIT_BIN" session create <cwd> --title "…" [--backend <id>]  # new slot in the operator's rail
 "$HERMES_STUDIO_COCKPIT_BIN" session wake <id>                     # start a cold slot's process
 "$HERMES_STUDIO_COCKPIT_BIN" session stop <id> [--close]           # interrupt the turn / stop the process
@@ -260,24 +262,32 @@ builds a slot he can see and click into — that is the right shape, not a subag
    of the delivered message*, so a brief starting「【任务：…】」renames the slot to that. Either make that
    first line a good name, or `session rename <id> "…"` once after the send.
 
-**Never `session send` a long brief without `--reply-on-done`.** The default blocks the caller until
-the target's turn finishes, so a handoff that makes the child do ten minutes of work hangs your shell
-until it times out and looks like a failure even though the message was delivered. With
-`--reply-on-done` the call returns at once and the cockpit drops a 【完成回推】 into your session when
-That turn ends. Then read the result with `session messages <id>` — the notice carries the duration
-and id, never the answer body. **Only the row count is capped** (default and current cap 40, overridable
+**Never `session send` a long brief without `--reply-on-done`.** The call returns at once either way
+(the old blocking wait is gone); with the flag the cockpit drops a 【完成回推】 into your session and
+wakes you. Read the result with `session messages <id>` — the notice carries the duration and id,
+never the answer body. **Only the row count is capped** (default and current cap 40, overridable
 by `HERMES_STUDIO_MESSAGES_TAIL_MAX`; `--tail N` only asks for FEWER rows);
 **each returned message is COMPLETE — it is not cut mid-sentence**. Still treat what you get as a
 pointer and verify the claim against the artifact — the files on disk, the tests it claims to have run,
 the service actually answering on its port — before repeating any of it to the operator.
 
-**One `--reply-on-done` registers exactly ONE turn's reply, bound to `turnSeq` and settled once when
-that turn ends.** If the target session is woken again *after* that turn by its own background /
-sub-agent completion notices and opens new turns to keep working, those turns **are not pushed back
-to the originator**. So: either require the whole batch to finish and stop inside one turn, or send
-each batch as its own `session send --reply-on-done`. **No push-back does not mean no work was done**
-— use `session messages <id>` to read it proactively. A reply you did receive may be only an
-intermediate turn, not the final conclusion.
+**A `--reply-on-done` receipt means the WHOLE dispatch chain has gone idle (since 0.39.0).** It is
+bound to the turn you started and stays pending until the target has no running turn, no queued
+completion, and no in-flight subagent/background job that would wake it again. So when you hand a job
+that delegates to sub-agents, the notice arrives when they actually finish — **not** at the short
+turn where the agent merely said "i dispatched them". Three consequences:
+- **It may arrive later than the last message you saw.** That is the point: the old bug reported a
+  29-second "done" while sub-agents were still running for seven more minutes. A longer wait is correct.
+- **If the chain never goes fully idle**, a neutral notice arrives after 30 min ("still working — not
+  a failure") and a stop-waiting notice after 2 h. Neither claims success. Close/failure/interrupt
+  report immediately. For the actual outcome always read `session messages <id>`.
+- **Track or abandon it**: `session replies list` shows your pending receipts (id / state / brief /
+  elapsed) and survives a server restart; `session replies cancel <id>` abandons one (your own only;
+  the operator can cancel any) and posts a 【完成回推】(已取消) back to you. **If you interrupt a turn
+  you were waiting on, also cancel its receipt** — otherwise that wait lingers until the neutral/timeout
+  notice. When you *supplement* a dispatched brief, either fold it into one `send` up front, or re-send
+  the supplement with its own `--reply-on-done` and cancel the first if it is now redundant.
+**No push-back does not mean no work was done** — use `session messages <id>` to read it proactively.
 
 A delivered task can also leave a **service running under the child's shell**. A port that answers
 right after the handoff is not proof it survives: check `lsof -nP -iTCP:<port> -sTCP:LISTEN` for the

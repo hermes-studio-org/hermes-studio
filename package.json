@@ -104,6 +104,8 @@
     "usage-row-sweep": "node scripts/qa/usage-row-sweep.mjs",
     "call-brief-sweep": "node scripts/qa/call-brief-sweep.mjs",
     "reply-on-done": "node scripts/qa/reply-on-done.mjs",
+    "reply-on-done-v2": "node scripts/qa/reply-on-done-v2.mjs",
+    "reply-on-done-v2-restart": "node scripts/qa/reply-on-done-v2-restart.mjs",
     "turn-usage": "tsx scripts/qa/turn-usage.mts",
     "turn-usage-sweep": "node scripts/qa/turn-usage-sweep.mjs",
     "tts-stream-units": "tsx scripts/qa/tts-stream-units.mts",
