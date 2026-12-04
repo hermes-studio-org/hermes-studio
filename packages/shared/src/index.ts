@@ -47,9 +47,11 @@ export const EMO_TAG_VALUES = [
 /** The sentence the call prompt carries. Kept next to the vocabulary so they cannot drift. */
 export function emoTagHint(): string {
   return (
-    "（通话界面会跟着你的情绪换表情：想表达情绪时在回复最开头加一个隐藏标记，例如 [emo:happy]；" +
-    `可用值：${EMO_TAG_VALUES.join("/")}。这个标记不会被念出来、也不会显示给用户，` +
-    "所以不必解释它；一轮最多一个，别写进句子中间，也别用代码块或反引号包起来。）"
+    "（通话界面会跟着你的情绪换表情：想表达情绪时，可以在**每一句**的句首加一个隐藏标记，" +
+    `例如 [emo:happy] 后面接这一句正文；可用值：${EMO_TAG_VALUES.join("/")}。` +
+    "标记不会被念出来、也不会显示给用户，所以不必解释它；一句话里放多个标记时只有第一个生效，" +
+    "没写标记的句子会延续上一句的表情，所以想换表情就在新的一句句首写。别把标记写进句子中间，" +
+    "也别用代码块或反引号包起来。）"
   );
 }
 

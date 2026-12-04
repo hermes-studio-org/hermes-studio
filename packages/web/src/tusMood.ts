@@ -19,6 +19,7 @@
 //      标记必须在**送 TTS 前、进转录前、落历史前**剥干净 —— `splitForSpeech()` 只剥
 //      `[*_`#>|]`，不剥方括号，漏一处就会被念成「方括号 happy 方括号」。
 import type { CallPhase } from "./CallMode";
+import { splitSentences, SHORT_SENTENCE } from "./speech";
 
 /** 20 faces: 16 from OpenNomi, working/asking of our own, plus calm/confused from Grok Bot. */
 export type TusMood =
@@ -1474,4 +1475,134 @@ export function projectEyes(o: {
     }
   }
   return { left: b.l, right: b.r, gap: b.r.x - b.r.w / 2 - (b.l.x + b.l.w / 2), sep };
+}
+
+// ------------------------------------------------------- per-sentence emotion (路线 1)
+
+/** One read-aloud unit with the mood that must be on the face WHILE it plays.
+ *  `text` is tag-free and ready for TTS; `mood` is the resolved face for this sentence. */
+export interface EmoSentence {
+  text: string;
+  mood: TusMood | null;
+}
+
+/** Split a reply into tagged read-aloud units.
+ *
+ *  Rules (operator-approved 路线 1):
+ *   1. A leading `[emo:x]` on a sentence drives THAT sentence's face and is stripped from its text.
+ *   2. A tagged sentence is a hard boundary: it is never glued into the previous short sentence
+ *      and never held back as a tail — otherwise the tag's expression would be lost, which is the
+ *      whole point of per-sentence emotion.
+ *   3. An untagged sentence inherits the previous sentence's mood; with no previous sentence it
+ *      falls back to `deriveEmotion(text)` (or null → plain talking face).
+ *   4. An unknown tag value is treated as untagged, never guessed.
+ *   5. Merge/tail stability mirrors `splitSentences` (same SHORT_SENTENCE / GLUE_MAX), so a unit
+ *      already handed to the queue never changes text as more text streams in.
+ */
+export function splitEmoSentences(text: string): { done: EmoSentence[]; tail: EmoSentence | null } {
+  const src = String(text ?? "");
+  // One pass yields ordered (tag | boundary) events. Half-written tags at the very end are left in
+  // the text and removed by stripEmoTags() on the TTS path.
+  const evt = /\[\s*(?:emo|emotion)\s*[:：]\s*([a-zA-Z\u4e00-\u9fa5_-]{1,16})\s*\]|[。！？!?\n…]+/gi;
+  const units: Array<EmoSentence & { tagged: boolean }> = [];
+  let buf = "";
+  let bufMood: TusMood | null = null;
+  let bufTagged = false;
+  let lastMood: TusMood | null = null;
+  let endedWithPunct = true;
+  let match: RegExpExecArray | null;
+  let prev = 0;
+  evt.lastIndex = 0;
+  const close = (): void => {
+    const s = stripEmoTags(buf).trim();
+    if (s) {
+      const mood = bufTagged ? bufMood : (lastMood ?? deriveEmotion(s));
+      units.push({ text: s, mood, tagged: bufTagged });
+      lastMood = mood;
+    }
+    buf = "";
+    bufMood = null;
+    bufTagged = false;
+  };
+  while ((match = evt.exec(src)) !== null) {
+    // Accumulate the ordinary text between the previous token and this one.
+    if (match.index > prev) buf += src.slice(prev, match.index);
+    const token = match[0];
+    if (token[0] === "[") {
+      bufMood = EMO_MOODS[(match[1] ?? "").toLowerCase()] ?? null;  // unknown → untagged
+      bufTagged = true;
+      prev = match.index + token.length;
+      continue;
+    }
+    close();
+    endedWithPunct = true;
+    prev = match.index + token.length;
+  }
+  if (prev < src.length) buf += src.slice(prev);
+  if (buf.length) {
+    close();
+    endedWithPunct = false;
+  }
+
+  // Merge short UNTAGGED sentences like splitSentences does; a TAGGED sentence is a hard boundary
+  // (never glued, never held back) so its per-sentence expression survives.
+  const done: EmoSentence[] = [];
+  const taggedDone: boolean[] = [];
+  for (const u of units) {
+    const head = done[done.length - 1];
+    const prevTagged = taggedDone[taggedDone.length - 1];
+    if (head && !u.tagged && !prevTagged
+        && head.text.length < SHORT_SENTENCE && head.text.length + 1 + u.text.length <= 80) {
+      head.text = `${head.text} ${u.text}`;
+    } else {
+      done.push({ text: u.text, mood: u.mood });
+      taggedDone.push(u.tagged);
+    }
+  }
+  // Tail: the trailing unit that did NOT end at a sentence boundary is always held back — more
+  // text may still extend or merge it, so handing it out now would change a unit behind the
+  // reader's back (the stability property the queue counter depends on). This applies to tagged
+  // units too: a tag is a boundary against the PREVIOUS sentence, not against more text arriving
+  // for this one. The held-back unit keeps its own mood, applied when the tail is flushed.
+  let tail: EmoSentence | null = null;
+  if (done.length && !endedWithPunct) {
+    tail = done.pop() as EmoSentence;
+  }
+  return { done, tail };
+}
+
+// ------------------------------------------------------------- emotion change throttle
+
+/** State of the per-sentence expression gate. Pure data so it can be driven by a controlled clock. */
+export interface MoodGateState {
+  mood: TusMood | null;     // mood currently on the face
+  since: number;            // ms timestamp when `mood` was applied
+  pending: TusMood | null;  // latest candidate withheld during the hold window
+}
+export function initialMoodGate(): MoodGateState {
+  return { mood: null, since: 0, pending: null };
+}
+/** Minimum time a mood stays on the face before another family may replace it. 1.0 s sits in the
+ *  operator's 0.8–1.5 s band: long enough to stop a run of short sentences from flickering. */
+export const MOOD_MIN_HOLD_MS = 1000;
+/** Moods in the same family are the "same expression" for switch purposes — re-cutting between
+ *  them reads as a twitch, not a change. Mirrors the alias grouping in EMO_MOODS. */
+function moodFamily(m: TusMood): string {
+  if (m === "happy" || m === "wink" || m === "surprise") return "bright";
+  if (m === "sad" || m === "drowsy" || m === "sleep") return "dim";
+  if (m === "curious" || m === "scan" || m === "lookLeft" || m === "lookRight") return "look";
+  return m;
+}
+/** Offer a candidate mood at wall-clock `now`. Returns the (possibly unchanged) gate state.
+ *  - no candidate / same mood → keep the current face and clock;
+ *  - same family → keep (no re-cut);
+ *  - different family inside the hold window → withhold, remember the latest candidate;
+ *  - different family past the hold → apply immediately, resetting the clock. */
+export function moodGate(state: MoodGateState, candidate: TusMood | null, now: number): MoodGateState {
+  if (!candidate) return state;
+  if (state.mood === null) return { mood: candidate, since: now, pending: null };
+  if (candidate === state.mood) return state.pending ? { ...state, pending: null } : state;
+  if (moodFamily(candidate) === moodFamily(state.mood)) return state;
+  if (now - state.since < MOOD_MIN_HOLD_MS) return { ...state, pending: candidate };
+  return { mood: candidate, since: now, pending: null };
 }

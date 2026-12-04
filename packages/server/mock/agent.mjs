@@ -1098,6 +1098,19 @@ const agent = () => ({
       return { stopReason: "end_turn" };
     }
 
+    // `[emo-probe]` — 逐句表情红绿：一条回复三句，各带一个句首 [emo:x] 标签。TTS 桩每句 >1s，
+    // 让 moodGate 的最短保持自然放行，脸应随朗读依次切 happy→sad→calm。
+    if (/\[emo-probe\]/.test(text)) {
+      const reply = "[emo:happy]今天天气真的很好呀，阳光特别灿烂。[emo:sad]可是我现在心里有点难过，事情不太顺利。[emo:calm]好了我们开始工作吧，先把第一件事做完。";
+      await send(agent._conn, sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        messageId: `emo-probe-${sessionId}`,
+        content: { type: "text", text: reply },
+      });
+      await sleep(400);
+      return { stopReason: "end_turn" };
+    }
+
     if (wantThink) {
       // ONE `messageId` per burst, like the real adapter sends: ACP gives every chunk of one
       // thought block the same id, and the cockpit/server coalesce on it (`block_key`). A mock
