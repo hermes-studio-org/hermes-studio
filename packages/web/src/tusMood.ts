@@ -825,21 +825,31 @@ export const EMO_MOODS: Record<string, TusMood> = {
   strive: "strive", shy: "wink", wink: "wink",
 };
 
-/** ONLY `[emo:x]` / `[emotion: x]` — never a bare bracket, so ordinary text cannot be eaten. */
-const EMO_TAG = /\[\s*(?:emo|emotion)\s*[:：]\s*([a-zA-Z\u4e00-\u9fa5_-]{1,16})\s*\]/gi;
+/** ONLY `[emo:x]` / `[emotion: x]` — never a bare bracket, so ordinary text cannot be eaten.
+ *
+ *  The VALUE part is deliberately permissive (any non-bracket, non-newline run up to 32 chars):
+ *  legality is decided by the EMO_MOODS lookup, never by the regex. A narrow character class
+ *  (`[a-zA-Z\u4e00-\u9fa5_-]`) let `[emo:very.happy]` / `[emo:开心😊]` / `[emo:two words]` slip
+ *  through unstripped and be READ OUT LOUD — and let `[emo:surprised!]` be split in half by the
+ *  sentence-ender regex, leaving a stray `]`. Matching the whole tag fixes both. */
+const EMO_TAG = /\[\s*(?:emo|emotion)\s*[:：]\s*([^\]\[\n]{0,32}?)\s*\]/gi;
 
 /** Every mood the text asks for, in order. Unknown words are dropped, not guessed. */
 export function readEmoTags(text: string): TusMood[] {
   const out: TusMood[] = [];
   for (const m of String(text ?? "").matchAll(EMO_TAG)) {
-    const mood = EMO_MOODS[m[1].toLowerCase()];
+    const mood = EMO_MOODS[(m[1] ?? "").trim().toLowerCase()];
     if (mood) out.push(mood);
   }
   return out;
 }
 
-/** A half-written tag at the very end of a streamed frame: `[emo:hap` / `[emo:` / `[emo]`. */
-const EMO_HALF_TAG = /\s*\[\s*(?:emo|emotion)\s*[:：]\s*[a-zA-Z\u4e00-\u9fa5_-]*\s*\]?\s*$/i;
+/** A half-written tag at the very end of a streamed frame: `[emo:hap` / `[emo:`.
+ *
+ *  ASCII-letter prefix ONLY. Including Chinese here made `[emo:ha气真好阳光灿烂…` match all the
+ *  way to the end of the sentence and silently delete its body. A Chinese value mid-stream is
+ *  ordinary text until the closing `]` arrives and EMO_TAG removes the whole tag. */
+const EMO_HALF_TAG = /\s*\[\s*(?:emo|emotion)\s*[:：]\s*[a-zA-Z_-]{0,16}$/i;
 /** Non-global twin of `EMO_TAG` — `.test()` on a `/g` regex is stateful and would skip matches. */
 const EMO_TAG_TEST = new RegExp(EMO_TAG.source, "i");
 
@@ -1501,51 +1511,67 @@ export interface EmoSentence {
  */
 export function splitEmoSentences(text: string): { done: EmoSentence[]; tail: EmoSentence | null } {
   const src = String(text ?? "");
-  // One pass yields ordered (tag | boundary) events. Half-written tags at the very end are left in
-  // the text and removed by stripEmoTags() on the TTS path.
-  const evt = /\[\s*(?:emo|emotion)\s*[:：]\s*([a-zA-Z\u4e00-\u9fa5_-]{1,16})\s*\]|[。！？!?\n…]+/gi;
-  const units: Array<EmoSentence & { tagged: boolean }> = [];
-  let buf = "";
-  let bufMood: TusMood | null = null;
-  let bufTagged = false;
-  let lastMood: TusMood | null = null;
-  let endedWithPunct = true;
-  let match: RegExpExecArray | null;
-  let prev = 0;
-  evt.lastIndex = 0;
-  const close = (): void => {
-    const s = stripEmoTags(buf).trim();
-    if (s) {
-      const mood = bufTagged ? bufMood : (lastMood ?? deriveEmotion(s));
-      units.push({ text: s, mood, tagged: bufTagged });
-      lastMood = mood;
-    }
-    buf = "";
-    bufMood = null;
-    bufTagged = false;
-  };
-  while ((match = evt.exec(src)) !== null) {
-    // Accumulate the ordinary text between the previous token and this one.
-    if (match.index > prev) buf += src.slice(prev, match.index);
-    const token = match[0];
-    if (token[0] === "[") {
-      bufMood = EMO_MOODS[(match[1] ?? "").toLowerCase()] ?? null;  // unknown → untagged
-      bufTagged = true;
-      prev = match.index + token.length;
-      continue;
-    }
-    close();
-    endedWithPunct = true;
-    prev = match.index + token.length;
+  // 1) Strip EVERY tag up front (the same EMO_TAG that guards the bubbles/TTS), remembering where
+  //    each one sat in the clean text and what mood it declared. A valid value drives the face;
+  //    an unknown value is recorded as null and treated exactly like "no tag" below (inherit /
+  //    derive) — it never nails the sentence's mood to null and never breaks the inherit chain.
+  const tags: Array<{ at: number; mood: TusMood | null }> = [];
+  let clean = "";
+  let last = 0;
+  for (const m of src.matchAll(EMO_TAG)) {
+    clean += src.slice(last, m.index ?? 0);
+    tags.push({ at: clean.length, mood: EMO_MOODS[(m[1] ?? "").trim().toLowerCase()] ?? null });
+    last = (m.index ?? 0) + m[0].length;
   }
-  if (prev < src.length) buf += src.slice(prev);
-  if (buf.length) {
-    close();
-    endedWithPunct = false;
+  clean += src.slice(last);
+  // Any UNCLOSED tag skeleton left in the stream (e.g. `[emo:ha` mid-sentence) is stripped as a
+  // skeleton only — keep the Chinese body after it. The old half-tag regex included Chinese in its
+  // value class and silently deleted the rest of the sentence. A complete `[emo:x]` was already
+  // removed by EMO_TAG above, so what remains here is only a fragment.
+  clean = clean.replace(/\[\s*(?:emo|emotion)\s*[:：]\s*[a-zA-Z_-]{0,16}/gi, "");
+
+  // 2) Cut the CLEAN text on the same enders, with the punctuation KEPT on the sentence — exactly
+  //    the contract of speech.ts:splitSentences (that punctuation carries the TTS pause/intonation,
+  //    and dropping it silently changed every reply's voice).
+  const punct = /[。！？!?\n…]+/g;
+  const pieces: Array<{ text: string; start: number; end: number }> = [];
+  let pos = 0;
+  for (const m of clean.matchAll(punct)) {
+    const end = (m.index ?? 0) + m[0].length;
+    const text = clean.slice(pos, end).trim();
+    if (text) pieces.push({ text, start: pos, end });
+    pos = end;
+  }
+  const tailStart = pos;
+  const tailText = clean.slice(pos).trim();
+
+  // 3) A sentence takes the FIRST tag inside its range (the prompt promises "multiple tags → only
+  //    the first counts"). Two tags in one sentence no longer overwrite each other or merge their
+  //    text. Untagged / invalid-tag sentences inherit the previous mood, or derive on the opener.
+  let lastMood: TusMood | null = null;
+  let tagIdx = 0;
+  const moodFor = (start: number, end: number, text: string): { mood: TusMood | null; tagged: boolean } => {
+    while (tagIdx < tags.length && tags[tagIdx].at < start) tagIdx++;   // tags of earlier sentences
+    if (tagIdx < tags.length && tags[tagIdx].at < end) {
+      const t = tags[tagIdx++];
+      if (t.mood) return { mood: t.mood, tagged: true };
+    }
+    return { mood: lastMood ?? deriveEmotion(text), tagged: false };
+  };
+  const units: Array<EmoSentence & { tagged: boolean }> = pieces.map((p) => {
+    const { mood, tagged } = moodFor(p.start, p.end, p.text);
+    lastMood = mood;
+    return { text: p.text, mood, tagged };
+  });
+  let tailUnit: EmoSentence | null = null;
+  if (tailText) {
+    const { mood } = moodFor(tailStart, clean.length + 1, tailText);
+    tailUnit = { text: tailText, mood };
+    lastMood = mood;
   }
 
-  // Merge short UNTAGGED sentences like splitSentences does; a TAGGED sentence is a hard boundary
-  // (never glued, never held back) so its per-sentence expression survives.
+  // 4) Merge short UNTAGGED sentences like splitSentences does; a TAGGED sentence is a hard
+  //    boundary (never glued to its predecessor) so its per-sentence expression survives.
   const done: EmoSentence[] = [];
   const taggedDone: boolean[] = [];
   for (const u of units) {
@@ -1559,14 +1585,22 @@ export function splitEmoSentences(text: string): { done: EmoSentence[]; tail: Em
       taggedDone.push(u.tagged);
     }
   }
-  // Tail: the trailing unit that did NOT end at a sentence boundary is always held back — more
-  // text may still extend or merge it, so handing it out now would change a unit behind the
-  // reader's back (the stability property the queue counter depends on). This applies to tagged
-  // units too: a tag is a boundary against the PREVIOUS sentence, not against more text arriving
-  // for this one. The held-back unit keeps its own mood, applied when the tail is flushed.
+
+  // 5) THE STABILITY CONTRACT (the blocker the first version broke): a trailing SHORT unit is
+  //    always held back — whether or not it ended on punctuation, tagged or not — because a later
+  //    delta may still glue a new sentence onto it. Handing it out early makes done[] change
+  //    behind the queue's back: fresh = done.slice(queued) then goes EMPTY and the whole rest of
+  //    the reply is never queued or spoken. speech.ts:49-52 holds every trailing <SHORT_SENTENCE
+  //    unit for exactly this reason; mirror it here.
   let tail: EmoSentence | null = null;
-  if (done.length && !endedWithPunct) {
+  const trailing = done[done.length - 1];
+  if (trailing !== undefined && trailing.text.length < SHORT_SENTENCE) {
     tail = done.pop() as EmoSentence;
+  }
+  if (tailUnit) {
+    tail = tail
+      ? { text: `${tail.text} ${tailUnit.text}`.trim(), mood: tailUnit.mood ?? tail.mood }
+      : tailUnit;
   }
   return { done, tail };
 }
@@ -1605,4 +1639,18 @@ export function moodGate(state: MoodGateState, candidate: TusMood | null, now: n
   if (moodFamily(candidate) === moodFamily(state.mood)) return state;
   if (now - state.since < MOOD_MIN_HOLD_MS) return { ...state, pending: candidate };
   return { mood: candidate, since: now, pending: null };
+}
+
+/** Promote a mood withheld by the hold window once it finally expires.
+ *
+ *  `moodGate` writes `pending` but never reads it; without this, a run of short sentences freezes
+ *  the face on the first mood forever. The play loop calls this right before handing the NEXT
+ *  sentence to the speaker (each clip lasts >1 s in real life, so the window is open by then).
+ *  Returns the SAME object when nothing changed so the caller can skip a needless setState. */
+export function flushMoodGate(state: MoodGateState, now: number): MoodGateState {
+  if (!state.pending) return state;
+  if (now - state.since < MOOD_MIN_HOLD_MS) return state;
+  const pending = state.pending;
+  if (moodFamily(pending) === moodFamily(state.mood ?? pending)) return { ...state, pending: null };
+  return { mood: pending, since: now, pending: null };
 }

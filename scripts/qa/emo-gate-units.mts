@@ -7,7 +7,7 @@
 //   3. 被挡下的候选不丢：保持期内攒着，保持期一过用最后一个候选上脸。
 //
 // Run: npm run emo-gate-units   (tsx)
-import { moodGate, initialMoodGate, type MoodGateState } from "../../packages/web/src/tusMood.ts";
+import { moodGate, flushMoodGate, initialMoodGate, type MoodGateState } from "../../packages/web/src/tusMood.ts";
 
 let pass = 0, fail = 0;
 const check = (name: string, ok: boolean, detail = ""): void => {
@@ -28,13 +28,22 @@ const check = (name: string, ok: boolean, detail = ""): void => {
   check("a different mood inside the hold window is withheld", s.mood === "happy", JSON.stringify(s));
 }
 
-// 3. 保持期过后用最后一个候选上脸（攒着的候选不丢）。
+// 3. 保持期过后由 flush 提升攒着的候选 —— 不靠"边界 re-offer 同一个 mood"（那会掩盖
+//    pending 只写不读：真实播放循环只取 gated.mood，从不 re-offer）。
 {
   let s = moodGate(initialMoodGate(), "happy", 0);
   s = moodGate(s, "sad", 700);
-  s = moodGate(s, "strive", 900);
-  s = moodGate(s, "strive", 1000);    // 到达保持期边界
-  check("after the hold, the latest pending mood applies", s.mood === "strive", JSON.stringify(s));
+  s = moodGate(s, "strive", 900);      // 保持期内连续的短句，最新候选是 strive
+  check("pending mood is withheld during the hold", s.mood === "happy" && s.pending === "strive", JSON.stringify(s));
+  const early = flushMoodGate(s, 999);
+  check("flush does nothing before the hold expires", early === s, JSON.stringify(early));
+  const flushed = flushMoodGate(s, 1000);
+  check("flush promotes the withheld candidate without re-offering it",
+    flushed.mood === "strive" && flushed.pending === null, JSON.stringify(flushed));
+  // 同族的 pending 到期只清掉、不重复切脸。
+  let t = moodGate(initialMoodGate(), "happy", 0);
+  t = moodGate(t, "wink", 100);
+  check("a same-family pending is dropped, not re-cut", t.pending === null && t.mood === "happy", JSON.stringify(t));
 }
 
 // 4. 相似情绪不重复切（happy→wink 同族；sad→drowsy 同族）。

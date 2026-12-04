@@ -113,6 +113,7 @@ try {
       try { Object.defineProperty(window, 'AudioContext', { value: undefined, configurable: true }); } catch (e) {}
       try { Object.defineProperty(window, 'webkitAudioContext', { value: undefined, configurable: true }); } catch (e) {}
       window.__spokenMoods = [];
+      window.__faceSeq = [];
       window.Audio = class FakeAudio {
         constructor(src) { this.src = src; this.onended = null; this.onerror = null; this._t = null; }
         play() { this._t = setTimeout(() => { const f = this.onended; if (f) f(); }, ${CLIP_MS}); return Promise.resolve(); }
@@ -122,10 +123,16 @@ try {
       const startObs = () => {
         const record = () => {
           const el = document.querySelector('.call-mode');
-          const m = el?.dataset.spokenMood;
+          if (!el) return;
+          const m = el.dataset.spokenMood;
           if (m && window.__spokenMoods[window.__spokenMoods.length - 1] !== m) window.__spokenMoods.push(m);
+          // Also watch the REAL face wiring: data-mood = faceEmotion handed to TusFace,
+          // data-face = the mood TusFace actually rendered. Watching only data-spoken-mood
+          // lets a deletion of the faceEmotion wiring pass green while no face ever changes.
+          const cur = JSON.stringify({ sm: el.dataset.spokenMood || null, m: el.dataset.mood || null, f: el.dataset.face || null });
+          if (window.__faceSeq[window.__faceSeq.length - 1] !== cur) window.__faceSeq.push(cur);
         };
-        new MutationObserver(record).observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['data-spoken-mood'] });
+        new MutationObserver(record).observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['data-spoken-mood', 'data-mood', 'data-face'] });
       };
       if (document.documentElement) startObs(); else document.addEventListener('DOMContentLoaded', startObs);
     })();
@@ -158,7 +165,7 @@ try {
   })()`);
   await sendOne('warmup');
   for (let i = 0; i < 60; i++) { await sleep(400); const ph = await ev(`document.querySelector('.call-mode')?.dataset.phase ?? null`); if (ph === 'listening' || ph === null) break; }
-  await ev(`window.__spokenMoods = []; true`);
+  await ev(`window.__spokenMoods = []; window.__faceSeq = []; true`);
 
   await sendOne('[emo-probe]');
   for (let i = 0; i < 90; i++) {
@@ -167,6 +174,8 @@ try {
     if (moods.length >= 3) break;
   }
   const moods = JSON.parse(await ev(`JSON.stringify(window.__spokenMoods || [])`));
+  const faceSeq = JSON.parse(await ev(`JSON.stringify(window.__faceSeq || [])`));
+  console.log("---- face wiring sequence ----\n" + JSON.stringify(faceSeq));
   console.log("---- probe diag ----\n" + JSON.stringify({
     moods,
     hasProbeText: await ev(`document.body.innerText.includes('今天天气真的很好呀')`),
@@ -181,6 +190,13 @@ try {
     JSON.stringify(moods));
   check("face did not show a stray mood between the three",
     moods.filter((m) => ["happy", "sad", "calm"].includes(m)).length === moods.length, JSON.stringify(moods));
+  const faceMoods = faceSeq.map((s) => { try { return JSON.parse(s).m; } catch { return null; } }).filter(Boolean);
+  // 首句入队前有一帧全文派生预览（phase 还没进 speaking，脸不会消费它）——从 happy 起算。
+  const from = faceMoods.indexOf("happy");
+  const wired = from >= 0 ? faceMoods.slice(from) : faceMoods;
+  check("the face wiring (data-mood) followed happy → sad → calm",
+    wired[0] === "happy" && wired.indexOf("sad") > 0 && wired.indexOf("calm") > wired.indexOf("sad"),
+    JSON.stringify(faceMoods));
 
 } catch (e) {
   fail++;

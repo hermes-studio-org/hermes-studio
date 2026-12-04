@@ -35,7 +35,7 @@ import { MiniMarkdown } from "./MiniMarkdown";
 import { turnUsageText } from "./tokens";
 import { BriefPlanner, type Cue } from "./call-brief";
 import { TusFace } from "./TusFace";
-import { activityOf, deriveEmotion, moodGate, readEmoTags, splitEmoSentences, stripEmoTags, substateOf, toolIsTerminal, initialMoodGate, type MoodGateState, type TusMood, type ToolSubstate } from "./tusMood";
+import { activityOf, deriveEmotion, moodGate, flushMoodGate, readEmoTags, splitEmoSentences, stripEmoTags, substateOf, toolIsTerminal, initialMoodGate, type MoodGateState, type TusMood, type ToolSubstate } from "./tusMood";
 import { vadStep, newVad, type VadState } from "./vad";
 import { silero } from "./silero";
 import { beginSuspect, newSuspectState, suspectStep, type SuspectState } from "./barge-in";
@@ -329,6 +329,9 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
   /** 逐句表情的节流状态 + 当前真正上脸的 mood（state 给 TusFace、ref 给播放循环）。 */
   const moodGateRef = useRef<MoodGateState>(initialMoodGate());
   const [spokenMood, setSpokenMood] = useState<TusMood | null>(null);
+  /** 当前句已确定表情（可能是 null = 句内无标签）与「还没有任何播放句」分开：
+   *  前者 faceEmotion 必须返回该句的值，不能回退全文派生（否则会把后句标签提前贴到这句上）。 */
+  const [spokenMoodSet, setSpokenMoodSet] = useState(false);
   /** heldTail 欠着的那半句对应的 mood（flush 时补进 mood 轨道）。 */
   const heldTailMoodRef = useRef<TusMood | null>(null);
   const queueRunRef = useRef(false);
@@ -823,7 +826,10 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
    *  不再是一次性从整条回复算出的"整轮一个表情"。没在播报时回退到全文派生 —— 那只是
    *  thinking/listening 相位下的一个预览，moodFor 在这些相位本来也不读 emotion。 */
   const faceEmotion: TusMood | null = (() => {
-    if (playing && spokenMood) return spokenMood;
+    // 播报相位下，脸只认**正在念的那句**的表情——哪怕它是 null（这句无标签）也不能回退全文
+    // 派生：全文里含后一句的标签，回退会把后一句表情提前贴到这句上。用 phase 而非 playing：
+    // 念完最后一句但 agent 仍 busy 时 phase 仍是 speaking，此时跳回全文派生同样会错脸。
+    if (phase === "speaking" && spokenMoodSet) return spokenMood;
     const tagged = readEmoTags(agentText);
     if (tagged.length) return tagged[tagged.length - 1];
     return deriveEmotion(stripEmoTags(agentText));
@@ -909,8 +915,9 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
       // 半句（下面 heldTail）是"正在念这句的尾巴"，属于要念完的那句，仍先念，不在这里丢。
       queueRef.current = [];
       queueMoodRef.current = [];
-      moodGateRef.current = initialMoodGate();
-      setSpokenMood(null);
+      // 不在这里重置 gate/spokenMood：上一轮已经 shift 的那句还在 speaker.speak() 里 await
+      // （0.5–1.5 s），脸必须继续跟着那句。重置推迟到该句念完、下一句 shift 之前完成。
+      // 清等待区只丢"还没开始念"的句子，不打断 in-flight 的那句（最新优先三规则）。
       // The previous reply may still OWE a sentence. A turn that switches to a tool does not end
       // its message: `busy` stays true, so the fragment held back for merging is never flushed —
       // and clearing the queue here dropped it for good, which is exactly the reported
@@ -1240,16 +1247,20 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
       // speaker again — a mute call with no error anywhere (#44's 「打着打着突然不播放了」).
       try {
         while (aliveRef.current && queueRef.current.length && phaseRef.current !== "error") {
+          // 先兑现上一句 hold 窗口里被挡下的候选：pending 只写不读会让短句连发时脸冻结在第一句。
+          const flushed = flushMoodGate(moodGateRef.current, Date.now());
+          if (flushed !== moodGateRef.current) {
+            moodGateRef.current = flushed;
+            setSpokenMood(flushed.mood);
+          }
           const sentence = queueRef.current.shift() as string;
           const sentenceMood = queueMoodRef.current.shift() ?? null;
-          // 逐句表情：这句要念了，把它的 mood 过节流后上脸。moodGate 的 since 是上一句
-          // 上脸的时刻，间隔=上一句播放时长，所以真机每句 >1s 时逐句正常切换；只有相邻
-          // 极短句快速连念（会抽搐）才被节流合并。
-          if (sentenceMood) {
-            const gated = moodGate(moodGateRef.current, sentenceMood, Date.now());
-            moodGateRef.current = gated;
-            setSpokenMood(gated.mood);
-          }
+          // 这句要念了，提交它的表情：有标签走 gate（可能被节流暂缓），无标签则继承 gate 里
+          // 已有的 mood。无论哪种都置 spokenMoodSet=true，让 faceEmotion 认这句、不回退全文。
+          const gated = moodGate(moodGateRef.current, sentenceMood, Date.now());
+          moodGateRef.current = gated;
+          setSpokenMood(gated.mood);
+          setSpokenMoodSet(true);
           // Generate the NEXT sentences while this one plays. Sequentially, the call went silent
           // between sentences for as long as the next one took to synthesise and arrive
           // (0.5–1.5 s measured) — the operator hears that as "播报很慢".
@@ -1391,6 +1402,8 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
     queueMoodRef.current = [];
     moodGateRef.current = initialMoodGate();
     setSpokenMood(null);
+    setSpokenMoodSet(false);
+    heldTailMoodRef.current = null;
     setPlaying(false);                 // 抢过话筒 -> 播报周期结束,状态音全静
     queuedRef.current = 0;
     queueRunRef.current = false;
@@ -1418,6 +1431,8 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
     queueMoodRef.current = [];
     moodGateRef.current = initialMoodGate();
     setSpokenMood(null);
+    setSpokenMoodSet(false);
+    heldTailMoodRef.current = null;
     setPlaying(false);                 // 回到听 -> 播报周期结束
     queuedRef.current = 0;
     queueRunRef.current = false;
@@ -2106,8 +2121,10 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
     </div>
   );
 
+  // data-mood / data-spoken-mood 是跨模式的 QA 钩子： Tus 关着时也要能证明"脸该是哪张"
+  // 已经跟着播放句切换了（data-face 才是 Tus 模式的真实渲染结果）。这里有意不按 tus 门控。
   return createPortal(
-    <div className="call-mode" data-phase={phase} data-mood={tus ? faceEmotion : undefined} data-spoken-mood={spokenMood ?? undefined} data-face={tus ? faceMood ?? undefined : undefined} data-substate={tus ? faceSubstate : undefined} data-caption={caption} data-tus={tus ? "true" : "false"} role="dialog" aria-modal="true" aria-label={tus ? "Tus 模式通话" : "语音通话"}>
+    <div className="call-mode" data-phase={phase} data-mood={faceEmotion ?? undefined} data-spoken-mood={spokenMood ?? undefined} data-face={tus ? faceMood ?? undefined : undefined} data-substate={tus ? faceSubstate : undefined} data-caption={caption} data-tus={tus ? "true" : "false"} role="dialog" aria-modal="true" aria-label={tus ? "Tus 模式通话" : "语音通话"}>
       <button
         type="button"
         className="call-gear"
