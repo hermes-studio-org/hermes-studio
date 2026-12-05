@@ -5,7 +5,7 @@
 // working in, and the matches of a search that claims to have found them.
 //
 // Run: npm run rail-recent
-import { RAIL_RECENT, splitRecent } from "../../packages/web/src/rail.ts";
+import { nextRailLimit, RAIL_ALL, RAIL_LIMIT_MAX, RAIL_RECENT, splitRecent } from "../../packages/web/src/rail.ts";
 
 let ok = 0;
 let failed = 0;
@@ -69,12 +69,48 @@ const items = (n: number): number[] => Array.from({ length: n }, (_, i) => i + 1
 }
 {
   const { shown, hidden } = splitRecent(items(20), { expanded: true });
-  check("an unrolled group shows everything (that is what the click bought)", shown.length === 20 && hidden === 0);
+  check("an old persisted boolean still shows everything (no silent shrink)", shown.length === 20 && hidden === 0);
+  const all = splitRecent(items(20), { limit: RAIL_ALL });
+  check("the explicit RAIL_ALL sentinel shows everything too", all.shown.length === 20 && all.hidden === 0);
 }
 {
-  // …and the rules combine: a search shows every match even while a session in it is active
   const { shown } = splitRecent(items(9), { searching: true, isActive: (x) => x === 8, expanded: false });
   check("the rules do not fight each other", shown.length === 9);
+  const searchOverLimit = splitRecent(items(30), { searching: true, limit: 10 });
+  check("a search ignores any stored incremental limit", searchOverLimit.shown.length === 30 && searchOverLimit.hidden === 0);
+}
+
+// ---- incremental unroll: 5 → 10 → 20 → 40, capped at 100 -------------------------------------
+{
+  const seq: number[] = [];
+  let cur = 0;
+  for (let i = 0; i < 6; i++) { cur = nextRailLimit(cur); seq.push(cur); }
+  check("one click at a time doubles the absolute limit", seq.join(",") === "10,20,40,80,100,100", seq.join(","));
+  check("the legacy all sentinel has no further step", nextRailLimit(RAIL_ALL) === RAIL_ALL);
+}
+{
+  const list = items(50);
+  for (const limit of [10, 20, 40]) {
+    const { shown, hidden } = splitRecent(list, { limit });
+    check(`limit ${limit} shows exactly ${limit} rows and counts the rest`, shown.length === limit && hidden === 50 - limit,
+      `shown=${shown.length} hidden=${hidden}`);
+  }
+  const capped = splitRecent(items(120), { limit: nextRailLimit(80) });
+  check("the display limit never exceeds the 100-row ceiling",
+    capped.shown.length === RAIL_LIMIT_MAX && capped.hidden === 20, JSON.stringify({ shown: capped.shown.length, hidden: capped.hidden }));
+}
+{
+  // The button's label is computed from the hidden DELTA, not from the raw row count: pinned
+  // active/approval rows occupy slots inside the new limit.
+  const list = items(20);
+  const opts = { isActive: (x: number) => x === 12, mustShow: (x: number) => x === 14 };
+  const before = splitRecent(list, { ...opts, limit: RAIL_RECENT });
+  const after = splitRecent(list, { ...opts, limit: 10 });
+  const added = before.hidden - after.hidden;
+  check("the pinned-row delta matches the rows actually revealed", added === after.shown.length - before.shown.length,
+    JSON.stringify({ added, before: before.shown.length, after: after.shown.length }));
+  check("the pinned approval survives the wider window", before.shown.includes(14) && after.shown.includes(14),
+    JSON.stringify({ before: before.shown, after: after.shown }));
 }
 
 // ---- the limit itself ----------------------------------------------------------------------

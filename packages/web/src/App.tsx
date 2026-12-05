@@ -28,7 +28,7 @@ const PANEL_MAX_KEY = "hermes-studio.panel-maximized";
 import { MIN_CHAT, usePaneWidth } from "./paneWidth";
 import { onOpenLocalFile, openLocalFile } from "./fileBus";
 import { diffLines, mergeChanges, type DiffLine, type FileChange, type ToolChange } from "./changes";
-import { delegationColor, groupByStage, MAIN_BOT_GROUP, RAIL_RECENT, railRows, splitRecent } from "./rail";
+import { delegationColor, groupByStage, MAIN_BOT_GROUP, nextRailLimit, RAIL_ALL, RAIL_LIMIT_MAX, RAIL_RECENT, railRows, splitRecent } from "./rail";
 import {
   backspaceToken, caretInsideToken, insertToken, mentionChoices, mentionWorkspaces, stripToken,
   tokenIntact, tokenText, type MentionChoice, type MentionToken,
@@ -908,9 +908,25 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
     } catch { return {}; }
   };
   const [closed, setClosed] = useState<Record<string, boolean>>(() => readFoldStore(RAIL_CLOSED_KEY));
-  // Which directory groups the operator unrolled past RAIL_RECENT. Persisted too — it is the same
-  // kind of preference, and losing it silently re-hides sessions the operator had chosen to see.
-  const [more, setMore] = useState<Record<string, boolean>>(() => readFoldStore(RAIL_MORE_KEY));
+  // Each group remembers an ABSOLUTE display limit, not a boolean: 0 = the default five,
+  // 10/20/40/80/100 = one or more incremental unrolls, -1 = the legacy "show everything" value.
+  // Persisted as a layout preference — a reload, a session switch or a new turn never resets it.
+  const readMoreStore = (): Record<string, number> => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(RAIL_MORE_KEY) ?? "{}") as unknown;
+      if (!raw || typeof raw !== "object") return {};
+      const out: Record<string, number> = {};
+      for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+        if (v === true) out[k] = RAIL_ALL;               // old boolean: keep the unrolled intent
+        else if (v === false || v == null) out[k] = 0;
+        else if (typeof v === "number" && Number.isFinite(v)) {
+          out[k] = v === RAIL_ALL ? RAIL_ALL : Math.min(RAIL_LIMIT_MAX, Math.max(0, Math.floor(v)));
+        }
+      }
+      return out;
+    } catch { return {}; }
+  };
+  const [more, setMore] = useState<Record<string, number>>(() => readMoreStore());
   useEffect(() => {
     try { localStorage.setItem(RAIL_CLOSED_KEY, JSON.stringify(closed)); } catch { /* private mode: folding just won't stick */ }
   }, [closed]);
@@ -1205,16 +1221,26 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
   // keeps its flag forever (AionUi prunes its expansion state the same way). Guarded on a NON-EMPTY
   // list: at first paint the sessions have not arrived yet, and pruning against "nothing" would wipe
   // the operator's layout on every single reload.
+  // Wait until the first session snapshot has arrived before pruning. A reload briefly renders a
+  // snapshot with other groups (or none) while the REST list is still in flight; pruning on that
+  // intermediate shape silently dropped a persisted per-group limit (caught by the E2E sweep).
+  // The grace period only gates the FIRST prune of a page — later group changes prune immediately.
+  const [railReady, setRailReady] = useState(false);
+  useEffect(() => {
+    if (railReady || conn !== "online") return;
+    const t = window.setTimeout(() => setRailReady(true), 5000);
+    return () => window.clearTimeout(t);
+  }, [conn, railReady]);
   const foldPaths = useMemo(() => new Set([...groups, ...archivedGroups].map((g) => g.path)), [groups, archivedGroups]);
   useEffect(() => {
-    if (!foldPaths.size) return;
-    const keep = (o: Record<string, boolean>): Record<string, boolean> => {
+    if (!railReady || !foldPaths.size) return;
+    const keep = <T,>(o: Record<string, T>): Record<string, T> => {
       const entries = Object.entries(o).filter(([k]) => foldPaths.has(k.replace(/^(ws|arch):/, "")));
       return entries.length === Object.keys(o).length ? o : Object.fromEntries(entries);
     };
     setClosed(keep);
     setMore(keep);
-  }, [foldPaths]);
+  }, [foldPaths, railReady]);
 
   /** Render one section's directory list. `ns` namespaces the fold keys, so the SAME directory path
    *  can be open in 工作空间 and folded in 已归档 without the two fighting over one flag. */
@@ -1235,15 +1261,22 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
         // The rule itself lives in `rail.ts` (with its own suite). No group is exempt any more: the
         // group you are working in folds like every other one, and the row you are IN is pinned
         // inside that limit instead — the conversation never disappears, the list still stops at N.
-        const { shown, hidden } = splitRecent(g.items, {
+        const moreLimit = more[key] ?? 0;
+        const splitWith = (limit: number) => splitRecent(g.items, {
           searching: Boolean(needle),
           isActive: (i) => i.s.id === activeId,
           // A row with a request waiting for the operator must not fold away: this badges it (`⚿ N`)
           // and it is the way in to the conversation holding it — the dialog only draws the ACTIVE
           // session's request, so a hidden row is a request nothing on screen announces.
           mustShow: (i) => Boolean(cockpit.byId.get(i.s.id)?.perms.length),
-          expanded: Boolean(more[key]),
+          limit,
         });
+        const { shown, hidden } = splitWith(moreLimit === 0 ? RAIL_RECENT : moreLimit);
+        // The label counts rows this click will ACTUALLY add: pinned active/approval rows occupy
+        // slots inside the new limit, so `g.items.length - RAIL_RECENT` would overstate it.
+        const nextLimit = nextRailLimit(moreLimit);
+        const nextHidden = hidden > 0 && moreLimit >= 0 ? splitWith(nextLimit).hidden : hidden;
+        const added = Math.max(0, hidden - nextHidden);
         return (
           <div className={`rail-group ${isMain ? "rail-main-bot" : ""}`} key={g.path}>
             {isMain ? null : (
@@ -1475,21 +1508,37 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
                 ))}
               </div>
             ) : null}
-            {/* 「展开其余 N 条」 — the tail of this workspace, one click away. Rendered only when
-                something is actually hidden (and never while a search is filtering: that view
-                claims to show every match). */}
-            {isOpen && !needle && g.items.length > RAIL_RECENT && (
-              <button
-                type="button"
-                className={`rail-more ${more[key] ? "open" : ""}`}
-                onClick={() => setMore((mm) => ({ ...mm, [key]: !mm[key] }))}
-                aria-expanded={Boolean(more[key])}
-                title={more[key] ? "只显示最近几个" : `展开${isStageGroup ? "这个标签" : "这个工作空间"}里其余的 ${g.items.length - RAIL_RECENT} 个会话`}
-              >
-                <IconChevronRight size={10} className={`rail-more-chev ${more[key] ? "open" : ""}`} />
-                {more[key] ? "收起" : `展开其余 ${g.items.length - RAIL_RECENT} 条`}
-              </button>
-            )}
+            {/* Incremental unroll: one click adds one doubling step, never the whole group at once.
+                A small 收起 companion resets to five once any step has been taken. Hidden during
+                search — a search view claims to show every match. */}
+            {(() => {
+              const open = moreLimit !== 0;
+              const canGrow = hidden > 0 && moreLimit >= 0 && moreLimit < RAIL_LIMIT_MAX;
+              if (needle || (!canGrow && !open)) return null;
+              return (
+                <div className="rail-more-row">
+                  <button
+                    type="button"
+                    className={`rail-more ${open ? "open" : ""}`}
+                    onClick={() => setMore((mm) => ({ ...mm, [key]: canGrow ? nextLimit : 0 }))}
+                    aria-expanded={open}
+                    title={canGrow
+                      ? `再显示 ${added} 条（最多 ${RAIL_LIMIT_MAX} 条）`
+                      : "只显示最近 5 条"}
+                  >
+                    <IconChevronRight size={10} className={`rail-more-chev ${open ? "open" : ""}`} />
+                    {canGrow
+                      ? (added > 0 ? `再显示 ${added} 条` : "展开更多")
+                      : (moreLimit >= RAIL_LIMIT_MAX ? "已到上限 · 收起" : "收起")}
+                  </button>
+                  {canGrow && open && (
+                    <button type="button" className="rail-fold"
+                      title="只显示最近 5 条"
+                      onClick={() => setMore((mm) => ({ ...mm, [key]: 0 }))}>收起</button>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         );
     });

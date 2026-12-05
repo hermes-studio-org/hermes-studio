@@ -1571,7 +1571,9 @@ code.inline {
   .sidebar.compact .rail-group-name,
   .sidebar.compact .rail-group-count,
   .sidebar.compact .group-add,
+  .sidebar.compact .rail-more-row,
   .sidebar.compact .rail-more,
+  .sidebar.compact .rail-fold,
   .sidebar.compact .session-item .title,
   .sidebar.compact .session-item .rail-at,
   .sidebar.compact .session-item .badge,
@@ -2627,10 +2629,18 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
 .rail-main-create svg { color: #e8b544; flex: none; }
 .rail-group-body { padding-left: 28px; }
 /* 「展开其余 N 条」 — inset like a session row so it reads as the group's own tail, not a new one. */
+.rail-more-row {
+  display: flex; align-items: center; gap: 6px; width: calc(100% - 28px); margin: 1px 0 4px 28px;
+}
 .rail-more {
-  display: flex; align-items: center; gap: 5px; width: calc(100% - 28px); margin: 1px 0 4px 28px;
-  padding: 3px 6px; background: transparent; border: none; border-radius: 6px; cursor: pointer;
+  display: flex; align-items: center; gap: 5px; flex: 1 1 auto; min-width: 0; padding: 3px 6px;
+  background: transparent; border: none; border-radius: 6px; cursor: pointer;
   color: var(--text-dim); font-family: inherit; font-size: 11px; text-align: left;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.rail-fold {
+  flex: 0 0 auto; padding: 3px 4px; background: transparent; border: none; border-radius: 5px;
+  color: var(--text-dim); font-family: inherit; font-size: 10px; cursor: pointer; white-space: nowrap;
 }
 .rail-more:hover { background: var(--bg-raised); color: var(--text); }
 .rail-more-chev { transition: transform 0.12s ease; opacity: 0.7; }

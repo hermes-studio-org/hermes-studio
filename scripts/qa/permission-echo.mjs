@@ -334,7 +334,7 @@ const fold = await ev(`(() => {
            more: (group.querySelector('.rail-more') || {}).innerText ?? null };
 })()`);
 check("the group really holds more sessions than it shows (something IS folded)",
-  /展开其余/.test(fold.more ?? ""), JSON.stringify(fold));
+  /再显示/.test(fold.more ?? ""), JSON.stringify(fold));
 check("…and the row holding a request is on screen anyway, badged", Boolean(rowC) && rowC.badge === "⚿ 1", JSON.stringify(rowC));
 check("…while that group still shows only its newest five rows", fold.rows === 5, JSON.stringify(fold));
 
