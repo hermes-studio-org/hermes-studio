@@ -17,6 +17,7 @@ import { NotifySettings } from "./NotifySettings";
 import { TrustCard } from "./TrustCard";
 import { WebNotifySettings } from "./WebNotifySettings";
 import { BackendsPanel } from "./BackendsPanel";
+import { SkillsPage } from "./SkillsPage";
 import { getBedLevel, loadSfx, playCut, previewBed, previewWork, setBedLevel, sfxStatus, unlockAudio as unlockSfxAudio } from "./sfx";
 import {
   dictation, forgetVoiceCorrection, getVoicePrefs, loadVoiceCaps, NO_CAPS, playBlob, unlockAudio, useDictation,
@@ -58,6 +59,13 @@ const SET_NAV: { id: string; label: string; hint: string; items: { anchor: strin
       { anchor: "set-webnotify", label: "网页通知（这台设备）" },
       { anchor: "set-notify", label: "手机通知（Android 伴侣）" },
       { anchor: "set-roots", label: "根证书（自签 HTTPS）" },
+    ],
+  },
+  {
+    id: "skills", label: "技能", hint: "Hermes 全局技能（作用域 / 使用次数 / 来源）",
+    items: [
+      { anchor: "set-skills", label: "技能清单" },
+      { anchor: "set-skills-usage", label: "用量统计" },
     ],
   },
   {
@@ -1821,6 +1829,9 @@ export function SettingsPage({ onClose, sessionId }: { onClose: () => void; sess
             </div>
           </div>
         </section>
+
+        {/* ---------- 技能：Hermes 全局技能页（v0.41.0 B） ---------- */}
+        <SkillsPage />
 
         <div className="set-actions">
           <button className="set-save" onClick={() => void save()} disabled={busy === "save" || !dirty}>

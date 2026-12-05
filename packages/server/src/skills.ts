@@ -1,0 +1,603 @@
+// Skills page — server side. v0.41.0 requirement B.
+//
+// The MERGE is Hermes' own: `skills-catalog.py` runs in a fresh Hermes process and asks
+// `tools.skills_tool._skill_catalog()` (project → local → create_dir → external, with
+// shadow/ambiguous resolution). This module never re-implements that merge. It only
+// decorates the merged catalog with `.usage.json`, sorts it, checks scopes/paths and
+// performs backed-up writes. Nothing here reads a collection of skill directories by
+// itself except when the caller explicitly injects a catalog fixture (QA only).
+import fs from "node:fs";
+import path from "node:path";
+import { homedir } from "node:os";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import YAML from "yaml";
+
+export class SkillsError extends Error {
+  status: number;
+  code: string;
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.name = "SkillsError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export interface SkillScope {
+  /** HERMES_HOME the operator's browser asked for (the data root). */
+  home: string;
+  /** Hermes profile; `default` is the home itself. */
+  profile: string;
+  /** Effective root: `<home>` or `<home>/profiles/<profile>`. */
+  root: string;
+  skillsRoot: string;
+  configPath: string;
+  usagePath: string;
+  /** What the page must show loudly: choosing the wrong profile shows someone else's skills. */
+  label: string;
+}
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const HELPER = path.join(HERE, "skills-catalog.py");
+
+/** Resolve the scope from the request. Never fall through to an inherited HERMES_HOME
+ *  silently: the page labels exactly which home+profile it is showing. */
+export function resolveScope(input: {
+  home?: string | null;
+  profile?: string | null;
+  env?: NodeJS.ProcessEnv;
+}): SkillScope {
+  const env = input.env ?? process.env;
+  const rawHome = String(input.home ?? "").trim();
+  let home: string;
+  if (rawHome) {
+    if (!path.isAbsolute(rawHome)) throw new SkillsError(400, "bad_home", "home must be an absolute path");
+    if (rawHome.split(path.sep).includes("..")) throw new SkillsError(400, "bad_home", "home must not contain '..'");
+    home = path.resolve(rawHome);
+  } else {
+    const seed = String(env.HERMES_STUDIO_HERMES_HOME ?? env.HERMES_HOME ?? "").trim();
+    home = seed && path.isAbsolute(seed) ? path.resolve(seed) : path.join(homedir(), ".hermes");
+  }
+  const profile = String(input.profile ?? "default").trim() || "default";
+  if (profile === ".." || profile.includes("/") || profile.includes("\\")) {
+    throw new SkillsError(400, "bad_profile", "profile must be a single name");
+  }
+  const root = profile === "default" ? home : path.join(home, "profiles", profile);
+  return {
+    home, profile, root,
+    skillsRoot: path.join(root, "skills"),
+    configPath: path.join(root, "config.yaml"),
+    usagePath: path.join(root, "skills", ".usage.json"),
+    label: `${home} · ${profile}`,
+  };
+}
+
+export interface UsageEntry {
+  use_count: number;
+  last_used_at?: string | number | null;
+  locked?: boolean;
+  pinned?: boolean;
+}
+
+export type UsageMap = Record<string, UsageEntry>;
+
+/** Raw Hermes usage reader. `.usage.json` has use/view/patch; only `use_count` is
+ *  promoted into our rows. A corrupt file is an explicit error, not an empty list. */
+export function readUsage(usagePath: string): UsageMap {
+  if (!fs.existsSync(usagePath)) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fs.readFileSync(usagePath, "utf8"));
+  } catch (e) {
+    throw new SkillsError(500, "usage_unreadable", `cannot read ${usagePath}: ${(e as Error).message}`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new SkillsError(500, "usage_unreadable", `${usagePath} is not a JSON object`);
+  }
+  const out: UsageMap = {};
+  for (const [name, value] of Object.entries(parsed as Record<string, unknown>)) {
+    const rec = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+    out[name] = {
+      use_count: Number.isFinite(Number(rec.use_count)) ? Number(rec.use_count) : 0,
+      last_used_at: (rec.last_used_at ?? null) as UsageEntry["last_used_at"],
+      locked: Boolean(rec.locked),
+      pinned: Boolean(rec.pinned),
+    };
+  }
+  return out;
+}
+
+export interface CatalogSkill {
+  name: string;
+  declaredName?: string;
+  description?: string;
+  category?: string | null;
+  source?: string;
+  tier?: string;
+  status?: string;
+  disabled?: boolean;
+  locked?: boolean;
+  pinned?: boolean;
+  path?: string | null;
+  root?: string | null;
+  sourcePath?: string | null;
+}
+
+export interface SkillRow {
+  name: string;
+  description: string;
+  category: string;
+  /** hub / bundled / external / agent / local / project — from Hermes' own metadata. */
+  source: string;
+  tier: string;
+  status: string;
+  disabled: boolean;
+  locked: boolean;
+  pinned: boolean;
+  /** THE usage number. view_count and patch_count are deliberately not part of a row. */
+  useCount: number;
+  /** epoch ms, derived only from Hermes' `last_used_at`. */
+  lastUsedAt: number;
+  path: string | null;
+  root: string | null;
+  sourcePath: string | null;
+}
+
+function timeOf(value: unknown): number {
+  if (value === null || value === undefined || value === "") return 0;
+  if (typeof value === "number" && Number.isFinite(value)) return value < 1e12 ? value * 1000 : value;
+  const t = Date.parse(String(value));
+  return Number.isFinite(t) ? t : 0;
+}
+
+/** Decorate Hermes' merged catalog. `usage` contributes `use_count` only. */
+export function decorateSkills(catalog: CatalogSkill[], usage: UsageMap): SkillRow[] {
+  return catalog.map((s) => {
+    const key = s.declaredName || s.name;
+    const u = usage[key] ?? usage[s.name] ?? { use_count: 0 };
+    return {
+      name: s.name,
+      description: s.description ?? "",
+      category: s.category ?? "",
+      source: s.source ?? "local",
+      tier: s.tier ?? "local",
+      status: s.status ?? "",
+      disabled: Boolean(s.disabled),
+      locked: Boolean(s.locked) || Boolean(u.locked),
+      pinned: Boolean(s.pinned) || Boolean(u.pinned),
+      useCount: Number.isFinite(u.use_count) ? u.use_count : 0,
+      lastUsedAt: timeOf(u.last_used_at),
+      path: s.path ?? null,
+      root: s.root ?? null,
+      sourcePath: s.sourcePath ?? null,
+    };
+  });
+}
+
+export type SortMode = "usage" | "name" | "recent";
+
+/** Sort happens in the render layer over the ONE payload; no extra request per filter. */
+export function sortSkills(rows: SkillRow[], mode: SortMode): SkillRow[] {
+  const copy = [...rows];
+  if (mode === "name") return copy.sort((a, b) => a.name.localeCompare(b.name));
+  if (mode === "recent") return copy.sort((a, b) => b.lastUsedAt - a.lastUsedAt || a.name.localeCompare(b.name));
+  // DEFAULT. Never substitute view_count/patch_count here — that is the whole feature.
+  return copy.sort((a, b) => b.useCount - a.useCount || a.name.localeCompare(b.name));
+}
+
+export interface ExternalDirEntry {
+  raw: string;
+  expanded: string;
+  exists: boolean;
+  isDir: boolean;
+  duplicate: boolean;
+  /** The three anomalies the brief requires spelled out, not silently skipped. */
+  issue: "missing" | "notdir" | "duplicate" | null;
+  fromEnv?: boolean;
+}
+
+function expandPath(raw: string, home: string): string {
+  let out = raw.trim();
+  if (out === "~") out = home;
+  else if (out.startsWith("~/")) out = path.join(home, out.slice(2));
+  out = out.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_m, k: string) => process.env[k] ?? "");
+  return path.isAbsolute(out) ? path.resolve(out) : path.resolve(home, out);
+}
+
+/** Compare the CONFIGURED paths with the paths that actually take effect.
+ *  Three distinct anomalies: nonexistent / not a directory / duplicate of local (or of
+ *  an earlier entry). */
+export function inspectExternalDirs(
+  configured: string[],
+  scope: SkillScope,
+  effective: string[] = [],
+): ExternalDirEntry[] {
+  const seen = new Set<string>();
+  const localReal = (() => { try { return fs.realpathSync(scope.skillsRoot); } catch { return path.resolve(scope.skillsRoot); } })();
+  seen.add(localReal);
+  const all: { raw: string; fromEnv?: boolean }[] = configured.map((r) => ({ raw: String(r) }));
+  for (const d of effective) if (!all.some((e) => expandPath(e.raw, scope.home) === d)) all.push({ raw: d, fromEnv: true });
+
+  return all.map(({ raw, fromEnv }) => {
+    const expanded = expandPath(raw, scope.home);
+    let exists = false;
+    let isDir = false;
+    let real = expanded;
+    try {
+      const st = fs.statSync(expanded);
+      exists = true;
+      isDir = st.isDirectory();
+      real = fs.realpathSync(expanded);
+    } catch { /* reported below, never swallowed */ }
+    const duplicate = seen.has(real);
+    if (!duplicate) seen.add(real);
+    const issue: ExternalDirEntry["issue"] = duplicate ? "duplicate" : !exists ? "missing" : !isDir ? "notdir" : null;
+    return { raw, expanded, exists, isDir, duplicate, issue, ...(fromEnv ? { fromEnv: true } : {}) };
+  });
+}
+
+/** realpath containment for EVERY skill file read or edit. A symlink out of the
+ *  allowed root is a 403, not a resolved path. */
+export function assertWithinRoot(root: string, candidate: string): string {
+  let realRoot: string;
+  let realCandidate: string;
+  try {
+    realRoot = fs.realpathSync(root);
+  } catch (e) {
+    throw new SkillsError(400, "root_missing", `skill root does not exist: ${root} (${(e as Error).message})`);
+  }
+  try {
+    realCandidate = fs.realpathSync(candidate);
+  } catch (e) {
+    throw new SkillsError(404, "not_found", `path does not exist: ${candidate} (${(e as Error).message})`);
+  }
+  if (realCandidate !== realRoot && !realCandidate.startsWith(realRoot + path.sep)) {
+    throw new SkillsError(403, "escape", `path escapes the skill root: ${candidate}`);
+  }
+  return realCandidate;
+}
+
+export interface SkillFileEntry { path: string; name: string; isDir: boolean; }
+
+/** scripts/references/templates/assets tree, with realpath checks on every entry. */
+export function listSkillFiles(skillDir: string, limit = 300): SkillFileEntry[] {
+  const safeRoot = assertWithinRoot(skillDir, skillDir);
+  const out: SkillFileEntry[] = [];
+  const wanted = new Set(["scripts", "references", "templates", "assets"]);
+  for (const name of wanted) {
+    const dir = path.join(safeRoot, name);
+    if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) continue;
+    const stack: { dir: string; prefix: string }[] = [{ dir, prefix: name }];
+    while (stack.length && out.length < limit) {
+      const cur = stack.pop()!;
+      for (const ent of fs.readdirSync(cur.dir, { withFileTypes: true })) {
+        const full = path.join(cur.dir, ent.name);
+        let st: fs.Stats;
+        try { st = fs.lstatSync(full); } catch { continue; }
+        if (st.isSymbolicLink()) {
+          // Resolve, but refuse anything outside the skill directory.
+          assertWithinRoot(safeRoot, full);
+        }
+        const rel = `${cur.prefix}/${ent.name}`;
+        const isDir = st.isDirectory() || (st.isSymbolicLink() && fs.statSync(full).isDirectory());
+        out.push({ path: rel, name: ent.name, isDir });
+        if (isDir && out.length < limit) stack.push({ dir: full, prefix: rel });
+      }
+    }
+  }
+  return out;
+}
+
+function readCatalogFixture(file: string): CatalogEnvelope {
+  const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as CatalogEnvelope;
+  if (!parsed || !Array.isArray(parsed.skills)) throw new SkillsError(500, "fixture_bad", `${file} has no skills[]`);
+  return parsed;
+}
+
+export interface CatalogEnvelope {
+  ok?: boolean;
+  error?: string;
+  home?: string;
+  skillsDir?: string;
+  skills: CatalogSkill[];
+  externalDirs?: string[];
+  createDir?: string | null;
+  counts?: Record<string, number>;
+}
+
+let runtimeCache: { python: string; root: string } | null = null;
+
+function hermesRuntime(env: NodeJS.ProcessEnv): { python: string; root: string } {
+  if (runtimeCache) return runtimeCache;
+  const fromEnvPython = String(env.AGENTUS_SKILLS_PYTHON ?? "").trim();
+  const fromEnvRoot = String(env.AGENTUS_SKILLS_HERMES_ROOT ?? "").trim();
+  if (fromEnvPython && fromEnvRoot) return (runtimeCache = { python: fromEnvPython, root: fromEnvRoot });
+  const cmd = String(env.AGENTUS_HERMES_CMD ?? "hermes").trim() || "hermes";
+  const out = execFileSync(cmd, ["--print-runtime-command"], {
+    encoding: "utf8", timeout: 20_000, stdio: ["ignore", "pipe", "pipe"],
+  });
+  const argv = JSON.parse(out) as string[];
+  const python = argv[0];
+  const code = argv.find((a) => a.includes("sys.path.insert")) ?? "";
+  const root = /sys\.path\.insert\(0,\s*['"]([^'"]+)['"]\)/.exec(code)?.[1] ?? fromEnvRoot;
+  if (!python || !root) throw new SkillsError(502, "runtime_unknown", "cannot resolve the Hermes runtime");
+  return (runtimeCache = { python, root });
+}
+
+/** One merged catalog from Hermes itself. Fixture injection is QA-only. */
+export function loadCatalog(scope: SkillScope, env: NodeJS.ProcessEnv = process.env): CatalogEnvelope {
+  const fixture = String(env.AGENTUS_SKILLS_CATALOG_FIXTURE ?? "").trim();
+  if (fixture) return readCatalogFixture(fixture);
+  const { python, root } = hermesRuntime(env);
+  let stdout: string;
+  try {
+    stdout = execFileSync(python, [HELPER], {
+      env: {
+        ...env,
+        HERMES_HOME: scope.root,
+        PYTHONPATH: [root, env.PYTHONPATH].filter(Boolean).join(path.delimiter),
+      },
+      encoding: "utf8", timeout: 25_000, maxBuffer: 8 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (e) {
+    const err = e as { stderr?: Buffer | string; message?: string };
+    throw new SkillsError(502, "catalog_failed", `Hermes catalog failed: ${String(err.stderr ?? err.message ?? e).slice(0, 500)}`);
+  }
+  let result: CatalogEnvelope;
+  try { result = JSON.parse(stdout) as CatalogEnvelope; }
+  catch { throw new SkillsError(502, "catalog_failed", "Hermes catalog returned non-JSON"); }
+  if (!result.ok) throw new SkillsError(502, "catalog_failed", result.error ?? "unknown catalog error");
+  return result;
+}
+
+/** Back up BEFORE writing. Both files this page can write (config.yaml / .usage.json)
+ *  get a timestamped sibling so a bad edit is one `mv` away from undone. */
+export function backupFile(file: string, stamp = Date.now()): string {
+  if (!fs.existsSync(file)) return "";
+  const backup = `${file}.bak.${stamp}`;
+  fs.copyFileSync(file, backup);
+  return backup;
+}
+
+function configDocument(configPath: string): YAML.Document {
+  if (!fs.existsSync(configPath)) return YAML.parseDocument("{}");
+  try { return YAML.parseDocument(fs.readFileSync(configPath, "utf8")); }
+  catch (e) { throw new SkillsError(500, "config_unreadable", `cannot read ${configPath}: ${(e as Error).message}`); }
+}
+
+function saveConfig(configPath: string, doc: YAML.Document): void {
+  fs.mkdirSync(path.dirname(configPath), { recursive: true });
+  fs.writeFileSync(configPath, doc.toString({ lineWidth: 0 }), { mode: 0o600 });
+}
+
+function readConfig(configPath: string): Record<string, unknown> {
+  if (!fs.existsSync(configPath)) return {};
+  try {
+    const doc = YAML.parse(fs.readFileSync(configPath, "utf8"));
+    return doc && typeof doc === "object" && !Array.isArray(doc) ? doc as Record<string, unknown> : {};
+  } catch (e) { throw new SkillsError(500, "config_unreadable", `cannot read ${configPath}: ${(e as Error).message}`); }
+}
+
+function writeUsage(scope: SkillScope, usage: Record<string, unknown>): void {
+  fs.mkdirSync(scope.skillsRoot, { recursive: true });
+  fs.writeFileSync(scope.usagePath, JSON.stringify(usage, null, 2) + "\n", { mode: 0o600 });
+}
+
+function findSkill(scope: SkillScope, name: string, env: NodeJS.ProcessEnv): { row: SkillRow; scope: SkillScope } {
+  const cat = loadCatalog(scope, env);
+  const row = decorateSkills(cat.skills, readUsage(scope.usagePath)).find((s) => s.name === name || s.name === name.replace(/:/g, "/"));
+  if (!row) throw new SkillsError(404, "skill_not_found", `skill not found in this scope: ${name}`);
+  return { row, scope };
+}
+
+function confirmOf(body: Record<string, unknown>, expected: string, present: boolean): void {
+  if (!present || String(body.confirm ?? "") !== expected) {
+    throw new SkillsError(400, "confirm_required", `write refused: pass confirm="${expected}"`);
+  }
+}
+
+export interface SkillsPayload {
+  scope: { home: string; profile: string; root: string; label: string };
+  skills: SkillRow[];
+  categories: { name: string; count: number }[];
+  sources: { name: string; count: number }[];
+  externalDirs: ExternalDirEntry[];
+  errors: string[];
+}
+
+export function listPayload(scope: SkillScope, env: NodeJS.ProcessEnv = process.env): SkillsPayload {
+  const cat = loadCatalog(scope, env);
+  const usage = readUsage(scope.usagePath);
+  const rows = sortSkills(decorateSkills(cat.skills, usage), "usage");
+  const cfg = readConfig(scope.configPath);
+  const skillsCfg = cfg.skills && typeof cfg.skills === "object" && !Array.isArray(cfg.skills)
+    ? cfg.skills as Record<string, unknown> : {};
+  const rawDirs = Array.isArray(skillsCfg.external_dirs)
+    ? skillsCfg.external_dirs.map(String)
+    : typeof skillsCfg.external_dirs === "string" && skillsCfg.external_dirs.trim()
+      ? [skillsCfg.external_dirs] : [];
+  const errors: string[] = [];
+  if (!fs.existsSync(scope.usagePath)) errors.push(`.usage.json not found at ${scope.usagePath} — usage counts are 0`);
+  return {
+    scope: { home: scope.home, profile: scope.profile, root: scope.root, label: scope.label },
+    skills: rows,
+    categories: Object.entries(rows.reduce<Record<string, number>>((m, r) => {
+      const k = r.category || "(general)"; m[k] = (m[k] ?? 0) + 1; return m;
+    }, {})).map(([name, count]) => ({ name, count })).sort((a, b) => a.name.localeCompare(b.name)),
+    sources: Object.entries(rows.reduce<Record<string, number>>((m, r) => {
+      m[r.source] = (m[r.source] ?? 0) + 1; return m;
+    }, {})).map(([name, count]) => ({ name, count })).sort((a, b) => a.name.localeCompare(b.name)),
+    externalDirs: inspectExternalDirs(rawDirs, scope, cat.externalDirs ?? []),
+    errors,
+  };
+}
+
+export interface UsagePayload {
+  scope: { home: string; profile: string; label: string };
+  usage: Record<string, { useCount: number; lastUsedAt: number }>;
+  top: SkillRow[];
+  byDay: { date: string; count: number }[];
+  totalUses: number;
+}
+
+export function usagePayload(scope: SkillScope, days = 7, env: NodeJS.ProcessEnv = process.env): UsagePayload {
+  const cat = loadCatalog(scope, env);
+  const rows = decorateSkills(cat.skills, readUsage(scope.usagePath));
+  const top = sortSkills(rows, "usage").slice(0, 20);
+  const since = Date.now() - Math.max(1, Math.min(365, days)) * 86_400_000;
+  const byDay = new Map<string, number>();
+  for (const r of rows) {
+    if (r.lastUsedAt >= since) {
+      const date = new Date(r.lastUsedAt).toISOString().slice(0, 10);
+      byDay.set(date, (byDay.get(date) ?? 0) + 1);
+    }
+  }
+  return {
+    scope: { home: scope.home, profile: scope.profile, label: scope.label },
+    usage: Object.fromEntries(rows.map((r) => [r.name, { useCount: r.useCount, lastUsedAt: r.lastUsedAt }])),
+    top,
+    byDay: [...byDay.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, count]) => ({ date, count })),
+    totalUses: rows.reduce((n, r) => n + r.useCount, 0),
+  };
+}
+
+/** All /api/skills* routes. Returns true when it handled the request. */
+export async function skillsApi(
+  url: URL,
+  method: string,
+  body: Record<string, unknown>,
+  send: (code: number, value: unknown) => void,
+): Promise<boolean> {
+  const p = url.pathname;
+  if (!p.startsWith("/api/skills")) return false;
+  try {
+    const q = {
+      home: url.searchParams.get("home"),
+      profile: url.searchParams.get("profile"),
+    };
+    const is = (m: string) => method === m;
+    if (p === "/api/skills" && is("GET")) {
+      return send(200, listPayload(resolveScope(q))), true;
+    }
+    if (p === "/api/skills/usage" && is("GET")) {
+      const days = Number(url.searchParams.get("days") ?? 7);
+      return send(200, usagePayload(resolveScope(q), days)), true;
+    }
+    if (p === "/api/skills/content" && is("GET")) {
+      const scope = resolveScope(q);
+      const name = String(url.searchParams.get("name") ?? "");
+      if (!name) throw new SkillsError(400, "name_required", "name is required");
+      const { row } = findSkill(scope, name, process.env);
+      if (!row.path || !row.root) throw new SkillsError(404, "not_found", "skill has no file on disk");
+      const fileParam = url.searchParams.get("file");
+      let target = row.path;
+      if (fileParam) {
+        const skillDir = path.dirname(row.path);
+        const joined = path.resolve(skillDir, fileParam);
+        if (joined !== skillDir && !joined.startsWith(skillDir + path.sep)) {
+          throw new SkillsError(400, "bad_file", "file must be relative to the skill directory");
+        }
+        target = joined;
+      }
+      const safe = assertWithinRoot(row.root, target);
+      const content = fs.readFileSync(safe, "utf8");
+      const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(content);
+      return send(200, {
+        name: row.name,
+        path: fileParam ?? "SKILL.md",
+        content,
+        frontmatter: frontmatter?.[1] ?? "",
+        markdown: frontmatter ? content.slice(frontmatter[0].length) : content,
+        files: fileParam ? [] : listSkillFiles(path.dirname(safe)),
+        source: row.source,
+        readonly: row.source !== "local" && row.source !== "agent",
+      }), true;
+    }
+    if (p === "/api/skills/toggle" && is("PUT")) {
+      const scope = resolveScope(q);
+      const name = String(body.name ?? "");
+      const enabled = Boolean(body.enabled);
+      if (!name) throw new SkillsError(400, "name_required", "name is required");
+      const backup = backupFile(scope.configPath);
+      const doc = configDocument(scope.configPath);
+      const skillsNode = doc.getIn(["skills"], true) ?? doc.createNode({});
+      doc.setIn(["skills"], skillsNode);
+      const disabledRaw = doc.getIn(["skills", "disabled"], true);
+      const disabled = new Set<string>();
+      if (Array.isArray(disabledRaw)) for (const v of disabledRaw) disabled.add(String(v));
+      else if (typeof disabledRaw === "string" && disabledRaw.trim()) {
+        try { for (const v of JSON.parse(disabledRaw) as string[]) disabled.add(String(v)); }
+        catch { disabled.add(disabledRaw.trim()); }
+      }
+      if (enabled) disabled.delete(name); else disabled.add(name);
+      doc.setIn(["skills", "disabled"], doc.createNode([...disabled]));
+      saveConfig(scope.configPath, doc);
+      return send(200, { ok: true, name, enabled, backup: Boolean(backup) }), true;
+    }
+    if (p === "/api/skills/external-dirs" && is("GET")) {
+      const scope = resolveScope(q);
+      const cfg = readConfig(scope.configPath);
+      const skillsCfg = cfg.skills && typeof cfg.skills === "object" && !Array.isArray(cfg.skills)
+        ? cfg.skills as Record<string, unknown> : {};
+      const dirs = Array.isArray(skillsCfg.external_dirs) ? skillsCfg.external_dirs.map(String) : [];
+      return send(200, { dirs, entries: inspectExternalDirs(dirs, scope) }), true;
+    }
+    if (p === "/api/skills/external-dirs" && is("PUT")) {
+      confirmOf(body, "SAVE", true);
+      const scope = resolveScope(q);
+      const dirs = Array.isArray(body.dirs) ? body.dirs.map((d) => String(d).trim()).filter(Boolean) : [];
+      const backup = backupFile(scope.configPath);
+      const doc = configDocument(scope.configPath);
+      doc.setIn(["skills"], doc.getIn(["skills"], true) ?? doc.createNode({}));
+      doc.setIn(["skills", "external_dirs"], doc.createNode([...new Set(dirs)]));
+      saveConfig(scope.configPath, doc);
+      return send(200, {
+        ok: true, dirs: [...new Set(dirs)], entries: inspectExternalDirs(dirs, scope), backup: Boolean(backup),
+      }), true;
+    }
+    if (p === "/api/skills/file" && is("PUT")) {
+      confirmOf(body, "SAVE", true);
+      const scope = resolveScope(q);
+      const name = String(body.name ?? "");
+      const { row } = findSkill(scope, name, process.env);
+      if (!row.path || !row.root) throw new SkillsError(404, "not_found", "skill has no file on disk");
+      const safe = assertWithinRoot(row.root, row.path);
+      const backup = backupFile(safe);
+      fs.writeFileSync(safe, String(body.content ?? ""), "utf8");
+      return send(200, { ok: true, name, backup: Boolean(backup) }), true;
+    }
+    if (p === "/api/skills/unlock" && is("PUT")) {
+      confirmOf(body, "UNLOCK", true);
+      const scope = resolveScope(q);
+      const name = String(body.name ?? "");
+      if (!name) throw new SkillsError(400, "name_required", "name is required");
+      const raw = fs.existsSync(scope.usagePath) ? JSON.parse(fs.readFileSync(scope.usagePath, "utf8")) as Record<string, unknown> : {};
+      const rec = raw[name] && typeof raw[name] === "object" ? raw[name] as Record<string, unknown> : {};
+      const backup = backupFile(scope.usagePath);
+      rec.locked = false;
+      raw[name] = rec;
+      writeUsage(scope, raw);
+      return send(200, { ok: true, name, backup: Boolean(backup) }), true;
+    }
+    if (p === "/api/skills" && is("DELETE")) {
+      confirmOf(body, "DELETE", true);
+      const scope = resolveScope(q);
+      const name = String(body.name ?? "");
+      const { row } = findSkill(scope, name, process.env);
+      if (!row.path || !row.root) throw new SkillsError(404, "not_found", "skill has no file on disk");
+      const skillDir = assertWithinRoot(row.root, path.dirname(row.path));
+      // Never delete outright: move into the profile's own .archive (Hermes' convention).
+      const archive = path.join(scope.skillsRoot, ".archive");
+      fs.mkdirSync(archive, { recursive: true });
+      const dest = path.join(archive, `${path.basename(skillDir)}-${Date.now()}`);
+      fs.renameSync(skillDir, dest);
+      return send(200, { ok: true, name, archivedTo: dest }), true;
+    }
+    return send(404, { error: "not_found" }), true;
+  } catch (e) {
+    if (e instanceof SkillsError) return send(e.status, { error: e.code, message: e.message }), true;
+    return send(500, { error: "internal", message: String((e as Error)?.message ?? e) }), true;
+  }
+}
