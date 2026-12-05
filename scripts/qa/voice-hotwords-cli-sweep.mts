@@ -286,6 +286,16 @@ try {
     store.appendMessage({ sessionId: sid, kind: "user", payload: { text: `热词上下文 ${i}` }, createdAt: Date.now() + i });
   }
   store.close();
+  // 显式学习现在要两次：第一次只记候选（不进词表），第二次才生效。
+  const learnedOnce = await api("/api/voice/hotwords/learn", {
+    method: "POST", body: JSON.stringify({ sessionId: sid, original: "识别成 qodercli", corrected: "kasmvnc" }),
+  });
+  const firstPass = cli(["voice-hotwords", "list", "--session", sid, "--effective"]);
+  check("a first sighting shows up as a suggestion, not as an active word",
+    learnedOnce.status === 200
+      && firstPass.doc?.data?.suggested?.some((w: any) => w.word === "kasmvnc" && w.hits === 1)
+      && !firstPass.doc?.data?.corrected?.some((w: any) => w.word === "kasmvnc"),
+    JSON.stringify({ suggested: firstPass.doc?.data?.suggested, corrected: firstPass.doc?.data?.corrected }));
   const learned = await api("/api/voice/hotwords/learn", {
     method: "POST", body: JSON.stringify({ sessionId: sid, original: "识别成 qodercli", corrected: "kasmvnc" }),
   });
@@ -293,6 +303,7 @@ try {
   check("--effective returns fixed + words[]{word,weight,origin} + dynamic + corrected + contextTurns + context",
     learned.status === 200 && Array.isArray(eff.doc?.data?.fixed) && Array.isArray(eff.doc?.data?.words)
       && Array.isArray(eff.doc?.data?.dynamic) && Array.isArray(eff.doc?.data?.corrected)
+      && Array.isArray(eff.doc?.data?.suggested)
       && typeof eff.doc?.data?.contextTurns === "number"
       && Array.isArray(eff.doc?.data?.context) && eff.doc?.data?.contextTurns >= 3
       && eff.doc?.data?.words?.some((w: any) => w.origin === "fixed")

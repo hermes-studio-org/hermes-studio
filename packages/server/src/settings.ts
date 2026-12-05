@@ -31,6 +31,9 @@ export interface CorrectedHotword {
   sessionId?: string;
   createdAt: number;
   hits: number;
+  /** "suggested" = seen once and deliberately kept OUT of the ASR vocabulary until it repeats;
+   *  missing means "learned" (entries written before the two-hit gate existed are in use already). */
+  status?: "suggested" | "learned";
 }
 
 export interface VoiceSettings {

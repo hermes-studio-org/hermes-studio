@@ -28,3 +28,4 @@ scripts/qa/product-sfx/
 scripts/qa/oss-sfx/
 scripts/qa/cut-*.wav
 scripts/qa/think-final.m4a
+*.tsbuildinfo

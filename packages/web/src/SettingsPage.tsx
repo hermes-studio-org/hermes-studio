@@ -146,7 +146,7 @@ interface HotwordList {
   fixed: number;
   dynamic: number;
   corrected?: number;
-  correctedWords?: { word: string; weight: number; origin: "corrected"; sessionId: string | null; createdAt: number; hits: number }[];
+  correctedWords?: { word: string; weight: number; origin: "corrected"; sessionId: string | null; createdAt: number; hits: number; status?: "suggested" | "learned" }[];
   /** Natural-language turns the next recognition would carry as `input.context` — the other
    *  half of the request, which used to be 0 forever (issue #21). */
   contextTurns?: number;
@@ -1558,11 +1558,17 @@ export function SettingsPage({ onClose, sessionId }: { onClose: () => void; sess
           </div>
           {(hot?.correctedWords?.length ?? 0) > 0 ? (
             <div className="set-row">
-              <label>已学纠正词</label>
+              <label>纠正学到的词</label>
               <div className="set-hot-list">
                 {hot?.correctedWords?.map((c) => (
-                  <span key={c.word} className="set-chip corrected" title={`来自 ${c.sessionId ?? "未知会话"} · ${new Date(c.createdAt).toLocaleString()} · 命中 ${c.hits}`}>
-                    {c.word}
+                  <span
+                    key={c.word}
+                    className={`set-chip corrected${c.status === "suggested" ? " pending" : ""}`}
+                    title={`来自 ${c.sessionId ?? "未知会话"} · ${new Date(c.createdAt).toLocaleString()} · 命中 ${c.hits}`
+                      + (c.status === "suggested" ? " · 候选，再纠正一次才生效" : " · 已生效")}
+                    data-status={c.status ?? "learned"}
+                  >
+                    {c.word}{c.status === "suggested" ? <i className="set-chip-tag">候选</i> : null}
                     <button
                       type="button"
                       className="set-chip-x"
@@ -1580,7 +1586,10 @@ export function SettingsPage({ onClose, sessionId }: { onClose: () => void; sess
                   </span>
                 ))}
               </div>
-              <p className="set-hint">权重固定 4。点 ✕ 只删这一条，固定词表不受影响。</p>
+              <p className="set-hint">
+                只学「你换掉的那个词」，不含你后来补上的整句。第一次只记<b>候选</b>，同一处再纠正一次才进识别词表。
+                权重固定 4，点 ✕ 只删这一条，固定词表不受影响。
+              </p>
             </div>
           ) : null}
         </section>

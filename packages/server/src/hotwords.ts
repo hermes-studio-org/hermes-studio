@@ -338,6 +338,8 @@ export function hotwordsFor(store: Store, sessionId?: string): Hotword[] {
 
   for (const c of (v.correctedHotwords ?? [])) {
     if (out.length >= limit) break;
+    // a one-off correction is a suggestion, not a fact — it stays out until it repeats
+    if (c.status === "suggested") continue;
     const key = c.word.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -363,51 +365,164 @@ export function vocabularyOf(words: Hotword[]): Record<string, number> {
   return out;
 }
 
-/** Learn from the operator editing a dictation result before sending it. The browser captures
- *  the original ASR text; the SERVER owns the diff and every word-shape rule so the web client
- *  cannot drift from the dynamic miner. */
+/** One alignment token: a whole latin word/number, or a single Chinese character. Character level is
+ *  deliberate — the old WORD_RE swallowed up to 8 Han characters as one "word", which is exactly how
+ *  an appended clause turned into a single learned term. */
+interface DiffToken {
+  text: string;
+  lower: string;
+  cjk: boolean;
+}
+
+const DIFF_TOKEN_RE = /[A-Za-z][A-Za-z0-9_+.-]*|\d+(?:[.:-]\d+)*|[一-龥]/g;
+
+function diffTokens(text: string): DiffToken[] {
+  const out: DiffToken[] = [];
+  for (const m of stripFencedCode(text).matchAll(DIFF_TOKEN_RE)) {
+    out.push({ text: m[0], lower: m[0].toLowerCase(), cjk: /[一-龥]/.test(m[0]) });
+  }
+  return out;
+}
+
+interface DiffOp {
+  kind: "same" | "sub" | "ins" | "del";
+  token?: DiffToken;
+}
+
+/** Needleman–Wunsch over tokens. A substitution costs the same as an insertion plus a deletion, so the
+ *  backtrace must prefer the diagonal on ties: the diagonal is the only thing we may learn from. */
+function alignTokens(a: DiffToken[], b: DiffToken[]): DiffOp[] {
+  const n = a.length, m = b.length;
+  const dp: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
+  for (let i = 1; i <= n; i++) dp[i][0] = i;
+  for (let j = 1; j <= m; j++) dp[0][j] = j;
+  for (let i = 1; i <= n; i++) {
+    for (let j = 1; j <= m; j++) {
+      const cost = a[i - 1].lower === b[j - 1].lower ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+    }
+  }
+  const ops: DiffOp[] = [];
+  let i = n, j = m;
+  while (i > 0 || j > 0) {
+    if (i > 0 && j > 0 && a[i - 1].lower === b[j - 1].lower && dp[i][j] === dp[i - 1][j - 1]) {
+      ops.push({ kind: "same", token: b[j - 1] }); i--; j--; continue;
+    }
+    if (i > 0 && j > 0 && dp[i][j] === dp[i - 1][j - 1] + 1) {
+      ops.push({ kind: "sub", token: b[j - 1] }); i--; j--; continue;
+    }
+    if (j > 0 && dp[i][j] === dp[i][j - 1] + 1) { ops.push({ kind: "ins", token: b[j - 1] }); j--; continue; }
+    ops.push({ kind: "del", token: a[i - 1] }); i--;
+  }
+  return ops.reverse();
+}
+
+/** What an operator's edit actually changed. Only `substitutions` may become hotwords: appending a
+ *  sentence is dictation, not a correction, and deleting text teaches nothing about spelling. */
+export interface CorrectionDiff {
+  substitutions: string[];
+  /** substitution positions whose shape was refused (generic words, paths, ids…) — reported so a
+   *  silent "learned nothing" can be told apart from "there was nothing to learn" */
+  rejected: string[];
+  insertions: string[];
+  deletions: number;
+}
+
+const phraseOf = (tokens: DiffToken[]): string =>
+  tokens.every((t) => t.cjk) ? tokens.map((t) => t.text).join("") : tokens.map((t) => t.text).join(" ");
+
+function candidateFrom(tokens: DiffToken[]): string | null {
+  if (!tokens.length) return null;
+  const text = phraseOf(tokens);
+  if (tokens.every((t) => t.cjk)) {
+    // one Han character is ambiguous; a long run is a clause, not a word
+    if (text.length < 2 || text.length > 12) return null;
+  } else if (tokens.length > 3 || text.length > 24) {
+    return null;
+  }
+  if (!passesWordFilters(text, text.toLowerCase())) return null;
+  for (const t of tokens) if (!passesWordFilters(t.text, t.lower)) return null;
+  return text;
+}
+
+/** The diff the client must not do itself: which tokens the operator replaced, which were merely
+ *  added, how many were dropped. */
+export function diffCorrection(original: string, corrected: string): CorrectionDiff {
+  const ops = alignTokens(diffTokens(original), diffTokens(corrected));
+  const substitutions: string[] = [];
+  const rejected: string[] = [];
+  const insertions: string[] = [];
+  let deletions = 0;
+  let run: DiffToken[] = [];
+  const flush = (): void => {
+    if (!run.length) return;
+    const candidate = candidateFrom(run);
+    if (candidate) substitutions.push(candidate);
+    else rejected.push(phraseOf(run));
+    run = [];
+  };
+  for (const op of ops) {
+    if (op.kind === "sub") { run.push(op.token!); continue; }
+    flush();
+    if (op.kind === "ins") insertions.push(op.token!.text);
+    else if (op.kind === "del") deletions += 1;
+  }
+  flush();
+  return { substitutions, rejected, insertions, deletions };
+}
+
+/** Learn from the operator editing a dictation result before sending it. The browser captures the
+ *  original ASR text; the SERVER owns the diff and every word-shape rule so the web client cannot
+ *  drift from the dynamic miner.
+ *
+ *  Only substitution positions are learned. A first sighting is recorded as a suggestion (hits=1) and
+ *  deliberately stays out of the recognition vocabulary; the same correction has to happen again
+ *  (hits>=2) before the word is promoted to learned. */
 export function learnFromCorrection(
   sessionId: string | undefined,
   original: string,
   corrected: string,
-): { learned: Hotword[]; skipped: string[] } {
+): { learned: Hotword[]; suggested: string[]; skipped: string[] } {
   const v = getSettings().voice;
   const before = v.correctedHotwords ?? [];
-  const originalWords = new Set(
-    [...stripFencedCode(original).matchAll(WORD_RE)].map((m) => m[0].toLowerCase()),
-  );
+  const diff = diffCorrection(original, corrected);
   const fixedLower = new Set(v.hotwords.map(parseHotword).filter(Boolean).map((h) => h!.word.toLowerCase()));
-  const correctedByLower = new Map(before.map((c) => [c.word.toLowerCase(), c]));
+  const byLower = new Map(before.map((c) => [c.word.toLowerCase(), c]));
   const learned: Hotword[] = [];
-  const skipped: string[] = [];
+  const suggested: string[] = [];
+  // everything the operator only appended is reported, never learned; refused shapes are reported
+  // too so "learned nothing" is explainable
+  const skipped: string[] = [...diff.rejected, ...diff.insertions];
   let changed = false;
 
-  for (const m of stripFencedCode(corrected).matchAll(WORD_RE)) {
-    if (learned.length >= MAX_CORRECTED_PER_UTTERANCE) break;
-    const raw = m[0];
+  for (const raw of diff.substitutions) {
+    if (learned.length + suggested.length >= MAX_CORRECTED_PER_UTTERANCE) break;
     const lower = raw.toLowerCase();
-    if (originalWords.has(lower) || fixedLower.has(lower)) continue;
-    if (!passesWordFilters(raw, lower)) { skipped.push(raw); continue; }
-    const existing = correctedByLower.get(lower);
-    if (existing) {
-      const updated: CorrectedHotword = {
-        ...existing,
-        hits: existing.hits + 1,
-        sessionId: sessionId ?? existing.sessionId,
-      };
-      correctedByLower.set(lower, updated);
-      learned.push({ word: updated.word, weight: 4, origin: "corrected" });
-      changed = true;
-      continue;
-    }
-    const entry: CorrectedHotword = { word: raw, weight: 4, sessionId, createdAt: Date.now(), hits: 1 };
-    correctedByLower.set(lower, entry);
-    learned.push({ word: raw, weight: 4, origin: "corrected" });
+    if (fixedLower.has(lower)) continue;
+    const existing = byLower.get(lower);
+    const hits = (existing?.hits ?? 0) + 1;
+    const status = hits >= 2 ? "learned" : "suggested";
+    const entry: CorrectedHotword = {
+      word: existing?.word ?? raw,
+      weight: 4,
+      sessionId: sessionId ?? existing?.sessionId,
+      createdAt: existing?.createdAt ?? Date.now(),
+      hits,
+      status,
+    };
+    byLower.set(lower, entry);
     changed = true;
+    if (status === "learned") learned.push({ word: entry.word, weight: 4, origin: "corrected" });
+    else suggested.push(entry.word);
   }
 
-  if (changed) saveSettings({ correctedHotwords: [...correctedByLower.values()].slice(-MAX_CORRECTED) });
-  return { learned, skipped };
+  if (changed) {
+    // suggestions are cheap; when the ring trims, spend the space on entries actually in use
+    const all = [...byLower.values()];
+    const ordered = [...all.filter((c) => c.status !== "suggested"), ...all.filter((c) => c.status === "suggested")];
+    saveSettings({ correctedHotwords: ordered.slice(-MAX_CORRECTED) });
+  }
+  return { learned, suggested, skipped };
 }
 
 /** Undo one learned word by name (case-insensitive). */

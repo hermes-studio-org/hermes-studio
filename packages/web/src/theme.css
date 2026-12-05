@@ -2782,6 +2782,9 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
 .set-chip.fixed { border-color: var(--accent-dim); color: var(--text); }
 .set-chip.dynamic { border-style: dashed; }
 .set-chip.corrected { border-style: dotted; border-color: var(--accent); color: var(--accent-text); }
+/* 只见过一次的纠正：记下来了，但还没进识别词表 */
+.set-chip.corrected.pending { border-color: var(--border); color: var(--fg-dim); background: transparent; }
+.set-chip-tag { margin-left: 4px; font-style: normal; font-size: 10px; opacity: .75; }
 .set-chip-x { margin-left: 6px; padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; font-size: 11px; }
 .set-chip b { color: var(--accent-text); margin-left: 4px; font-size: 10.5px; }
 .set-err {
