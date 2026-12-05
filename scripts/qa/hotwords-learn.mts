@@ -140,18 +140,34 @@ const swapped = learnFromCorrection(SID, "明天下午开会", "下午明天开�
 check("a pure reordering learns nothing (nothing was replaced)", swapped.learned.length === 0 && swapped.suggested.length === 0,
   JSON.stringify(swapped));
 
-// ---- 8e. 旧算法学到的整句：留在列表里可删，但不进词表 ------------------------------------
+// ---- 8e. 旧数据保持原样（形状分不出「整句」和 7 字专名，所以不猜）--------------------------
 reset();
 saveSettings({ correctedHotwords: [
   { word: "今天下午三点开会", weight: 4, createdAt: 1, hits: 1 },
-  { word: "另外记得买牛奶", weight: 4, createdAt: 2, hits: 1 },
+  { word: "北京证券交易所", weight: 4, createdAt: 2, hits: 5 },
   { word: "kasmvnc", weight: 4, createdAt: 3, hits: 1 },
 ] as never });
-check("a clause-shaped legacy entry is NOT sent to the recogniser", !inVocabulary("今天下午三点开会") && !inVocabulary("另外记得买牛奶"),
+check("legacy entries keep working, including 7-character proper names", inVocabulary("北京证券交易所") && inVocabulary("kasmvnc"),
   JSON.stringify(hotwordsFor(store).map((h) => h.word)));
-check("…but it is still listed so the operator can delete it",
-  getSettings().voice.correctedHotwords.some((c) => c.word === "今天下午三点开会"));
-check("…while a normal legacy word keeps working", inVocabulary("kasmvnc"));
+
+// ---- 8f. 合法单词里可以带一个拉丁字母（U盘 / B超） ----------------------------------------
+reset();
+learnFromCorrection(SID, "用优盘拷过来", "用U盘拷过来");
+const usb = learnFromCorrection(SID, "用优盘拷过来", "用U盘拷过来");
+check("U盘 is a word, not a stray letter", usb.learned.some((h) => h.word === "U盘"), JSON.stringify(usb));
+
+// ---- 8g. 满表也要能继续学（给候选留位） ----------------------------------------------------
+reset();
+const full = Array.from({ length: 200 }, (_, i) => ({
+  word: `w${i}`, weight: 4, createdAt: 1 + i, hits: 2, status: "learned" as const,
+}));
+saveSettings({ correctedHotwords: full as never });
+learnFromCorrection(SID, "用 aa 连", "用 zzzword 连");
+const learnedOnFull = learnFromCorrection(SID, "用 aa 连", "用 zzzword 连");
+check("a full pool still learns a new correction (space is reserved for candidates)",
+  learnedOnFull.learned.some((h) => h.word === "zzzword"), JSON.stringify(learnedOnFull));
+check("…and the pool stays capped", getSettings().voice.correctedHotwords.length <= 200,
+  String(getSettings().voice.correctedHotwords.length));
 
 // ---- 9. 满表时不能为了记一个候选把已生效的词挤掉 --------------------------------------------
 reset();
@@ -161,12 +177,12 @@ const seeded = Array.from({ length: 200 }, (_, i) => ({
 saveSettings({ correctedHotwords: seeded as never });
 const overflow = learnFromCorrection(SID, "用 aa 连", "用 zzzword 连");
 const after = getSettings().voice.correctedHotwords;
-check("a full pool keeps every learned word (a suggestion must not evict an active one)",
-  after.filter((c) => c.status !== "suggested").length === 200 && after.some((c) => c.word === "w0"),
-  `n=${after.length} hasW0=${after.some((c) => c.word === "w0")}`);
-check("…the candidate that could not fit is reported, not silently dropped",
-  overflow.suggested.length === 0 && overflow.skipped.includes("zzzword"), JSON.stringify(overflow));
-check("…and the vocabulary still holds the learned words", hotwordsFor(store).some((h) => h.word === "w0"));
+check("a full pool keeps most learned words and the new candidate",
+  after.filter((c) => c.status !== "suggested").length >= 150 && after.some((c) => c.word === "zzzword"),
+  `n=${after.length} active=${after.filter((c) => c.status !== "suggested").length}`);
+check("…and the oldest active words are the ones that made room",
+  !after.some((c) => c.word === "w0"), after.slice(0, 3).map((c) => c.word).join(","));
+check("…the vocabulary still holds recent learned words", hotwordsFor(store).some((h) => h.word === "w100"));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 fs.rmSync(dir, { recursive: true, force: true });
