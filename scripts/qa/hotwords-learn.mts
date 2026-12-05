@@ -118,6 +118,56 @@ check("a legacy entry without status still reaches the recogniser", inVocabulary
 forgetCorrectedHotword("旧热词");
 check("…and can still be forgotten", !inVocabulary("旧热词"));
 
+// ---- 8b. 一次发送里同一处改两次，不能把两击门槛走完 --------------------------------------
+reset();
+const twice = learnFromCorrection(SID, "用 calude 写 calude 很快", "用 claude 写 claude 很快");
+check("fixing the same typo twice in ONE send still counts once",
+  twice.learned.length === 0 && twice.suggested.includes("claude"), JSON.stringify(twice));
+check("…so it is not in the vocabulary yet", !inVocabulary("claude"));
+check("…and it appears in exactly one of the two lists", twice.suggested.filter((w) => w === "claude").length === 1
+  && !twice.learned.some((h) => h.word === "claude"), JSON.stringify(twice));
+
+// ---- 8c. 单字母/数字不是热词（"方案A" → "B"） ----------------------------------------------
+reset();
+learnFromCorrection(SID, "用方案A", "用方案B");
+learnFromCorrection(SID, "用方案A", "用方案B");
+check("a single latin character or digit is never learned", !inVocabulary("B") && !inVocabulary("4"),
+  getSettings().voice.correctedHotwords.map((c) => c.word).join(","));
+
+// ---- 8d. 换位不是纠正 ----------------------------------------------------------------
+reset();
+const swapped = learnFromCorrection(SID, "明天下午开会", "下午明天开会");
+check("a pure reordering learns nothing (nothing was replaced)", swapped.learned.length === 0 && swapped.suggested.length === 0,
+  JSON.stringify(swapped));
+
+// ---- 8e. 旧算法学到的整句：留在列表里可删，但不进词表 ------------------------------------
+reset();
+saveSettings({ correctedHotwords: [
+  { word: "今天下午三点开会", weight: 4, createdAt: 1, hits: 1 },
+  { word: "另外记得买牛奶", weight: 4, createdAt: 2, hits: 1 },
+  { word: "kasmvnc", weight: 4, createdAt: 3, hits: 1 },
+] as never });
+check("a clause-shaped legacy entry is NOT sent to the recogniser", !inVocabulary("今天下午三点开会") && !inVocabulary("另外记得买牛奶"),
+  JSON.stringify(hotwordsFor(store).map((h) => h.word)));
+check("…but it is still listed so the operator can delete it",
+  getSettings().voice.correctedHotwords.some((c) => c.word === "今天下午三点开会"));
+check("…while a normal legacy word keeps working", inVocabulary("kasmvnc"));
+
+// ---- 9. 满表时不能为了记一个候选把已生效的词挤掉 --------------------------------------------
+reset();
+const seeded = Array.from({ length: 200 }, (_, i) => ({
+  word: `w${i}`, weight: 4, createdAt: 1 + i, hits: 2, status: "learned" as const,
+}));
+saveSettings({ correctedHotwords: seeded as never });
+const overflow = learnFromCorrection(SID, "用 aa 连", "用 zzzword 连");
+const after = getSettings().voice.correctedHotwords;
+check("a full pool keeps every learned word (a suggestion must not evict an active one)",
+  after.filter((c) => c.status !== "suggested").length === 200 && after.some((c) => c.word === "w0"),
+  `n=${after.length} hasW0=${after.some((c) => c.word === "w0")}`);
+check("…the candidate that could not fit is reported, not silently dropped",
+  overflow.suggested.length === 0 && overflow.skipped.includes("zzzword"), JSON.stringify(overflow));
+check("…and the vocabulary still holds the learned words", hotwordsFor(store).some((h) => h.word === "w0"));
+
 console.log(`\n${pass} passed, ${fail} failed`);
 fs.rmSync(dir, { recursive: true, force: true });
 process.exit(fail ? 1 : 0);

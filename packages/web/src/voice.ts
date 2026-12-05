@@ -1649,6 +1649,10 @@ class Dictation {
   /** Whether this stream's relay socket ever reached OPEN — a CONNECTING socket and an OPEN one that
    *  sends nothing are different failures with different fixes. */
   #opened = false;
+  /** Whether the capture graph is really running. The socket opens BEFORE the microphone (that order
+   *  is deliberate), so a permission prompt longer than the watchdog window used to look exactly like
+   *  a dead microphone — the verdict must wait for both sides. */
+  #capturing = false;
   #ready = false;
   #watch: number | null = null;
   /** When the relay gate last opened — the watchdog only judges a window that was actually
@@ -1957,6 +1961,7 @@ class Dictation {
     this.#frames = 0;
     this.#captured = 0;
     this.#opened = false;
+    this.#capturing = false;
     this.#ready = false;
     this.#pending.length = 0;
     // The socket comes FIRST, before the source: the source starts pushing frames the moment it is
@@ -1977,11 +1982,15 @@ class Dictation {
     }
     // NOT "listening" yet: the socket may still be CONNECTING and the recogniser has not said
     // asr-ready. Claiming to listen here is what made "有波形、没反应" look like a broken microphone.
-    this.#set({ status: "connecting", engine: "stream", seconds: 0 });
+    this.#capturing = true;
+    // The socket may have said asr-ready while the permission prompt was still open (it opens first
+    // on purpose). Overwriting that with "connecting" left the page claiming to connect for the whole
+    // utterance, so no transcript was ever rendered.
+    this.#set({ status: this.#ready ? "listening" : "connecting", engine: "stream", seconds: 0 });
     this.#timer = window.setInterval(() => this.#set({ seconds: this.#state.seconds + 1 }), 1000);
-    // The silence verdict starts when the SOCKET is open (see onopen), not when the capture does:
-    // counting the handshake against the operator would blame the microphone for our relay. A socket
-    // that never opens is caught by the 3 s connect timeout + retry ladder instead.
+    // The silence verdict needs BOTH sides: an open socket (so the handshake is not counted against
+    // the operator) and a live capture (so a slow permission prompt is not read as a dead microphone).
+    this.#armWatch();
   }
 
   /** The two silences, told apart — and only while we are actually supposed to be sending.
@@ -1990,6 +1999,14 @@ class Dictation {
    *  speaks (`setRelay(false)`): during that window zero frames is the CORRECT state, so the check
    *  waits for a window in which the gate has been open for a while instead of reporting a false
    *  failure every time the agent reads a reply out loud. */
+  /** Arm the silence verdict once the socket is open AND the capture is live; re-arm otherwise.
+   *  Called from both ends because either can finish first. */
+  #armWatch(): void {
+    if (this.#watch !== null) return;
+    if (!this.#opened || !this.#capturing || !this.#streaming) return;
+    this.#watch = window.setTimeout(() => this.#watchdog(), STREAM_WATCH_MS);
+  }
+
   #watchdog(): void {
     this.#watch = null;
     if (!this.#streaming || this.#asked) return;
@@ -2052,6 +2069,10 @@ class Dictation {
   #openRelay(): void {
     if (this.#ws || !this.#streaming) return;
     const q = this.#sessionId ? `?sessionId=${encodeURIComponent(this.#sessionId)}` : "";
+    // A new socket is a NEW task upstream: the previous one's OPEN/ready state says nothing about
+    // this one, and the failure copy would otherwise only ever describe the first socket.
+    this.#opened = false;
+    this.#ready = false;
     const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/asr${q}`);
     ws.binaryType = "arraybuffer";
     this.#ws = ws;
@@ -2071,10 +2092,9 @@ class Dictation {
       this.#frames += this.#pending.length;
       for (const buf of this.#pending) ws.send(buf);
       this.#pending.length = 0;
-      // The silence verdict starts here: an OPEN socket that carries nothing is OUR failure, while a
-      // handshake still in flight is not the operator's microphone.
-      if (this.#watch !== null) window.clearTimeout(this.#watch);
-      this.#watch = window.setTimeout(() => this.#watchdog(), STREAM_WATCH_MS);
+      // An OPEN socket that carries nothing is OUR failure, while a handshake still in flight is not
+      // the operator's microphone — but the verdict also waits for the capture (see #armWatch).
+      this.#armWatch();
     };
     ws.onmessage = (ev: MessageEvent) => {
       let msg: { t?: string; text?: string; error?: string; model?: string | null };
@@ -2085,13 +2105,18 @@ class Dictation {
       }
       if (msg.t === "asr-ready") {
         this.#ready = true;
-        // Only now is the recogniser actually listening; before this the chip says 正在连接识别…
-        if (this.#streaming && !this.#asked && this.#state.status === "connecting") {
+        // The handshake usually completes while the microphone permission prompt is still open, so
+        // this must not be gated on "connecting" — that was a page stuck on 正在连接识别… for the
+        // whole utterance, with partials arriving and never rendered.
+        if (this.#streaming && !this.#asked
+          && (this.#state.status === "connecting" || this.#state.status === "requesting")) {
           this.#set({ status: "listening", engine: "stream", error: "" });
         }
         return;
       }
-      this.#ready = true;
+      // Only a transcript proves the recogniser answered; an error/done frame must not clear the
+      // "no asr-ready" verdict (see #watchdog).
+      if (msg.t === "asr-partial" || msg.t === "asr-final") this.#ready = true;
       if (msg.t === "asr-partial") this.#set({ interim: String(msg.text ?? "") });
       else if (msg.t === "asr-final") {
         this.#committed = `${this.#committed}${msg.text ?? ""}`.replace(/\s+/g, " ").trim();
@@ -2251,6 +2276,7 @@ class Dictation {
       this.#watch = null;
     }
     this.#streaming = false;
+    this.#capturing = false;
     this.#asked = false;
     this.#tries = 0;
     this.#relayError = "";

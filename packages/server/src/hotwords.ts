@@ -28,6 +28,14 @@ export interface ContextText {
   recent: boolean;
 }
 
+/** A stored "word" that is really a clause: longer than a word, or several latin words in a row.
+ *  Only used to screen entries written before the two-hit gate existed. */
+function looksLikeClause(word: string): boolean {
+  // the old miner grabbed 2..8 Han characters as one "word", so 7–8 is its clause-shaped tail
+  if (/[一-龥]/.test(word)) return word.length > 6 && !/\s/.test(word);
+  return word.trim().split(/\s+/).length > 3;
+}
+
 /** Keep explicitly learned words small and reviewable; they are global, not per-session state. */
 const MAX_CORRECTED = 200;
 const MAX_CORRECTED_PER_UTTERANCE = 3;
@@ -338,8 +346,13 @@ export function hotwordsFor(store: Store, sessionId?: string): Hotword[] {
 
   for (const c of (v.correctedHotwords ?? [])) {
     if (out.length >= limit) break;
-    // a one-off correction is a suggestion, not a fact — it stays out until it repeats
-    if (c.status === "suggested") continue;
+    // Only an entry that is either explicitly learned or predates the field may be sent: a typo'd or
+    // unknown status must fail closed, not sail past the gate.
+    if (c.status && c.status !== "learned") continue;
+    // Entries from before the two-hit gate have no status, and the old rule stored whole appended
+    // clauses ("今天下午三点开会"). Those are exactly the words this release stops learning, so a
+    // clause-shaped legacy entry is kept in the list (deletable) but not sent to the recogniser.
+    if (looksLikeClause(c.word)) continue;
     const key = c.word.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -439,6 +452,9 @@ function candidateFrom(tokens: DiffToken[]): string | null {
     if (text.length < 2 || text.length > 12) return null;
   } else if (tokens.length > 3 || text.length > 24) {
     return null;
+  } else if (tokens.some((t) => t.text.length < 2)) {
+    // a single letter/digit is ambiguous ("方案A" → "B"), the same reason one Han character is refused
+    return null;
   }
   if (!passesWordFilters(text, text.toLowerCase())) return null;
   for (const t of tokens) if (!passesWordFilters(t.text, t.lower)) return null;
@@ -487,9 +503,13 @@ export function learnFromCorrection(
   const before = v.correctedHotwords ?? [];
   const diff = diffCorrection(original, corrected);
   const fixedLower = new Set(v.hotwords.map(parseHotword).filter(Boolean).map((h) => h!.word.toLowerCase()));
+  const originalLower = new Set(diffTokens(original).map((t) => t.lower));
   const byLower = new Map(before.map((c) => [c.word.toLowerCase(), c]));
   const learned: Hotword[] = [];
   const suggested: string[] = [];
+  /** One word counts once per utterance: fixing the same typo twice in one sentence used to reach
+   *  hits=2 in a single send and skip the "see it again" gate entirely. */
+  const counted = new Set<string>();
   // everything the operator only appended is reported, never learned; refused shapes are reported
   // too so "learned nothing" is explainable
   const skipped: string[] = [...diff.rejected, ...diff.insertions];
@@ -498,7 +518,11 @@ export function learnFromCorrection(
   for (const raw of diff.substitutions) {
     if (learned.length + suggested.length >= MAX_CORRECTED_PER_UTTERANCE) break;
     const lower = raw.toLowerCase();
-    if (fixedLower.has(lower)) continue;
+    if (fixedLower.has(lower) || counted.has(lower)) continue;
+    // A pure reordering ("明天下午" → "下午明天") aligns as substitutions but corrected nothing: every
+    // token was already in the sentence, so there is no misspelling to learn.
+    if (diffTokens(raw).every((t) => originalLower.has(t.lower))) continue;
+    counted.add(lower);
     const existing = byLower.get(lower);
     const hits = (existing?.hits ?? 0) + 1;
     const status = hits >= 2 ? "learned" : "suggested";
@@ -516,13 +540,21 @@ export function learnFromCorrection(
     else suggested.push(entry.word);
   }
 
+  let kept: CorrectedHotword[] = [];
   if (changed) {
-    // suggestions are cheap; when the ring trims, spend the space on entries actually in use
+    // Suggestions are cheap; when the ring trims, spend the space on entries actually in use. The
+    // newest learned words must survive, so suggestions come FIRST and the slice keeps the tail.
     const all = [...byLower.values()];
-    const ordered = [...all.filter((c) => c.status !== "suggested"), ...all.filter((c) => c.status === "suggested")];
-    saveSettings({ correctedHotwords: ordered.slice(-MAX_CORRECTED) });
+    const ordered = [...all.filter((c) => c.status === "suggested"), ...all.filter((c) => c.status !== "suggested")];
+    kept = ordered.slice(-MAX_CORRECTED);
+    saveSettings({ correctedHotwords: kept });
   }
-  return { learned, suggested, skipped };
+  // A word counts as a suggestion only if it really landed in the store: on a full pool the new
+  // candidate is the one that waits, and saying "suggested" while dropping it would be a lie.
+  const keptLower = new Set(kept.map((c) => c.word.toLowerCase()));
+  const storedSuggested = suggested.filter((w) => keptLower.has(w.toLowerCase()));
+  const lostSuggestions = suggested.filter((w) => !keptLower.has(w.toLowerCase()));
+  return { learned, suggested: storedSuggested, skipped: [...skipped, ...lostSuggestions] };
 }
 
 /** Undo one learned word by name (case-insensitive). */

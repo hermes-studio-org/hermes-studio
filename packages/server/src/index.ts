@@ -2576,6 +2576,11 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
       if (!body || typeof body !== "object" || typeof body.original !== "string" || typeof body.corrected !== "string") {
         return send(res, 400, { error: "original and corrected must be strings" });
       }
+      // The alignment is O(n·m) and synchronous: two 10k-character strings already block the loop
+      // for ~1 s and eat hundreds of MB. One utterance is nowhere near this size.
+      if (body.original.length > 4000 || body.corrected.length > 4000) {
+        return send(res, 413, { error: "utterance too long for correction learning (max 4000 chars)" });
+      }
       const sid = typeof body.sessionId === "string" ? body.sessionId : undefined;
       const result = learnFromCorrection(sid, body.original, body.corrected);
       return send(res, 200, { ok: true, ...result });
@@ -3738,9 +3743,15 @@ asrWss.on("connection", (ws: WebSocket, _req: IncomingMessage, url: URL) => {
   let prerollBytes = 0;
   let prerollDropped = 0;
   let audioReady = false;
+  /** The operator pressed stop before the upstream task existed. Defer it: sending finish-task now
+   *  makes the vendor reject the task and throws away every buffered opening word — the exact thing
+   *  this buffering is here to save. */
+  let stopRequested = false;
   let firstPartialLogged = false;
   let frames = 0;
   let bytes = 0;
+  /** Frames actually handed to an upstream task (frames minus what the preroll cap dropped). */
+  let sent = 0;
   console.log(`[asr] open session=${sessionId ?? "-"} model=${caps.model ?? "?"}`);
   let live: ReturnType<typeof openDashscopeStream>;
   try {
@@ -3757,7 +3768,7 @@ asrWss.on("connection", (ws: WebSocket, _req: IncomingMessage, url: URL) => {
       onFinal: (text) => reply({ t: "asr-final", text }),
       onError: (error) => { console.warn(`[asr] error session=${sessionId ?? "-"} after ${Date.now() - openedAt}ms: ${error}`); reply({ t: "asr-error", error }); },
       onClose: () => {
-        console.log(`[asr] done session=${sessionId ?? "-"} after ${Date.now() - openedAt}ms, frames=${frames} bytes=${bytes}`);
+        console.log(`[asr] done session=${sessionId ?? "-"} after ${Date.now() - openedAt}ms, frames=${frames} sent=${sent} bytes=${bytes}`);
         reply({ t: "asr-done" });
         // one socket = one utterance: end it here so the browser's next dictation starts
         // from a clean run-task instead of reusing a finished task id.
@@ -3777,7 +3788,7 @@ asrWss.on("connection", (ws: WebSocket, _req: IncomingMessage, url: URL) => {
       audioReady = true;
       const replayedFrames = preroll.length;
       const replayedBytes = prerollBytes;
-      for (const buf of preroll) stream.sendAudio(buf);
+      for (const buf of preroll) { stream.sendAudio(buf); sent += 1; }
       preroll.length = 0;
       prerollBytes = 0;
       console.log(`[asr] ready session=${sessionId ?? "-"} after ${Date.now() - openedAt}ms, replayed ${replayedFrames} frame(s)/${replayedBytes}B`
@@ -3788,29 +3799,48 @@ asrWss.on("connection", (ws: WebSocket, _req: IncomingMessage, url: URL) => {
         hotwords: words.slice(0, 12).map((h) => h.word),
         hotwordCount: words.length,
       });
+      // The operator already pressed stop while we were connecting: now that the task exists, hand
+      // over the buffered audio and finish. This is the "timed out / hung up during the handshake"
+      // path — before this the task was finished before it started and the audio was dropped.
+      if (stopRequested) {
+        try { stream.stop(); } catch { /* already closed */ }
+      }
     })
-    .catch((e: unknown) => reply({ t: "asr-error", error: String((e as Error)?.message ?? e) }));
+    .catch((e: unknown) => {
+      preroll.length = 0;
+      prerollBytes = 0;
+      console.warn(`[asr] start failed session=${sessionId ?? "-"} after ${Date.now() - openedAt}ms,`
+        + ` discarding ${frames} buffered frame(s): ${String((e as Error)?.message ?? e)}`);
+      reply({ t: "asr-error", error: String((e as Error)?.message ?? e) });
+    });
   ws.on("message", (data: Buffer, isBinary: boolean) => {
     if (isBinary) {
       const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
       frames += 1;
       bytes += buf.length;
-      if (audioReady) { stream.sendAudio(buf); return; }
+      if (audioReady) { stream.sendAudio(buf); sent += 1; return; }
+      // Keep the OPENING words when the buffer is full: dropping the oldest would delete exactly the
+      // sentence this whole buffer exists for. A cap overrun means the upstream is not coming back,
+      // so the newest frames are the ones we can afford to lose.
+      if (prerollBytes + buf.length > PREROLL_MAX_BYTES) { prerollDropped += buf.length; return; }
       preroll.push(buf);
       prerollBytes += buf.length;
-      while (prerollBytes > PREROLL_MAX_BYTES && preroll.length > 0) {
-        const gone = preroll.shift();
-        if (gone) prerollBytes -= gone.length;
-        prerollDropped += gone?.length ?? 0;
-      }
       return;
     }
     try {
       const cmd = JSON.parse(String(data)) as { t?: string };
-      if (cmd.t === "asr-stop") stream.stop();
+      if (cmd.t === "asr-stop") {
+        if (audioReady) stream.stop();
+        else stopRequested = true;   // finish once the buffered audio has been replayed
+      }
     } catch { /* malformed control frame: ignore */ }
   });
-  const done = (): void => { try { stream.stop(); } catch { /* already closed */ } };
+  const done = (): void => {
+    // Nobody is listening any more: no point creating the task, and no point finishing one politely.
+    preroll.length = 0;
+    prerollBytes = 0;
+    try { stream.stop(); } catch { /* already closed */ }
+  };
   ws.on("close", done);
   ws.on("error", done);
 });

@@ -146,7 +146,8 @@
     "hotwords-learn": "tsx scripts/qa/hotwords-learn.mts",
     "asr-preroll": "node scripts/qa/asr-preroll.mjs",
     "asr-client-connect": "node --import tsx scripts/qa/asr-client-connect.mts",
-    "hotwords-learn-page": "node scripts/qa/hotwords-learn-page.mjs"
+    "hotwords-learn-page": "node scripts/qa/hotwords-learn-page.mjs",
+    "asr-stop-early": "node scripts/qa/asr-stop-early.mjs"
   },
   "engines": {
     "node": ">=22.5"

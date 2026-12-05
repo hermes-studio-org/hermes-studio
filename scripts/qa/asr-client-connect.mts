@@ -95,6 +95,54 @@ check("…the first socket really was closed", FakeWS.all[0]?.readyState === 3, 
 dictation.cancel();
 await sleep(200);
 
+// ---- 2b) a slow permission prompt must not be read as a dead microphone ----------------------
+// The socket opens BEFORE the microphone on purpose. Arming the silence verdict on the socket alone
+// meant "permission prompt / A2DP handshake longer than 6 s" produced 「麦克风没有送出任何音频」,
+// closed the stream, and left the page stuck while the device kept recording.
+FakeWS.mode = "open"; FakeWS.all = [];
+let asks = 0;
+(g.window as any).AgentusMic.start = () => (++asks <= 10 ? "permission" : "ok"); // ~6.6 s of "prompt"
+const slowStart = dictation.start(prefs, undefined);
+await sleep(7000); // past STREAM_WATCH_MS with the socket long since open, capture still pending
+check("a slow microphone prompt is not reported as a dead microphone",
+  !/麦克风没有送出任何音频/.test(state().error), JSON.stringify(state()));
+check("…and the page is still waiting, not failed", state().status === "requesting" || state().status === "connecting", state().status);
+await slowStart;
+check("…once the microphone opens the page moves on to connecting", state().status === "connecting" || state().status === "listening", state().status);
+check("…with no error left over", state().error === "", state().error);
+dictation.cancel();
+await sleep(200);
+(g.window as any).AgentusMic.start = () => "ok";
+
+// ---- 2b2) asr-ready during the permission prompt must not be lost --------------------------
+// The recogniser's task often starts before the operator has finished granting the microphone
+// (0.25–0.5 s upstream vs a modal prompt). The old code only flipped to listening from
+// "connecting", so that early ready was dropped and the whole utterance showed 正在连接识别…
+FakeWS.mode = "open"; FakeWS.all = [];
+let promptTicks = 0;
+(g.window as any).AgentusMic.start = () => (++promptTicks <= 2 ? "permission" : "ok"); // ~1.2 s prompt
+const earlyReady = dictation.start(prefs, undefined);
+await waitFor(() => FakeWS.all.length === 1, 3000);
+await sleep(300);
+FakeWS.all[0].emit({ t: "asr-ready", model: "fake" });
+await earlyReady;
+check("a ready that arrives during the prompt still ends in listening", state().status === "listening", state().status);
+FakeWS.all[0].emit({ t: "asr-partial", text: "第一句就该看见" });
+check("…and the transcript is rendered while dictating", state().interim.includes("第一句就该看见"), JSON.stringify(state()));
+dictation.cancel();
+await sleep(200);
+(g.window as any).AgentusMic.start = () => "ok";
+
+// ---- 2c) an open socket that never says asr-ready is still caught -----------------------------
+FakeWS.mode = "open"; FakeWS.all = [];
+await dictation.start(prefs, undefined);
+await waitFor(() => state().status === "connecting", 2000);
+(g.window as any).__asMic?.(Buffer.alloc(3200).toString("base64"));
+const noReady = await waitFor(() => /没有回应/.test(state().error), 9000);
+check("an open socket with no asr-ready is named as the recogniser, not the microphone", noReady, state().error);
+dictation.cancel();
+await sleep(200);
+
 // ---- 3) the error names the relay, not the microphone ----------------------------------------
 FakeWS.mode = "flap"; FakeWS.all = [];
 await dictation.start(prefs, undefined);
