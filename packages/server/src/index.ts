@@ -791,6 +791,8 @@ function runPrompt(
     void mgr.prompt(sessionId, text, attachments, {
       interrupt,
       pid,
+      // 抢话要先停上一轮：立刻回「held」，页面的 8s 判死才不会被一次合法的等待误判成丢包。
+      onHeld: () => { if (pid) emit({ t: "prompt-held", sessionId, pid }); },
       // First send opts in to auto-recovery; the resend carries attempt:1 so a second lost turn stops.
       autoRecover: { mode: "resend", ...(attempt === 0 ? {} : { attempt: 1 }) },
       // The first delivery already logged the user row / turn-start; only the ACP submit is retried.
@@ -1230,6 +1232,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             words: words.map((h) => ({ word: h.word, weight: h.weight, origin: h.origin })),
             dynamic: words.filter((h) => h.origin === "dynamic").map((h) => ({ word: h.word, weight: h.weight, origin: h.origin })),
             corrected: words.filter((h) => h.origin === "corrected").map((h) => ({ word: h.word, weight: h.weight, origin: h.origin })),
+            // 只见过一次的纠正：记下来了但还没生效，CLI 也要看得见，否则「为什么没进词表」无从解释
+            suggested: (getSettings().voice.correctedHotwords ?? [])
+              .filter((c) => c.status === "suggested")
+              .map((c) => ({ word: c.word, hits: c.hits, sessionId: c.sessionId ?? null })),
             contextTurns: context.length,
             context: context.map((c) => ({ role: c.role, text: c.text.slice(0, 80) })),
           });
@@ -2555,7 +2561,7 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
         corrected: words.filter((h) => h.origin === "corrected").length,
         correctedWords: (getSettings().voice.correctedHotwords ?? []).map((c) => ({
           word: c.word, weight: 4, origin: "corrected", sessionId: c.sessionId ?? null,
-          createdAt: c.createdAt, hits: c.hits,
+          createdAt: c.createdAt, hits: c.hits, status: c.status ?? "learned",
         })),
         contextTurns: context.length,
         context: context.map((c) => ({ role: c.role, text: c.text.slice(0, 80) })),
@@ -2569,6 +2575,11 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
       catch { return send(res, 400, { error: "malformed JSON body" }); }
       if (!body || typeof body !== "object" || typeof body.original !== "string" || typeof body.corrected !== "string") {
         return send(res, 400, { error: "original and corrected must be strings" });
+      }
+      // The alignment is O(n·m) and synchronous: two 10k-character strings already block the loop
+      // for ~1 s and eat hundreds of MB. One utterance is nowhere near this size.
+      if (body.original.length > 4000 || body.corrected.length > 4000) {
+        return send(res, 413, { error: "utterance too long for correction learning (max 4000 chars)" });
       }
       const sid = typeof body.sessionId === "string" ? body.sessionId : undefined;
       const result = learnFromCorrection(sid, body.original, body.corrected);
@@ -3720,15 +3731,44 @@ asrWss.on("connection", (ws: WebSocket, _req: IncomingMessage, url: URL) => {
   }
   const sessionId = url.searchParams.get("sessionId") || undefined;
   const words = hotwordsFor(store, sessionId);
+  const openedAt = Date.now();
+  // —— 就绪前的音频必须攒着，不能丢 ——
+  // 浏览器一按下麦克风就发帧，而服务端到百炼的识别任务还要建链（实测 0.25–0.5 s，网络差时几秒）。
+  // 上游在 task-started 之前收到的音频会被忽略，`dashscope.sendAudio` 对还没 OPEN 的 socket 也是直接
+  // 丢——于是「开口的头一两句」静默消失，人看到的是「第三句才出字」。这里先收进有上限的环形缓冲，
+  // `started` resolve 后按序回放，再转直播。上限 30 s（16 kHz mono s16le = 960 000 B）：正常建链远小于
+  // 它，真的堆满说明上游已经不可用，丢最老的比把内存吃光强，丢了多少要记进日志。
+  const PREROLL_MAX_BYTES = 16_000 * 2 * 30;
+  const preroll: Buffer[] = [];
+  let prerollBytes = 0;
+  let prerollDropped = 0;
+  let audioReady = false;
+  /** The operator pressed stop before the upstream task existed. Defer it: sending finish-task now
+   *  makes the vendor reject the task and throws away every buffered opening word — the exact thing
+   *  this buffering is here to save. */
+  let stopRequested = false;
+  let firstPartialLogged = false;
+  let frames = 0;
+  let bytes = 0;
+  /** Frames actually handed to an upstream task (frames minus what the preroll cap dropped). */
+  let sent = 0;
+  console.log(`[asr] open session=${sessionId ?? "-"} model=${caps.model ?? "?"}`);
   let live: ReturnType<typeof openDashscopeStream>;
   try {
     live = openDashscopeStream({
       vocabulary: vocabularyOf(words),
       context: dictationContext(store, sessionId),
-      onPartial: (text) => reply({ t: "asr-partial", text }),
+      onPartial: (text) => {
+        if (!firstPartialLogged) {
+          firstPartialLogged = true;
+          console.log(`[asr] first partial session=${sessionId ?? "-"} after ${Date.now() - openedAt}ms`);
+        }
+        reply({ t: "asr-partial", text });
+      },
       onFinal: (text) => reply({ t: "asr-final", text }),
-      onError: (error) => reply({ t: "asr-error", error }),
+      onError: (error) => { console.warn(`[asr] error session=${sessionId ?? "-"} after ${Date.now() - openedAt}ms: ${error}`); reply({ t: "asr-error", error }); },
       onClose: () => {
+        console.log(`[asr] done session=${sessionId ?? "-"} after ${Date.now() - openedAt}ms, frames=${frames} sent=${sent} bytes=${bytes}`);
         reply({ t: "asr-done" });
         // one socket = one utterance: end it here so the browser's next dictation starts
         // from a clean run-task instead of reusing a finished task id.
@@ -3742,24 +3782,65 @@ asrWss.on("connection", (ws: WebSocket, _req: IncomingMessage, url: URL) => {
   }
   const stream = live;
   void stream.started
-    .then(() => reply({
-      t: "asr-ready",
-      model: caps.model ?? null,
-      hotwords: words.slice(0, 12).map((h) => h.word),
-      hotwordCount: words.length,
-    }))
-    .catch((e: unknown) => reply({ t: "asr-error", error: String((e as Error)?.message ?? e) }));
+    .then(() => {
+      // 先把攒下的音频按序送出去，再宣布 ready —— 浏览器看到 ready 时，它之前发出的每一帧都已经
+      // 交给上游了（顺序不能反：ready 之后到达的帧会直接直播，插到回放前面）。
+      audioReady = true;
+      const replayedFrames = preroll.length;
+      const replayedBytes = prerollBytes;
+      for (const buf of preroll) { stream.sendAudio(buf); sent += 1; }
+      preroll.length = 0;
+      prerollBytes = 0;
+      console.log(`[asr] ready session=${sessionId ?? "-"} after ${Date.now() - openedAt}ms, replayed ${replayedFrames} frame(s)/${replayedBytes}B`
+        + (prerollDropped ? `, dropped ${prerollDropped}B (preroll cap)` : ""));
+      reply({
+        t: "asr-ready",
+        model: caps.model ?? null,
+        hotwords: words.slice(0, 12).map((h) => h.word),
+        hotwordCount: words.length,
+      });
+      // The operator already pressed stop while we were connecting: now that the task exists, hand
+      // over the buffered audio and finish. This is the "timed out / hung up during the handshake"
+      // path — before this the task was finished before it started and the audio was dropped.
+      if (stopRequested) {
+        try { stream.stop(); } catch { /* already closed */ }
+      }
+    })
+    .catch((e: unknown) => {
+      preroll.length = 0;
+      prerollBytes = 0;
+      console.warn(`[asr] start failed session=${sessionId ?? "-"} after ${Date.now() - openedAt}ms,`
+        + ` discarding ${frames} buffered frame(s): ${String((e as Error)?.message ?? e)}`);
+      reply({ t: "asr-error", error: String((e as Error)?.message ?? e) });
+    });
   ws.on("message", (data: Buffer, isBinary: boolean) => {
     if (isBinary) {
-      stream.sendAudio(Buffer.isBuffer(data) ? data : Buffer.from(data));
+      const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
+      frames += 1;
+      bytes += buf.length;
+      if (audioReady) { stream.sendAudio(buf); sent += 1; return; }
+      // Keep the OPENING words when the buffer is full: dropping the oldest would delete exactly the
+      // sentence this whole buffer exists for. A cap overrun means the upstream is not coming back,
+      // so the newest frames are the ones we can afford to lose.
+      if (prerollBytes + buf.length > PREROLL_MAX_BYTES) { prerollDropped += buf.length; return; }
+      preroll.push(buf);
+      prerollBytes += buf.length;
       return;
     }
     try {
       const cmd = JSON.parse(String(data)) as { t?: string };
-      if (cmd.t === "asr-stop") stream.stop();
+      if (cmd.t === "asr-stop") {
+        if (audioReady) stream.stop();
+        else stopRequested = true;   // finish once the buffered audio has been replayed
+      }
     } catch { /* malformed control frame: ignore */ }
   });
-  const done = (): void => { try { stream.stop(); } catch { /* already closed */ } };
+  const done = (): void => {
+    // Nobody is listening any more: no point creating the task, and no point finishing one politely.
+    preroll.length = 0;
+    prerollBytes = 0;
+    try { stream.stop(); } catch { /* already closed */ }
+  };
   ws.on("close", done);
   ws.on("error", done);
 });

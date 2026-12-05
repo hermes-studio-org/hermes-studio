@@ -48,7 +48,9 @@ function creds(): { key: string; root: string; compat: string; ws: string } {
     throw new DashscopeError("dashscope voice is not configured (settings page: endpoint + API key)", "not_configured");
   }
   const urls = dashscopeUrls(v.baseUrl);
-  return { key: v.apiKey, ...urls };
+  // 测试/自建网关接缝：把流式识别指向本地替身（不需要厂商 key）。默认走 `dashscopeUrls`。
+  const override = process.env.HERMES_STUDIO_ASR_WS_URL?.trim();
+  return { key: v.apiKey, ...urls, ...(override ? { ws: override } : {}) };
 }
 
 async function fetchJson(url: string, init: RequestInit, label: string): Promise<Response> {
@@ -692,7 +694,12 @@ export function openDashscopeStream(opts: {
         if (socket.readyState === socket.OPEN) {
           socket.send(JSON.stringify({ header: { action: "finish-task", task_id: taskId, streaming: "duplex" }, payload: { input: {} } }));
           setTimeout(() => { try { socket.close(); } catch { /* already */ } }, 2000);
+          return;
         }
+        // Still CONNECTING: nothing was ever recognised and nobody is left to hear it. Close the
+        // handshake instead of leaving a socket that would open later, run a task nobody reads and
+        // sit there until the vendor reaps it (a leak per cancelled utterance).
+        if (socket.readyState === socket.CONNECTING) socket.close();
       } catch { /* already closed */ }
     },
     started,

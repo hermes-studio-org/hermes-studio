@@ -208,6 +208,11 @@ const RELAY_REOPEN_MS = 400;
 /** 100 ms of 16 kHz mono s16le per frame: this is ~6 s of the operator still being heard
  *  across a reconnect that has not completed yet (a stranded frame is a word nobody heard). */
 const RELAY_PENDING_MAX = 60;
+/** A relay socket that never reaches OPEN is the shape that only a page reload used to fix: it
+ *  neither errors nor closes, so the retry ladder never fires. 3 s is far above a normal handshake
+ *  (ms) and far below the 6 s silence verdict, so the retry gets a chance before the operator is
+ *  told anything. */
+const RELAY_CONNECT_MS = 3000;
 /** How long a streaming dictation may produce nothing before the page says why. Short enough that
  *  the operator does not sit there waiting, long enough to cover a slow first frame on a phone
  *  (a Bluetooth headset's SCO link takes a moment to open). Both silences this catches used to be
@@ -1465,7 +1470,7 @@ export type DictSink = "chat" | "start" | "wf";
 export interface DictationState {
   /** `requesting` = we asked for the microphone and the browser has not answered yet
    *  (its permission prompt is modal, so without this state the button looks dead). */
-  status: "idle" | "requesting" | "listening" | "recording" | "transcribing" | "error";
+  status: "idle" | "requesting" | "connecting" | "listening" | "recording" | "transcribing" | "error";
   /** words the recogniser has already committed */
   text: string;
   /** the words it is still unsure about — shown greyed, appended on stop */
@@ -1638,6 +1643,16 @@ class Dictation {
    *  bridge that stopped pushing); frames but no word means the upstream never answered. Both used
    *  to be invisible — the operator tapped the microphone and the page did nothing at all. */
   #frames = 0;
+  /** Frames the CAPTURE produced (before the relay gate / before the socket): the number the error
+   *  message must show next to `#frames`, so "microphone wrong" and "relay dead" stop looking alike. */
+  #captured = 0;
+  /** Whether this stream's relay socket ever reached OPEN — a CONNECTING socket and an OPEN one that
+   *  sends nothing are different failures with different fixes. */
+  #opened = false;
+  /** Whether the capture graph is really running. The socket opens BEFORE the microphone (that order
+   *  is deliberate), so a permission prompt longer than the watchdog window used to look exactly like
+   *  a dead microphone — the verdict must wait for both sides. */
+  #capturing = false;
   #ready = false;
   #watch: number | null = null;
   /** When the relay gate last opened — the watchdog only judges a window that was actually
@@ -1944,6 +1959,9 @@ class Dictation {
     this.#sessionId = sessionId;
     this.#streaming = true;
     this.#frames = 0;
+    this.#captured = 0;
+    this.#opened = false;
+    this.#capturing = false;
     this.#ready = false;
     this.#pending.length = 0;
     // The socket comes FIRST, before the source: the source starts pushing frames the moment it is
@@ -1951,7 +1969,7 @@ class Dictation {
     this.#openRelay();
     /** One place where a captured frame leaves the page, whichever source produced it — and
      *  whichever socket is current, since a dead one is replaced without touching the source. */
-    const send = (frame: ArrayBuffer): void => this.#sendFrame(frame);
+    const send = (frame: ArrayBuffer): void => { this.#captured += 1; this.#sendFrame(frame); };
     if (bridge) await this.#startBridgeCapture(bridge, send, gen);
     else await this.#startWebCapture(Ctor, send, gen);
     // The permission prompt could have been answered long after the operator hung up. Nobody wants this
@@ -1962,11 +1980,17 @@ class Dictation {
       this.#set({ status: "idle", interim: "", text: "" });
       return;
     }
-    this.#set({ status: "listening", engine: "stream", seconds: 0 });
+    // NOT "listening" yet: the socket may still be CONNECTING and the recogniser has not said
+    // asr-ready. Claiming to listen here is what made "有波形、没反应" look like a broken microphone.
+    this.#capturing = true;
+    // The socket may have said asr-ready while the permission prompt was still open (it opens first
+    // on purpose). Overwriting that with "connecting" left the page claiming to connect for the whole
+    // utterance, so no transcript was ever rendered.
+    this.#set({ status: this.#ready ? "listening" : "connecting", engine: "stream", seconds: 0 });
     this.#timer = window.setInterval(() => this.#set({ seconds: this.#state.seconds + 1 }), 1000);
-    // Nothing at all arriving is a failure the operator cannot see (the chip just says "listening"
-    // forever), so name the two silences instead of leaving them silent. See #frames / #ready.
-    this.#watch = window.setTimeout(() => this.#watchdog(), STREAM_WATCH_MS);
+    // The silence verdict needs BOTH sides: an open socket (so the handshake is not counted against
+    // the operator) and a live capture (so a slow permission prompt is not read as a dead microphone).
+    this.#armWatch();
   }
 
   /** The two silences, told apart — and only while we are actually supposed to be sending.
@@ -1975,6 +1999,14 @@ class Dictation {
    *  speaks (`setRelay(false)`): during that window zero frames is the CORRECT state, so the check
    *  waits for a window in which the gate has been open for a while instead of reporting a false
    *  failure every time the agent reads a reply out loud. */
+  /** Arm the silence verdict once the socket is open AND the capture is live; re-arm otherwise.
+   *  Called from both ends because either can finish first. */
+  #armWatch(): void {
+    if (this.#watch !== null) return;
+    if (!this.#opened || !this.#capturing || !this.#streaming) return;
+    this.#watch = window.setTimeout(() => this.#watchdog(), STREAM_WATCH_MS);
+  }
+
   #watchdog(): void {
     this.#watch = null;
     if (!this.#streaming || this.#asked) return;
@@ -1984,7 +2016,16 @@ class Dictation {
       return;
     }
     if (this.#frames === 0) {
-      this.#fail(`麦克风没有送出任何音频（${this.#captureShape()}）— 换一个入口或重开一次页面试试`);
+      // Two different silences, told apart by numbers the page actually has: nothing captured vs
+      // captured-but-never-sent. The old copy blamed the microphone in both cases (and a CONNECTING
+      // socket is exactly the second case).
+      if (this.#captured === 0) {
+        this.#fail(`麦克风没有送出任何音频（${this.#captureShape()}）— 换一个入口或重开一次页面试试`);
+      } else if (!this.#opened) {
+        this.#fail(`识别中继 ${Math.round(STREAM_WATCH_MS / 1000)} 秒没连上（/ws/asr socket 未打开）：已采集 ${this.#captured} 帧，已送出 0 帧 — 正在自动重开`);
+      } else {
+        this.#fail(`识别中继已连上，但 ${Math.round(STREAM_WATCH_MS / 1000)} 秒里 0 帧送出去（已采集 ${this.#captured} 帧）— 重开一次页面试试`);
+      }
       return;
     }
     if (!this.#ready) {
@@ -2028,16 +2069,32 @@ class Dictation {
   #openRelay(): void {
     if (this.#ws || !this.#streaming) return;
     const q = this.#sessionId ? `?sessionId=${encodeURIComponent(this.#sessionId)}` : "";
+    // A new socket is a NEW task upstream: the previous one's OPEN/ready state says nothing about
+    // this one, and the failure copy would otherwise only ever describe the first socket.
+    this.#opened = false;
+    this.#ready = false;
     const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/asr${q}`);
     ws.binaryType = "arraybuffer";
     this.#ws = ws;
+    // The handshake has no timeout of its own: a socket stuck in CONNECTING neither errors nor
+    // closes, and the reopen ladder only runs on close. Close it ourselves and let the ladder do its
+    // job (2–3 attempts cover a stale connection pool after a phone wake).
+    const connectTimer = window.setTimeout(() => {
+      if (this.#ws !== ws || ws.readyState === WebSocket.OPEN) return;
+      this.#relayError = "识别中继没连上（/ws/asr 一直 CONNECTING）";
+      try { ws.close(); } catch { /* already gone */ }
+    }, RELAY_CONNECT_MS);
     ws.onopen = () => {
+      window.clearTimeout(connectTimer);
       this.#tries = 0;
       this.#relayError = "";
+      this.#opened = true;
       this.#frames += this.#pending.length;
       for (const buf of this.#pending) ws.send(buf);
       this.#pending.length = 0;
-      if (this.#state.status !== "listening") this.#set({ status: "listening", engine: "stream", error: "" });
+      // An OPEN socket that carries nothing is OUR failure, while a handshake still in flight is not
+      // the operator's microphone — but the verdict also waits for the capture (see #armWatch).
+      this.#armWatch();
     };
     ws.onmessage = (ev: MessageEvent) => {
       let msg: { t?: string; text?: string; error?: string; model?: string | null };
@@ -2046,8 +2103,20 @@ class Dictation {
       } catch {
         return;
       }
-      if (msg.t === "asr-ready") { this.#ready = true; return; }
-      this.#ready = true;
+      if (msg.t === "asr-ready") {
+        this.#ready = true;
+        // The handshake usually completes while the microphone permission prompt is still open, so
+        // this must not be gated on "connecting" — that was a page stuck on 正在连接识别… for the
+        // whole utterance, with partials arriving and never rendered.
+        if (this.#streaming && !this.#asked
+          && (this.#state.status === "connecting" || this.#state.status === "requesting")) {
+          this.#set({ status: "listening", engine: "stream", error: "" });
+        }
+        return;
+      }
+      // Only a transcript proves the recogniser answered; an error/done frame must not clear the
+      // "no asr-ready" verdict (see #watchdog).
+      if (msg.t === "asr-partial" || msg.t === "asr-final") this.#ready = true;
       if (msg.t === "asr-partial") this.#set({ interim: String(msg.text ?? "") });
       else if (msg.t === "asr-final") {
         this.#committed = `${this.#committed}${msg.text ?? ""}`.replace(/\s+/g, " ").trim();
@@ -2063,6 +2132,7 @@ class Dictation {
     };
     ws.onerror = () => this.#relayGone("the streaming socket failed — is the server up?");
     ws.onclose = () => {
+      window.clearTimeout(connectTimer);
       if (this.#ws === ws) this.#ws = null;
       this.#relayGone(this.#relayError || "the streaming socket failed — is the server up?");
     };
@@ -2076,7 +2146,13 @@ class Dictation {
     if (!this.#relayError) this.#relayError = why;
     if (this.#reopen !== null) return;                 // already queued
     if (this.#tries >= RELAY_REOPEN_TRIES) {
-      this.#set({ status: "error", error: this.#relayError });
+      // 一次都没打开、但我们确实采到了音频：这是中继的问题，不是麦克风。写清两个数字，
+      // 别再让「麦克风没送音频」背锅（旧文案只看得到 audio context 和音轨状态）。
+      const neverOpen = !this.#opened && this.#frames === 0 && this.#captured > 0;
+      const whyDead = neverOpen
+        ? `识别中继没连上（/ws/asr socket 未打开）：已采集 ${this.#captured} 帧，已送出 0 帧 — 试了 ${this.#tries + 1} 次`
+        : this.#relayError;
+      this.#set({ status: "error", error: whyDead });
       this.#relayError = "";
       this.#finishStream();
       return;
@@ -2200,6 +2276,7 @@ class Dictation {
       this.#watch = null;
     }
     this.#streaming = false;
+    this.#capturing = false;
     this.#asked = false;
     this.#tries = 0;
     this.#relayError = "";
@@ -2255,7 +2332,18 @@ class Dictation {
     this.#feedWave.fill(0);
   }
 
+  /** The stop-timeout path used to DROP the interim: 8 s without a final and everything the
+   *  recogniser had already shown the operator vanished. Interim is text the operator saw; it goes
+   *  into the box, not the bin. */
+  #foldInterim(): void {
+    const tail = String(this.#state.interim ?? "").trim();
+    if (!tail) return;
+    this.#committed = `${this.#committed}${tail}`.replace(/\s+/g, " ").trim();
+    this.#set({ text: this.#committed, interim: "" });
+  }
+
   #finishStream(): void {
+    this.#foldInterim();
     this.#closeStream();
     this.#set({ status: "idle", interim: "" });
   }
@@ -2383,7 +2471,7 @@ class Dictation {
       }
       this.#asked = true;
       if (!open) {
-        this.#finishStream();
+        this.#finishStream();   // folds the interim into text: words already recognised are kept
         return;
       }
       this.#set({ status: "transcribing" });
@@ -2507,11 +2595,18 @@ export function useDictation(): DictationState {
 
 /** Explicit learning: the browser only forwards the captured pair; the SERVER owns the diff and
  *  all word-shape rules. Fire-and-forget — a failed fetch must never block the prompt. */
+export interface LearnedCorrections {
+  /** words that just became active in the recognition vocabulary */
+  learned: string[];
+  /** words seen once — recorded, but kept out until the same correction happens again */
+  suggested: string[];
+}
+
 export async function learnVoiceCorrections(
   sessionId: string | undefined,
   original: string,
   corrected: string,
-): Promise<string[]> {
+): Promise<LearnedCorrections> {
   try {
     const res = await fetch("/api/voice/hotwords/learn", {
       method: "POST",
@@ -2519,11 +2614,11 @@ export async function learnVoiceCorrections(
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ sessionId, original, corrected }),
     });
-    if (!res.ok) return [];
-    const data = await res.json() as { learned?: { word: string }[] };
-    return (data.learned ?? []).map((h) => h.word);
+    if (!res.ok) return { learned: [], suggested: [] };
+    const data = await res.json() as { learned?: { word: string }[]; suggested?: string[] };
+    return { learned: (data.learned ?? []).map((h) => h.word), suggested: data.suggested ?? [] };
   } catch {
-    return [];
+    return { learned: [], suggested: [] };
   }
 }
 

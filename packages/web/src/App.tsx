@@ -5475,9 +5475,12 @@ function Composer({ v, call, tus, onCloseCall }: { v: SessionView; call: boolean
       ? final.slice(snap.prefix.length).trim()
       : final.trim();
     if (!corrected || corrected === snap.original) return;
-    void learnVoiceCorrections(snap.sessionId, snap.original, corrected).then((words) => {
-      if (!words.length) return;
-      setLearnedNote(`已学习热词：${words.join("、")}`);
+    void learnVoiceCorrections(snap.sessionId, snap.original, corrected).then(({ learned, suggested }) => {
+      if (!learned.length && !suggested.length) return;
+      // 第一次出现的纠正只是候选：说出来，但别让人以为已经生效了。
+      setLearnedNote(learned.length
+        ? `已学习热词：${learned.join("、")}`
+        : `已记下候选热词：${suggested.join("、")}（再纠正一次才生效）`);
       window.setTimeout(() => setLearnedNote(""), 8000);
     });
   };
@@ -5766,7 +5769,7 @@ function Composer({ v, call, tus, onCloseCall }: { v: SessionView; call: boolean
     ta.current?.focus();
   };
 
-  const listening = dict.status === "listening" || dict.status === "recording" || dict.status === "requesting";
+  const listening = dict.status === "listening" || dict.status === "recording" || dict.status === "requesting" || dict.status === "connecting";
 
   // ---- 按住说话 (issue #82) ---------------------------------------------------
   // 语音输入的键盘通道默认右 Option，鼠标/触控板用户走不到：聊天页那颗麦克风是点击切换，
@@ -6107,8 +6110,10 @@ function Composer({ v, call, tus, onCloseCall }: { v: SessionView; call: boolean
               ? dict.error
               : dict.status === "requesting"
                 ? "waiting for the microphone…"
-                : dict.status === "transcribing"
-                  ? "transcribing…"
+                : dict.status === "connecting"
+                  ? "正在连接识别…"
+                  : dict.status === "transcribing"
+                    ? "transcribing…"
                   : (
                     <>
                       {dict.text} <span className="interim">{dict.interim}</span>
@@ -6565,7 +6570,7 @@ function StartPage({ cwd: initialCwd, onClose, onSubmit, showAttachments = true,
   const [pop, setPop] = useState<null | "model" | "effort" | "mode">(null);
   const [prefs] = useVoicePrefs();
   const dict = useDictation();
-  const listening = dict.status === "listening" || dict.status === "recording" || dict.status === "requesting";
+  const listening = dict.status === "listening" || dict.status === "recording" || dict.status === "requesting" || dict.status === "connecting";
   const composing = useRef(false);
   const ta = useRef<HTMLTextAreaElement>(null);
   const micBtnRef = useRef<HTMLButtonElement>(null);
@@ -6929,8 +6934,10 @@ function StartPage({ cwd: initialCwd, onClose, onSubmit, showAttachments = true,
                   ? dict.error
                   : dict.status === "requesting"
                     ? "waiting for the microphone…"
-                    : dict.status === "transcribing"
-                      ? "transcribing…"
+                    : dict.status === "connecting"
+                      ? "正在连接识别…"
+                      : dict.status === "transcribing"
+                        ? "transcribing…"
                       : <>{dict.text} <span className="interim">{dict.interim}</span></>}
                 {listening ? <button className="dict-stop" onClick={() => dictation.stop()}>stop</button> : null}
               </div>

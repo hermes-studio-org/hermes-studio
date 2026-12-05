@@ -31,6 +31,9 @@ export interface CorrectedHotword {
   sessionId?: string;
   createdAt: number;
   hits: number;
+  /** "suggested" = seen once and deliberately kept OUT of the ASR vocabulary until it repeats;
+   *  missing means "learned" (entries written before the two-hit gate existed are in use already). */
+  status?: "suggested" | "learned";
 }
 
 export interface VoiceSettings {
@@ -608,7 +611,8 @@ export function initSettings(dataDir: string, store: Store): Settings {
       && typeof c.word === "string" && c.word.length > 0 && c.word.length <= 60
       && c.weight === 4 && (c.sessionId === undefined || typeof c.sessionId === "string")
       && typeof c.createdAt === "number" && Number.isFinite(c.createdAt)
-      && typeof c.hits === "number" && Number.isFinite(c.hits) && c.hits >= 0).slice(0, 2000)
+      && typeof c.hits === "number" && Number.isFinite(c.hits) && c.hits >= 0)
+      .slice(0, 2000)
     : [];
   cache = {
     voice: { ...DEFAULTS, ...storedVoice, hotwordLimit: safeLimit, correctedHotwords: safeCorrected },
@@ -876,6 +880,7 @@ export function saveSettings(patch: Record<string, unknown>): Settings {
     && typeof i.word === "string" && i.word.length > 0 && i.word.length <= 60
     && i.weight === 4
     && (i.sessionId === undefined || typeof i.sessionId === "string")
+    && (i.status === undefined || i.status === "suggested" || i.status === "learned")
     && typeof i.createdAt === "number" && Number.isFinite(i.createdAt)
     && typeof i.hits === "number" && Number.isFinite(i.hits) && i.hits >= 0));
   if ("apiKey" in patch) {

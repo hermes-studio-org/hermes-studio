@@ -706,7 +706,8 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
           // cancel we send below is async), the server cancels it and queues this utterance
           // instead of refusing it. Without this the operator got "turn already running" for
           // doing exactly what a call invites.
-          cockpit.send({ t: "prompt", sessionId, text, interrupt: true });
+          // 带 pid 回执发送（#26）：socket 半开时 8s 后进「未送达」，可点重发；interrupt 保抢话语义。
+          cockpit.sendPrompt(sessionId, text, [], true, true);
           // The recogniser is cleared the moment the words leave: it keeps its committed text
           // until told otherwise, and in 关键词 mode the next tick would read that leftover as
           // "the operator just said the wake phrase" and cancel the turn it just started.
@@ -759,6 +760,11 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
 
   // ---- what the agent is saying: queue it sentence by sentence --------------------------
   const active = view.active?.info.id === sessionId ? view.active : undefined;
+  // 「未发出」：一次发送等到回执超时后，state 会把它放回队列标 unsure；服务端拒绝（如 turn already
+  // running）退回的则是一条普通排队行。两种都属于「话没发出去」。通话页是全屏 overlay，聊天页下面
+  // 那排队列行被盖住了 —— 所以这里必须自己露出队头，否则就是操作者报的「既没发出去、也不显示」。
+  // 发送中的行不渲染：正常的语音句子会在几百毫秒内被 turn-start 结掉，露出来只会闪一下。
+  const unsent = (active?.queue ?? []).filter((q) => q.unsure || !q.inflight);
   const msgs = active?.msgs ?? [];
   // WHAT TO READ: the reply to the CURRENT prompt — the last agent message that comes AFTER
   // the last user message. The transcript's last agent message is NOT the same thing: while a
@@ -1526,7 +1532,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
         setErr("");
         baselineKeyRef.current = rawAgentKeyRef.current;     // the old answer is not the answer
         dictation.setRelay(false);
-        cockpit.send({ t: "prompt", sessionId, text, interrupt: true });
+        cockpit.sendPrompt(sessionId, text, [], true, true);
         dictation.resetText();   // see the auto-send branch: 关键词 must not re-hear this utterance
       }
       return;
@@ -1591,7 +1597,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
     // voice/keyword 模式必须留着采集图：它们的打断靠电平与 VAD，不是靠人点。
     if (cfgRef.current.interruptMode === "button") dictation.cancel();
     else dictation.setRelay(false);
-    cockpit.send({ t: "prompt", sessionId, text, interrupt: true });
+    cockpit.sendPrompt(sessionId, text, [], true, true);
     dictation.resetText();     // same reason as the other two send paths
   };
 
@@ -2133,7 +2139,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
   // data-mood / data-spoken-mood 是跨模式的 QA 钩子： Tus 关着时也要能证明"脸该是哪张"
   // 已经跟着播放句切换了（data-face 才是 Tus 模式的真实渲染结果）。这里有意不按 tus 门控。
   return createPortal(
-    <div className="call-mode" data-phase={phase} data-mood={faceEmotion ?? undefined} data-spoken-mood={spokenMood ?? undefined} data-face={tus ? faceMood ?? undefined : undefined} data-substate={tus ? faceSubstate : undefined} data-caption={caption} data-tus={tus ? "true" : "false"} role="dialog" aria-modal="true" aria-label={tus ? "Tus 模式通话" : "语音通话"}>
+    <div className="call-mode" data-phase={phase} data-mood={faceEmotion ?? undefined} data-spoken-mood={spokenMood ?? undefined} data-face={tus ? faceMood ?? undefined : undefined} data-substate={tus ? faceSubstate : undefined} data-caption={caption} data-unsent={unsent.length > 0 ? "true" : "false"} data-tus={tus ? "true" : "false"} role="dialog" aria-modal="true" aria-label={tus ? "Tus 模式通话" : "语音通话"}>
       <button
         type="button"
         className="call-gear"
@@ -2157,6 +2163,32 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
       >
         <IconSubtitles size={18} />
       </button>
+
+      {/* 未发出提示条：全屏 overlay 盖住了聊天页的队列行，这里必须自己露出来，可点重发。
+          unsure（8s 没回执）与排队中（服务端拒绝退回）都算「话没发出去」；
+          一次只显示队头（多余的在文案里报总数），保持轻量、不抢球和按钮的位置。 */}
+      {unsent.length > 0 ? (
+        <div className="call-unsent" role="alert" data-count={unsent.length} data-unsure={unsent[0].unsure ? "true" : "false"}>
+          <span className="call-unsent-icon" aria-hidden="true">!</span>
+          <span className="call-unsent-text" title={unsent[0].text}>
+            {unsent[0].unsure ? "未发送" : "排队中"}：
+            {unsent[0].text.length > 22 ? `${unsent[0].text.slice(0, 22)}…` : unsent[0].text}
+            {unsent.length > 1 ? `（共 ${unsent.length} 条）` : ""}
+          </span>
+          <button
+            type="button"
+            className="call-unsent-retry"
+            onClick={() => cockpit.sendQueuedNow(sessionId, unsent[0].id)}
+            title="立刻重新发送这一条"
+          >重发</button>
+          <button
+            type="button"
+            className="call-unsent-drop"
+            aria-label="丢弃这条未发出的消息"
+            onClick={() => cockpit.dropQueued(sessionId, unsent[0].id)}
+          >✕</button>
+        </div>
+      ) : null}
 
       {/* The stage header exists only in the stage view: the transcript view's toolbar carries the
           same switch, and drawing both would say the phase twice and cost the record 44px. */}

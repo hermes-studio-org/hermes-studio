@@ -117,7 +117,7 @@ export function DictLevel({ sink, glowRef }: { sink: DictSink; glowRef?: RefObje
   }, [active, glowRef]);
 
   if (!owns) return null;
-  if (state.status !== "listening" && state.status !== "recording") return null;
+  if (state.status !== "listening" && state.status !== "recording" && state.status !== "connecting") return null;
   if (dictation.levelSource() !== "pcm") {
     return <span className="dict-level-none" title="当前识别引擎不向页面提供音频电平">当前引擎不提供电平</span>;
   }

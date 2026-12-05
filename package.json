@@ -82,6 +82,7 @@
     "notify-chime": "tsx scripts/qa/notify-chime.mts",
     "ws-send-ack": "node scripts/qa/ws-send-ack.mjs",
     "send-ack": "node scripts/qa/send-ack-page.mjs",
+    "call-send-ack": "node scripts/qa/call-send-ack.mjs",
     "composer-input": "node scripts/qa/composer-input-sweep.mjs",
     "web-notify-sweep": "node scripts/qa/web-notify-sweep.mjs",
     "apk": "bash scripts/build-apk.sh",
@@ -140,7 +141,13 @@
     "turn-reply-units": "tsx scripts/qa/turn-reply-units.mts",
     "rail-nav-dom": "node scripts/qa/rail-nav-dom.mjs",
     "topology-drag-dom": "node scripts/qa/topology-drag-dom.mjs",
-    "topology-link-dom": "node scripts/qa/topology-link-dom.mjs"
+    "topology-link-dom": "node scripts/qa/topology-link-dom.mjs",
+    "call-interrupt-held": "node scripts/qa/call-interrupt-held.mjs",
+    "hotwords-learn": "tsx scripts/qa/hotwords-learn.mts",
+    "asr-preroll": "node scripts/qa/asr-preroll.mjs",
+    "asr-client-connect": "node --import tsx scripts/qa/asr-client-connect.mts",
+    "hotwords-learn-page": "node scripts/qa/hotwords-learn-page.mjs",
+    "asr-stop-early": "node scripts/qa/asr-stop-early.mjs"
   },
   "engines": {
     "node": ">=22.5"

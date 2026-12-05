@@ -122,6 +122,10 @@ try {
     await ev(`(document.querySelector('.queue-row.unsure .queue-btn').click(), 1)`);
     const stillSwallowed = await waitFor(`document.querySelector('.queue-row.unsure')?.textContent.includes(${JSON.stringify(MARK)}) ? 1 : 0`, 14_000);
     check("a retry into the still-dead socket comes back as 未送达 (not stuck in sending…)", stillSwallowed);
+    // 超时只能把**这一行**改回 unsure；另插一条会让同一句话在队列里出现两份（旧行还会永远卡在
+    // 「sending…」）。这是 #26 的一个真缺口：只有行数能看出来。
+    check("…and it is still ONE row (no duplicate copy of the same sentence)", (await ev(`document.querySelectorAll('.queue-row').length`)) === 1,
+      `rows=${await ev(`document.querySelectorAll('.queue-row').length`)}`);
     check("…and that retry did go out (swallowed twice)", (await ev("window.__swallowed")) === 2, `swallowed=${await ev("window.__swallowed")}`);
 
     // ---- the socket is healthy again: ↑ lands it, exactly once --------------------------------

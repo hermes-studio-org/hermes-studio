@@ -203,27 +203,36 @@ try {
   saveSettings({ hotwords: [], correctedHotwords: [], dynamicHotwords: true, hotwordLimit: 100 });
 }
 
-// ---- 9. explicit learning: server-side diff, pollution filters, cap, undo ----
-const learned = learnFromCorrection("sess-learn",
-  "识别成 结果不对",
-  "改成：长飞光纤 / kasmvnc / 量化交易 / a551e / https://x.com / 客户 / 朋友 / 然后 / 另一个词 / 第四个词 / 第五个词");
-check("only genuinely new, well-shaped words are learned (max 3)",
-  learned.learned.length === 3 && learned.learned.every((h) => h.origin === "corrected" && h.weight === 4),
-  learned.learned.map((h) => h.word).join(","));
-check("generic words, hex ids, URLs and code are refused",
-  !learned.learned.some((h) => ["客户", "朋友", "然后", "a551e", "https", "x.com"].includes(h.word))
-  && learned.skipped.length > 0,
-  `skipped: ${learned.skipped.join(",")}`);
-const noiseOnly = learnFromCorrection("sess-learn-noise", "原文", "a551e https://x.com 客户 朋友 ```ts const x=1```");
-check("a correction made only of noise learns nothing and reports every rejected shape",
-  noiseOnly.learned.length === 0 && ["a551e", "https", "x.com", "客户", "朋友"].every((w) => noiseOnly.skipped.includes(w)),
-  `skipped: ${noiseOnly.skipped.join(",")}`);
-check("learned words are persisted with session/time and shown as corrected",
+// ---- 9. explicit learning: substitution-only diff, noise filters, two-hit gate, undo ----
+// 对齐是按位置的：这里每处都是「把一个词换成另一个词」。追加整句不算纠正，
+// 那四个现场例子（今天开会→今天下午三点开会 等）在 hotwords-learn.mts 里守着。
+const SRC = "打开 aa 和 bb 和 cc 和 dd 用";
+const DST = "打开 kasmvnc 和 betabox 和 nvtop 和 wanda 用";
+const first = learnFromCorrection("sess-learn", SRC, DST);
+check("a genuine substitution is captured on the first sighting, capped at 3",
+  first.learned.length === 0 && first.suggested.length === 3, `learned=${first.learned.length} suggested=${first.suggested.join(",")}`);
+check("…suggestions stay out of the recognition pool",
+  first.suggested.every((w) => !hotwordsFor(store).some((h) => h.word === w && h.origin === "corrected")),
+  first.suggested.join(","));
+const second = learnFromCorrection("sess-learn", SRC, DST);
+check("the second sighting promotes them (hits>=2)",
+  second.learned.length === 3 && second.learned.every((h) => h.origin === "corrected" && h.weight === 4),
+  second.learned.map((h) => h.word).join(","));
+check("…and they carry the session/time/hits",
   getSettings().voice.correctedHotwords.some((c) => c.word === "kasmvnc" && c.sessionId === "sess-learn"
-    && c.createdAt > 0 && c.hits === 1)
+    && c.createdAt > 0 && c.hits === 2 && c.status === "learned")
   && hotwordsFor(store).some((h) => h.origin === "corrected" && h.word === "kasmvnc"));
+check("generic words, hex ids, URLs and code are refused",
+  learnFromCorrection("sess-noise2", "打开 aa", "打开 a551e").learned.length === 0
+  && learnFromCorrection("sess-noise3", "打开 aa", "打开 aa 客户").learned.length === 0);
+const noiseOnly = learnFromCorrection("sess-learn-noise", "原文", "a551e https://x.com 客户 朋友 ```ts const x=1```");
+check("a correction made only of additions learns nothing and reports the rejected shapes",
+  noiseOnly.learned.length === 0 && noiseOnly.suggested.length === 0
+  && ["a551e", "https", "x.com"].every((w) => noiseOnly.skipped.includes(w))
+  && noiseOnly.skipped.join("").includes("客户") && noiseOnly.skipped.join("").includes("朋友"),
+  `skipped: ${noiseOnly.skipped.join(",")}`);
 check("re-learning an existing correction increments hits instead of duplicating",
-  learnFromCorrection("sess-learn", "不对", "改成：kasmvnc").learned.length === 1
+  learnFromCorrection("sess-learn", "aa", "kasmvnc").learned.length === 1
   && getSettings().voice.correctedHotwords.filter((c) => c.word === "kasmvnc").length === 1);
 check("a correction can be forgotten without touching fixed words",
   forgetCorrectedHotword("KASMVNC")
