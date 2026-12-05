@@ -672,7 +672,9 @@ export function openDashscopeStream(opts: {
   });
   socket.on("error", (e: Error) => {
     startedReject?.(e); startedReject = null;
-    opts.onError(`dashscope asr socket: ${e.message}`);
+    // Closing a CONNECTING socket on purpose (operator cancelled) surfaces as an error event; that is
+    // not a failure worth an [asr] error line, and it would bury the real ones.
+    if (!closing) opts.onError(`dashscope asr socket: ${e.message}`);
   });
   socket.on("close", notifyDone);
 

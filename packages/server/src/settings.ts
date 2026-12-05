@@ -612,6 +612,9 @@ export function initSettings(dataDir: string, store: Store): Settings {
       && c.weight === 4 && (c.sessionId === undefined || typeof c.sessionId === "string")
       && typeof c.createdAt === "number" && Number.isFinite(c.createdAt)
       && typeof c.hits === "number" && Number.isFinite(c.hits) && c.hits >= 0)
+      // one normalised status on load: legacy entries (no field) stay active, anything unknown is a
+      // candidate, so a stray value can neither reach the recogniser nor make the writer reject later
+      .map((c) => ({ ...c, status: c.status === "learned" || c.status === undefined ? undefined : "suggested" as const }))
       .slice(0, 2000)
     : [];
   cache = {

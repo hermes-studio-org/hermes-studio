@@ -1882,6 +1882,12 @@ class Dictation {
     } catch (e) {
       // An abandoned start (#51) failing on its way out is not an error the operator should see.
       if (this.#stale(gen)) return false;
+      // The relay socket was opened BEFORE the microphone (deliberately). If the microphone never
+      // comes up, nobody else will collect that socket now that the watchdog waits for the capture:
+      // without this, a denied permission left an OPEN relay, an upstream task and a stream that the
+      // next start() reused.
+      this.#releaseCapture();
+      this.#closeStream();
       this.#set({ status: "error", error: String((e as Error)?.message ?? e) });
       return false;
     }
@@ -2073,6 +2079,8 @@ class Dictation {
     // this one, and the failure copy would otherwise only ever describe the first socket.
     this.#opened = false;
     this.#ready = false;
+    // the old timer judged the previous socket; let the new one start its own window
+    if (this.#watch !== null) { window.clearTimeout(this.#watch); this.#watch = null; }
     const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/asr${q}`);
     ws.binaryType = "arraybuffer";
     this.#ws = ws;
@@ -2109,7 +2117,7 @@ class Dictation {
         // this must not be gated on "connecting" — that was a page stuck on 正在连接识别… for the
         // whole utterance, with partials arriving and never rendered.
         if (this.#streaming && !this.#asked
-          && (this.#state.status === "connecting" || this.#state.status === "requesting")) {
+          && this.#state.status === "connecting") {
           this.#set({ status: "listening", engine: "stream", error: "" });
         }
         return;

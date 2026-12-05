@@ -28,17 +28,11 @@ export interface ContextText {
   recent: boolean;
 }
 
-/** A stored "word" that is really a clause: longer than a word, or several latin words in a row.
- *  Only used to screen entries written before the two-hit gate existed. */
-function looksLikeClause(word: string): boolean {
-  // the old miner grabbed 2..8 Han characters as one "word", so 7–8 is its clause-shaped tail
-  if (/[一-龥]/.test(word)) return word.length > 6 && !/\s/.test(word);
-  return word.trim().split(/\s+/).length > 3;
-}
-
 /** Keep explicitly learned words small and reviewable; they are global, not per-session state. */
 const MAX_CORRECTED = 200;
 const MAX_CORRECTED_PER_UTTERANCE = 3;
+/** Slots kept free for words seen once, so a full pool can still learn a new correction. */
+const SUGGESTED_RESERVE = 20;
 /** DashScope's instant-vocabulary ceiling. */
 export const MAX_ASR_VOCABULARY = 2000;
 /** DashScope allows at most 50 weight-50 "super" hotwords. */
@@ -346,13 +340,9 @@ export function hotwordsFor(store: Store, sessionId?: string): Hotword[] {
 
   for (const c of (v.correctedHotwords ?? [])) {
     if (out.length >= limit) break;
-    // Only an entry that is either explicitly learned or predates the field may be sent: a typo'd or
-    // unknown status must fail closed, not sail past the gate.
-    if (c.status && c.status !== "learned") continue;
-    // Entries from before the two-hit gate have no status, and the old rule stored whole appended
-    // clauses ("今天下午三点开会"). Those are exactly the words this release stops learning, so a
-    // clause-shaped legacy entry is kept in the list (deletable) but not sent to the recogniser.
-    if (looksLikeClause(c.word)) continue;
+    // Only a word that has been promoted (or one written before the field existed) is sent. Anything
+    // else — a pending candidate, or a status value this build does not know — stays out.
+    if (c.status !== undefined && c.status !== "learned") continue;
     const key = c.word.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -400,6 +390,8 @@ function diffTokens(text: string): DiffToken[] {
 interface DiffOp {
   kind: "same" | "sub" | "ins" | "del";
   token?: DiffToken;
+  /** the original token this substitution replaced (only for `sub`) */
+  from?: DiffToken;
 }
 
 /** Needleman–Wunsch over tokens. A substitution costs the same as an insertion plus a deletion, so the
@@ -422,7 +414,7 @@ function alignTokens(a: DiffToken[], b: DiffToken[]): DiffOp[] {
       ops.push({ kind: "same", token: b[j - 1] }); i--; j--; continue;
     }
     if (i > 0 && j > 0 && dp[i][j] === dp[i - 1][j - 1] + 1) {
-      ops.push({ kind: "sub", token: b[j - 1] }); i--; j--; continue;
+      ops.push({ kind: "sub", token: b[j - 1], from: a[i - 1] }); i--; j--; continue;
     }
     if (j > 0 && dp[i][j] === dp[i][j - 1] + 1) { ops.push({ kind: "ins", token: b[j - 1] }); j--; continue; }
     ops.push({ kind: "del", token: a[i - 1] }); i--;
@@ -442,7 +434,8 @@ export interface CorrectionDiff {
 }
 
 const phraseOf = (tokens: DiffToken[]): string =>
-  tokens.every((t) => t.cjk) ? tokens.map((t) => t.text).join("") : tokens.map((t) => t.text).join(" ");
+  // a CJK run is written without spaces even when a latin letter is part of it ("U盘")
+  tokens.some((t) => t.cjk) ? tokens.map((t) => t.text).join("") : tokens.map((t) => t.text).join(" ");
 
 function candidateFrom(tokens: DiffToken[]): string | null {
   if (!tokens.length) return null;
@@ -452,8 +445,8 @@ function candidateFrom(tokens: DiffToken[]): string | null {
     if (text.length < 2 || text.length > 12) return null;
   } else if (tokens.length > 3 || text.length > 24) {
     return null;
-  } else if (tokens.some((t) => t.text.length < 2)) {
-    // a single letter/digit is ambiguous ("方案A" → "B"), the same reason one Han character is refused
+  } else if (tokens.length === 1 && text.length < 2) {
+    // a lone letter/digit ("方案A" → "B") is ambiguous, but "U盘"/"B超" are ordinary words
     return null;
   }
   if (!passesWordFilters(text, text.toLowerCase())) return null;
@@ -470,15 +463,31 @@ export function diffCorrection(original: string, corrected: string): CorrectionD
   const insertions: string[] = [];
   let deletions = 0;
   let run: DiffToken[] = [];
+  let replaced: DiffToken[] = [];
+  const multiset = (xs: DiffToken[]): string => xs.map((t) => t.lower).sort().join(" ");
   const flush = (): void => {
     if (!run.length) return;
     const candidate = candidateFrom(run);
-    if (candidate) substitutions.push(candidate);
+    // A pure reordering aligns as substitutions but corrected nothing: the same tokens came back in
+    // another order. Judged on the replaced SPAN, not on "the word appears somewhere in the sentence"
+    // (that also threw away genuine fixes like figrna → figma).
+    if (candidate && multiset(run) !== multiset(replaced)) substitutions.push(candidate);
     else rejected.push(phraseOf(run));
     run = [];
+    replaced = [];
   };
-  for (const op of ops) {
-    if (op.kind === "sub") { run.push(op.token!); continue; }
+  for (let k = 0; k < ops.length; k += 1) {
+    const op = ops[k];
+    if (op.kind === "sub") { run.push(op.token!); replaced.push(op.from!); continue; }
+    // "U盘" / "B超": the letter is the whole substitution, but on its own it is not a word. Take the
+    // untouched token right after it so the learned term is the word the operator actually typed.
+    if (run.length === 1 && !run[0].cjk && run[0].text.length === 1
+      && ops[k].kind === "same" && ops[k].token?.cjk) {
+      run.push(ops[k].token!);
+      k += 1;
+      flush();
+      continue;
+    }
     flush();
     if (op.kind === "ins") insertions.push(op.token!.text);
     else if (op.kind === "del") deletions += 1;
@@ -503,7 +512,6 @@ export function learnFromCorrection(
   const before = v.correctedHotwords ?? [];
   const diff = diffCorrection(original, corrected);
   const fixedLower = new Set(v.hotwords.map(parseHotword).filter(Boolean).map((h) => h!.word.toLowerCase()));
-  const originalLower = new Set(diffTokens(original).map((t) => t.lower));
   const byLower = new Map(before.map((c) => [c.word.toLowerCase(), c]));
   const learned: Hotword[] = [];
   const suggested: string[] = [];
@@ -519,9 +527,6 @@ export function learnFromCorrection(
     if (learned.length + suggested.length >= MAX_CORRECTED_PER_UTTERANCE) break;
     const lower = raw.toLowerCase();
     if (fixedLower.has(lower) || counted.has(lower)) continue;
-    // A pure reordering ("明天下午" → "下午明天") aligns as substitutions but corrected nothing: every
-    // token was already in the sentence, so there is no misspelling to learn.
-    if (diffTokens(raw).every((t) => originalLower.has(t.lower))) continue;
     counted.add(lower);
     const existing = byLower.get(lower);
     const hits = (existing?.hits ?? 0) + 1;
@@ -545,8 +550,12 @@ export function learnFromCorrection(
     // Suggestions are cheap; when the ring trims, spend the space on entries actually in use. The
     // newest learned words must survive, so suggestions come FIRST and the slice keeps the tail.
     const all = [...byLower.values()];
-    const ordered = [...all.filter((c) => c.status === "suggested"), ...all.filter((c) => c.status !== "suggested")];
-    kept = ordered.slice(-MAX_CORRECTED);
+    const candidates = all.filter((c) => c.status === "suggested");
+    const active = all.filter((c) => c.status !== "suggested");
+    // Reserve space for candidates: with the pool full, a new suggestion used to be dropped forever,
+    // so the two-hit gate could never be passed again. The oldest active words give way instead.
+    const activeBudget = MAX_CORRECTED - SUGGESTED_RESERVE;
+    kept = [...active.slice(-activeBudget), ...candidates.slice(-SUGGESTED_RESERVE)];
     saveSettings({ correctedHotwords: kept });
   }
   // A word counts as a suggestion only if it really landed in the store: on a full pool the new
