@@ -202,18 +202,26 @@ try {
     content.body.markdown.includes("Alpha body") && content.body.frontmatter.includes("name: alpha") &&
     Array.isArray(content.body.files), `${content.status}`);
 
-  const toggle = await call(`/api/skills/toggle${q}`, { method: "PUT", body: JSON.stringify({ name: "alpha", enabled: false }) });
+  const toggleNoConfirm = await call(`/api/skills/toggle${q}`, { method: "PUT", body: JSON.stringify({ name: "beta", enabled: false }) });
+  check("toggle 无确认令牌同样被拒绝（400）", toggleNoConfirm.status === 400, `${toggleNoConfirm.status}`);
+  const toggle = await call(`/api/skills/toggle${q}`, { method: "PUT", body: JSON.stringify({ name: "beta", enabled: false, confirm: "SAVE" }) });
   const cfgText = fs.readFileSync(path.join(root, "config.yaml"), "utf8");
   check("toggle 写入 config.yaml 并备份", toggle.status === 200 && toggle.body.backup === true &&
-    cfgText.includes("alpha") && fs.readdirSync(root).some((f) => f.startsWith("config.yaml.bak.")),
+    cfgText.includes("beta") && fs.readdirSync(root).some((f) => f.startsWith("config.yaml.bak.")),
     `status=${toggle.status}`);
   const noConfirm = await call(`/api/skills/file${q}`, { method: "PUT", body: JSON.stringify({ name: "alpha", content: "bad" }) });
   check("无确认令牌的写操作被拒绝（400）", noConfirm.status === 400, `${noConfirm.status}`);
+  const externalWrite = await call(`/api/skills/file${q}`, { method: "PUT", body: JSON.stringify({ name: "delta", content: "unlocked body", confirm: "SAVE" }) });
+  check("外部技能未解锁时服务端拒绝写入（403）", externalWrite.status === 403 && externalWrite.body.error === "readonly",
+    `${externalWrite.status} ${JSON.stringify(externalWrite.body).slice(0, 90)}`);
   const unlock = await call(`/api/skills/unlock${q}`, { method: "PUT", body: JSON.stringify({ name: "delta", confirm: "UNLOCK" }) });
   check("unlock 改 .usage.json 并留备份", unlock.status === 200 &&
     fs.readdirSync(skillsRoot).some((f) => f.startsWith(".usage.json.bak.")) &&
     JSON.parse(fs.readFileSync(path.join(skillsRoot, ".usage.json"), "utf8")).delta.locked === false,
     `status=${unlock.status}`);
+  const externalWriteAfter = await call(`/api/skills/file${q}`, { method: "PUT", body: JSON.stringify({ name: "delta", content: "unlocked body", confirm: "SAVE" }) });
+  check("显式解锁后写入外部技能成功", externalWriteAfter.status === 200 &&
+    fs.readFileSync(path.join(deltaDir, "SKILL.md"), "utf8").includes("unlocked body"), `${externalWriteAfter.status}`);
   const saveDirs = await call(`/api/skills/external-dirs${q}`, { method: "PUT", body: JSON.stringify({ dirs: [external], confirm: "SAVE" }) });
   check("外部目录保存后显式回报异常", saveDirs.status === 200 &&
     Array.isArray(saveDirs.body.entries) && saveDirs.body.dirs.length === 1, `${saveDirs.status}`);

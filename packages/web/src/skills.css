@@ -100,6 +100,7 @@
 .skills-empty { padding: 18px 8px; color: var(--text-dim, #9aa7b8); font-size: 12px; text-align: center; }
 
 .skills-usage { border: 1px solid var(--line, #303747); border-radius: 8px; padding: 10px 12px; margin: 8px 0; }
+.skills-usage-note { margin: 6px 0 8px; color: var(--text-dim, #9aa7b8); font-size: 11px; line-height: 1.5; }
 .skills-usage-bar { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
 .skills-usage-total { margin-left: auto; font-size: 11px; color: var(--text-dim, #9aa7b8); }
 .skills-usage-chart { display: flex; align-items: flex-end; gap: 3px; height: 96px; }

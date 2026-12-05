@@ -147,7 +147,7 @@ export function SkillsPage(): JSX.Element {
 
   const toggle = (row: SkillRow) => {
     if (row.source === "external" && !unlocked) return;
-    void act(`/api/skills/toggle${qs}`, { name: row.name, enabled: row.disabled }, row.disabled ? "已启用" : "已停用");
+    void act(`/api/skills/toggle${qs}`, { name: row.name, enabled: row.disabled, confirm: "SAVE" }, row.disabled ? "已启用" : "已停用");
   };
 
   const saveEdit = async () => {
@@ -207,14 +207,15 @@ export function SkillsPage(): JSX.Element {
 
       {usageOpen ? (
         <section className="skills-usage" id="set-skills-usage" data-setgroup="skills" data-testid="skills-usage">
-          <h4 className="set-group" data-setgroup="skills">用量统计（只按 use_count）</h4>
+          <h4 className="set-group" data-setgroup="skills">用量统计（排序只按 use_count）</h4>
+          <p className="skills-usage-note">柱状图按天统计「当天最后使用过的技能数」——Hermes 只记录累计 use_count，没有逐次事件，无法拆成按天次数。</p>
           <div className="skills-usage-bar">
             {[7, 30, 90].map((n) => <button key={n} className={`set-mini ${days === n ? "on" : ""}`} onClick={() => setDays(n)}>{n} 天</button>)}
             <span className="skills-usage-total">累计使用 {usage?.totalUses ?? 0} 次</span>
           </div>
           <div className="skills-usage-chart" data-testid="skills-usage-chart">
             {(usage?.byDay ?? []).map((d) => (
-              <div className="skills-usage-col" key={d.date} title={`${d.date} · ${d.count}`}>
+              <div className="skills-usage-col" key={d.date} title={`${d.date} · 当天最后使用过 ${d.count} 个技能`}>
                 <i style={{ height: `${Math.max(4, (d.count / maxBar) * 100)}%` }} />
                 <span>{d.date.slice(5)}</span>
               </div>

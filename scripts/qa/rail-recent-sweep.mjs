@@ -60,7 +60,7 @@ const seeded = await ev(`(async () => {
 })()`);
 console.log(`fixture: ${N} sessions in ${DIR}`);
 
-const reload = async () => { await send("Page.reload", { ignoreCache: true }); await sleep(6200); };
+const reload = async () => { await send("Page.reload", { ignoreCache: true }); await sleep(3800); };
 await reload();
 
 const rootSel = (section) => section === "arch" ? "#rail-archived" : "#rail-workspaces";
@@ -197,12 +197,23 @@ check("archiving a session does not change the workspace's stored limit",
   wsGroup.rows.length >= 10 && wsGroup.stored[`ws:${DIR}`] === 10, JSON.stringify({ rows: wsGroup.rows.length, stored: wsGroup.stored }));
 check("the archived section uses its own key (no arch: value leaked in)",
   !archGroup.missing && archGroup.stored[`arch:${DIR}`] === undefined, JSON.stringify({ missing: archGroup.missing, stored: archGroup.stored }));
-await ev(`(() => { localStorage.setItem('hermes-studio.railGroup','stage'); localStorage.setItem('hermes-studio.railMore', JSON.stringify({'ws:stage:unclassified':10})); return true; })()`);
+await ev(`(() => {
+  localStorage.setItem('hermes-studio.railGroup','stage');
+  const m = JSON.parse(localStorage.getItem('hermes-studio.railMore') ?? '{}');
+  m['ws:stage:unclassified'] = 10;
+  localStorage.setItem('hermes-studio.railMore', JSON.stringify(m));
+  return true;
+})()`);
 await reload();
 const stageGroup = await readGroup("stage:unclassified", "ws");
 check("a stage group keeps a separate absolute limit", stageGroup.rows.length === 10,
   JSON.stringify({ rows: stageGroup.rows.length, more: stageGroup.more }));
 await ev(`(() => { localStorage.setItem('hermes-studio.railGroup','workspace'); return true; })()`);
+await reload();
+const backToWs = await readGroup(DIR, "ws");
+check("switching grouping modes does not prune the workspace's stored limit",
+  backToWs.rows.length >= 10 && backToWs.stored[`ws:${DIR}`] === 10,
+  JSON.stringify({ rows: backToWs.rows.length, stored: backToWs.stored }));
 
 // --- phone drawer: the short label must not wrap ---------------------------------------------
 await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });

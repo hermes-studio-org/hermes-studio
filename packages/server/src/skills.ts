@@ -261,7 +261,7 @@ export function assertWithinRoot(root: string, candidate: string): string {
 export interface SkillFileEntry { path: string; name: string; isDir: boolean; }
 
 /** scripts/references/templates/assets tree, with realpath checks on every entry. */
-export function listSkillFiles(skillDir: string, limit = 300): SkillFileEntry[] {
+export function listSkillFiles(skillDir: string, limit = 300, skipped: string[] = []): SkillFileEntry[] {
   const safeRoot = assertWithinRoot(skillDir, skillDir);
   const out: SkillFileEntry[] = [];
   const wanted = new Set(["scripts", "references", "templates", "assets"]);
@@ -272,15 +272,18 @@ export function listSkillFiles(skillDir: string, limit = 300): SkillFileEntry[] 
     while (stack.length && out.length < limit) {
       const cur = stack.pop()!;
       for (const ent of fs.readdirSync(cur.dir, { withFileTypes: true })) {
+        if (out.length >= limit) break;          // one huge references/ dir must not blow past the cap
         const full = path.join(cur.dir, ent.name);
         let st: fs.Stats;
         try { st = fs.lstatSync(full); } catch { continue; }
         if (st.isSymbolicLink()) {
-          // Resolve, but refuse anything outside the skill directory.
-          assertWithinRoot(safeRoot, full);
+          // A stale or malicious symlink must not make the WHOLE detail pane fail — skip that file.
+          try { assertWithinRoot(safeRoot, full); } catch { skipped.push(path.relative(safeRoot, full)); continue; }
         }
         const rel = `${cur.prefix}/${ent.name}`;
-        const isDir = st.isDirectory() || (st.isSymbolicLink() && fs.statSync(full).isDirectory());
+        let isDir: boolean;
+        try { isDir = st.isDirectory() || (st.isSymbolicLink() && fs.statSync(full).isDirectory()); }
+        catch { skipped.push(path.relative(safeRoot, full)); continue; }
         out.push({ path: rel, name: ent.name, isDir });
         if (isDir && out.length < limit) stack.push({ dir: full, prefix: rel });
       }
@@ -398,6 +401,24 @@ function confirmOf(body: Record<string, unknown>, expected: string, present: boo
   }
 }
 
+// A server-side, short-lived unlock grant. The frontend's `unlocked` flag is only a hint — without
+// this gate an operator (or any script with the session cookie) could skip the UI's 解锁 button and
+// write an external skill directly. `/unlock` mints the grant; every mutating route checks it.
+const unlockGrants = new Map<string, number>();
+const unlockKey = (scope: SkillScope, name: string): string => `${scope.root}\u0000${name}`;
+function grantUnlock(scope: SkillScope, name: string): void {
+  unlockGrants.set(unlockKey(scope, name), Date.now() + 60_000);
+}
+function assertWritable(row: { source: string; locked: boolean; name: string }, scope: SkillScope): void {
+  const native = row.source === "local" || row.source === "agent";
+  const key = unlockKey(scope, row.name);
+  if (native && !row.locked) return;
+  const until = unlockGrants.get(key) ?? 0;
+  if (until > Date.now()) return;              // explicit 解锁 within the last minute
+  if (until) unlockGrants.delete(key);
+  throw new SkillsError(403, "readonly", `skill is read-only (${row.source}${row.locked ? ", locked" : ""}) — unlock first`);
+}
+
 export interface SkillsPayload {
   scope: { home: string; profile: string; root: string; label: string };
   skills: SkillRow[];
@@ -504,22 +525,27 @@ export async function skillsApi(
       const safe = assertWithinRoot(row.root, target);
       const content = fs.readFileSync(safe, "utf8");
       const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(content);
+      const skippedFiles: string[] = [];
       return send(200, {
         name: row.name,
         path: fileParam ?? "SKILL.md",
         content,
         frontmatter: frontmatter?.[1] ?? "",
         markdown: frontmatter ? content.slice(frontmatter[0].length) : content,
-        files: fileParam ? [] : listSkillFiles(path.dirname(safe)),
+        files: fileParam ? [] : listSkillFiles(path.dirname(safe), 300, skippedFiles),
+        skippedFiles,
         source: row.source,
         readonly: row.source !== "local" && row.source !== "agent",
       }), true;
     }
     if (p === "/api/skills/toggle" && is("PUT")) {
+      confirmOf(body, "SAVE", true);
       const scope = resolveScope(q);
       const name = String(body.name ?? "");
       const enabled = Boolean(body.enabled);
       if (!name) throw new SkillsError(400, "name_required", "name is required");
+      const { row } = findSkill(scope, name, process.env);
+      assertWritable(row, scope);
       const backup = backupFile(scope.configPath);
       const doc = configDocument(scope.configPath);
       const skillsNode = doc.getIn(["skills"], true) ?? doc.createNode({});
@@ -562,6 +588,7 @@ export async function skillsApi(
       const scope = resolveScope(q);
       const name = String(body.name ?? "");
       const { row } = findSkill(scope, name, process.env);
+      assertWritable(row, scope);
       if (!row.path || !row.root) throw new SkillsError(404, "not_found", "skill has no file on disk");
       const safe = assertWithinRoot(row.root, row.path);
       const backup = backupFile(safe);
@@ -579,13 +606,15 @@ export async function skillsApi(
       rec.locked = false;
       raw[name] = rec;
       writeUsage(scope, raw);
-      return send(200, { ok: true, name, backup: Boolean(backup) }), true;
+      grantUnlock(scope, name);
+      return send(200, { ok: true, name, backup: Boolean(backup), grantSeconds: 60 }), true;
     }
     if (p === "/api/skills" && is("DELETE")) {
       confirmOf(body, "DELETE", true);
       const scope = resolveScope(q);
       const name = String(body.name ?? "");
       const { row } = findSkill(scope, name, process.env);
+      assertWritable(row, scope);
       if (!row.path || !row.root) throw new SkillsError(404, "not_found", "skill has no file on disk");
       const skillDir = assertWithinRoot(row.root, path.dirname(row.path));
       // Never delete outright: move into the profile's own .archive (Hermes' convention).

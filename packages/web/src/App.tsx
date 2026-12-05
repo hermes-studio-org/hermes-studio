@@ -1217,30 +1217,33 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
   const workspacesOpen = Boolean(needle) || !folded.workspaces;
   const archivedOpen = Boolean((needle && archivedGroups.length) || !folded.archived);
 
-  // Prune fold keys for directories that no longer have any sessions — otherwise a deleted project
-  // keeps its flag forever (AionUi prunes its expansion state the same way). Guarded on a NON-EMPTY
-  // list: at first paint the sessions have not arrived yet, and pruning against "nothing" would wipe
-  // the operator's layout on every single reload.
-  // Wait until the first session snapshot has arrived before pruning. A reload briefly renders a
-  // snapshot with other groups (or none) while the REST list is still in flight; pruning on that
-  // intermediate shape silently dropped a persisted per-group limit (caught by the E2E sweep).
-  // The grace period only gates the FIRST prune of a page — later group changes prune immediately.
-  const [railReady, setRailReady] = useState(false);
+  // Prune fold keys ONLY for directories that have actually DISAPPEARED from the session registry.
+  // The old prune keyed off the currently VISIBLE groups: a search, a rail-group switch, or an
+  // in-flight snapshot silently dropped persisted preferences. Build the path set from every
+  // session instead (both groupings, independent of needle/railGroup), and only remove a key once
+  // its path has been seen and is later gone. No timer, so a slow snapshot can never race it.
+  const storagePaths = useMemo(() => {
+    const rows = [...railRows(sessions, cold), ...archived.map((s) => ({ s, cold: Boolean(s.cold) }))]
+      .filter(({ s }) => s.role !== "main");
+    const out = new Set<string>();
+    for (const g of groupSessions(rows)) out.add(g.path);
+    for (const g of groupByStage(rows)) out.add(g.path);
+    return out;
+  }, [sessions, cold, archived]);
+  const seenStoragePaths = useRef<Set<string>>(new Set());
   useEffect(() => {
-    if (railReady || conn !== "online") return;
-    const t = window.setTimeout(() => setRailReady(true), 5000);
-    return () => window.clearTimeout(t);
-  }, [conn, railReady]);
-  const foldPaths = useMemo(() => new Set([...groups, ...archivedGroups].map((g) => g.path)), [groups, archivedGroups]);
-  useEffect(() => {
-    if (!railReady || !foldPaths.size) return;
+    if (!storagePaths.size) return;
+    for (const p of storagePaths) seenStoragePaths.current.add(p);
     const keep = <T,>(o: Record<string, T>): Record<string, T> => {
-      const entries = Object.entries(o).filter(([k]) => foldPaths.has(k.replace(/^(ws|arch):/, "")));
+      const entries = Object.entries(o).filter(([k]) => {
+        const p = k.replace(/^(ws|arch):/, "");
+        return !seenStoragePaths.current.has(p) || storagePaths.has(p);
+      });
       return entries.length === Object.keys(o).length ? o : Object.fromEntries(entries);
     };
     setClosed(keep);
     setMore(keep);
-  }, [foldPaths, railReady]);
+  }, [storagePaths]);
 
   /** Render one section's directory list. `ns` namespaces the fold keys, so the SAME directory path
    *  can be open in 工作空间 and folded in 已归档 without the two fighting over one flag. */
