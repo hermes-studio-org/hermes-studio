@@ -91,6 +91,13 @@ try {
   await size(1200);
   await send("Page.navigate", { url: BASE });
   await sleep(2600);
+  // A service worker cached under :8901 can keep serving the OLD bundle after BASE is overridden.
+  await ev(`(async () => { if (navigator.serviceWorker) {
+    for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister();
+  }
+  if (window.caches) for (const k of await caches.keys()) await caches.delete(k);
+  return true; })()`);
+  await send("Page.reload", { ignoreCache: true }); await sleep(2600);
   const code = await ev(`fetch('/api/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:${JSON.stringify(U)},password:${JSON.stringify(P)}})}).then(r=>r.status)`);
   if (code !== 200) { console.error(`login failed (${code}) — nothing below would mean anything`); process.exit(1); }
   console.log("PASS  login accepted  — 200");

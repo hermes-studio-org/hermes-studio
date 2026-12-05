@@ -32,6 +32,22 @@ export function groupByStage<T extends { id: string; stage?: string | null; titl
  *  enough that four projects still fit on one screen. */
 export const RAIL_RECENT = 5;
 
+/** Hard ceiling for an incrementally unrolled group. The rail is a navigation list, not a
+ *  transcript: beyond a hundred rows the operator should use search, not keep doubling. */
+export const RAIL_LIMIT_MAX = 100;
+
+/** Legacy persist value for a group the operator had fully unrolled with the old boolean switch.
+ *  `-1` keeps that intent: such a group still shows every row instead of silently shrinking. */
+export const RAIL_ALL = -1;
+
+/** The next absolute display limit after one 「再显示」 click: 5 → 10 → 20 → 40 → 80 → 100.
+ *  `0` means "not unrolled yet" and `-1` is the legacy all-visible sentinel (no further step). */
+export function nextRailLimit(current: number): number {
+  if (current === RAIL_ALL) return RAIL_ALL;
+  if (current <= 0) return RAIL_RECENT * 2;
+  return Math.min(RAIL_LIMIT_MAX, current * 2);
+}
+
 /** The rail's synthetic group for the 主 agent (issue #84). It is NOT a path and never matches one:
  *  the row is rendered without a directory header, at the very top, outside 工作空间. Kept as a
  *  sentinel so `groupSessions()` can never accidentally produce it from a real `<data>/main-bot` path. */
@@ -79,8 +95,9 @@ export function railRows<T extends { id: string; cold?: boolean | null }>(
  *
  * Rules, in order — and each one is a case where hiding a row costs the operator something real:
  *  · a search shows every match (that view claims to have found them);
- *  · an unrolled group shows everything (that is what the click bought);
+ *  · `limit: RAIL_ALL` (the old `expanded: true` persisted value) shows everything;
  *  · otherwise the newest `limit` are shown, and the count that is left is returned for the label.
+ *    An incremental unroll passes an absolute limit (10 / 20 / 40 …), never a boolean.
  *
  * The group holding the ACTIVE session does NOT get a pass any more (it used to): a workspace with
  * twelve sessions was the one place the rail refused to fold, which is where folding was wanted most
@@ -95,6 +112,7 @@ export function splitRecent<T>(
   opts: {
     limit?: number;
     searching?: boolean;
+    /** @deprecated Kept for the persisted legacy `true`; callers should pass `limit: RAIL_ALL`. */
     expanded?: boolean;
     isActive?: (item: T) => boolean;
     /**
@@ -109,9 +127,11 @@ export function splitRecent<T>(
     mustShow?: (item: T) => boolean;
   } = {},
 ): { shown: T[]; hidden: number } {
-  const limit = Math.min(100, Math.max(1, Math.floor(opts.limit ?? RAIL_RECENT)));
+  const requested = opts.limit ?? (opts.expanded ? RAIL_ALL : RAIL_RECENT);
+  const showAll = opts.searching || requested === RAIL_ALL;
+  const limit = showAll ? items.length : Math.min(RAIL_LIMIT_MAX, Math.max(1, Math.floor(requested)));
   const all = [...items];
-  if (opts.searching || opts.expanded || all.length <= limit) {
+  if (showAll || all.length <= limit) {
     return { shown: all, hidden: 0 };
   }
   const shown = all.slice(0, limit);
