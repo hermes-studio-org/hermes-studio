@@ -2680,6 +2680,12 @@ export class SessionManager {
        * those side effects to avoid logging the operator's words twice.
        */
       skipLog?: boolean;
+      /**
+       * 抢话等待：进入「cancel 上一轮、等它真的停」这段循环的**那一刻**调一次。客户端据此知道
+       * 「帧到了，只是在等服务端停上一轮」——否则它的 8s 回执预算会在一次合法的 15s 等待里到期，
+       * 把马上要发的句子报成「未发送」，诱使重发（服务端只按 rowId 幂等，人工重发不带 rowId → 两份）。
+       */
+      onHeld?: () => void;
     } = {},
   ): Promise<TurnOutcome> {
     const s = this.#need(sessionId);
@@ -2713,6 +2719,9 @@ export class SessionManager {
         // starting the new one. Without the wait, the cancel (async) races the new prompt and
         // the operator got "turn already running" for doing exactly what a call invites.
         if (!opts.interrupt) throw new Error("turn already running");
+        // 帧到了、但服务端要先停上一轮才能起新回合：先回执「held」，客户端的 8s 判死才不会
+        // 落在一次合法的 15s 等待里（收到 held 后它改成 90s 预算，见 state.ts #armHeldWatch）。
+        opts.onHeld?.();
         // Take the floor: cancel whatever is running and wait for THE TURN WE CANCELLED to
         // really stop. Another interrupting utterance may have started a turn meanwhile — this
         // call is an interrupt too, so it takes that one as well rather than failing with

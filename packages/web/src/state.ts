@@ -440,6 +440,11 @@ export const PERM_ACK_MS = 8000;
  *  milliseconds when it is there at all — this is not a latency budget, it is a liveness verdict. */
 export const SEND_ACK_MS = 8000;
 
+/** 抢话（call）发送的额外说明：服务端在忙时会先 cancel、再等「被取消的那一轮真的停」
+ *  （TURN_SETTLE_TIMEOUT_MS = 15s）才起新回合，这期间不发 `turn-start`。所以服务端在进入那段
+ *  等待时立刻回一帧 `prompt-held`（session-manager 的 onHeld），客户端据此把预算换成 HELD_ACK_MS；
+ *  收不到 held 就是真没到，8s 仍然有效。 */
+
 /** The clock a prompt waits on once the server said it is HOLDING it (`prompt-held`).
  *
  *  Longer than `SEND_ACK_MS` because the wait is known and legitimate — the frame is in the
@@ -1000,9 +1005,13 @@ export class Cockpit {
    *  with a `pid` and registered in `#pendingSends`; the server echoes the pid on the `turn-start` it
    *  causes. Silence within `SEND_ACK_MS` means nobody received it, and the words go back into the
    *  queue as an `unsure` row rather than vanishing. */
-  sendPrompt(sessionId: string, text: string, attachments: PromptAttachment[] = []): void {
+  sendPrompt(sessionId: string, text: string, attachments: PromptAttachment[] = [], interrupt = false, persist = false): void {
     if (!text.trim() && !attachments.length) return;
-    this.#sendAcked(sessionId, { text, attachments });
+    this.#sendAcked(sessionId, {
+      text, attachments,
+      ...(interrupt ? { interrupt: true } : {}),
+      ...(persist ? { persist: true } : {}),
+    });
   }
 
   /** One place builds the wire frame that expects a `turn-start` back (issue #26): a ready-session
@@ -1014,22 +1023,41 @@ export class Cockpit {
     attachments: PromptAttachment[];
     interrupt?: boolean;
     rowId?: string;
+    /** 只记在本地、不上线：操作者亲手重发（↑）时不能带 rowId（服务器的 #104 幂等会把它当同一行的
+     *  第二份吞掉），但看门狗超时后必须知道「退回哪一行」——否则会另插一条 unsure，旧行永远卡在
+     *  「发送中」。 */
+    trackRowId?: string;
+    /** 通话页的语音句子：发送这一刻就先落一条 inflight 队列行（会写 localStorage）。页面在这之后
+     *  被系统回收/崩溃时，这句话仍以「未发送」留在盘上，而不是随 `resetText()` 一起消失。 */
+    persist?: boolean;
   }): void {
     const pid = `p-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    let trackRowId = opts.rowId ?? opts.trackRowId;
+    if (!trackRowId && opts.persist) {
+      trackRowId = `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const rows = this.#queues.get(sessionId) ?? [];
+      this.#setQueue(sessionId, [...rows, {
+        id: trackRowId, text: opts.text, attachments: opts.attachments, at: Date.now(), pid, inflight: true,
+      }]);
+    }
     const cmd: ClientCommand = { t: "prompt", sessionId, text: opts.text, attachments: opts.attachments, pid,
       ...(opts.interrupt ? { interrupt: true } : {}), ...(opts.rowId ? { rowId: opts.rowId } : {}) };
-    const delivered = this.send(cmd);
+    // 队列里已经有这一行时，断线分支必须**不再排一份**（否则重连后同一句话说两遍）。
+    const delivered = this.send(cmd, { queueIfOffline: !trackRowId });
     // Not OPEN: `send()` filed the prompt in the queue itself and told the operator so — that row IS
     // the acknowledgement, and registering a second one would duplicate his words on reconnect.
     if (!delivered) {
-      if (opts.rowId) {
+      if (trackRowId) {
         const rows = this.#queues.get(sessionId) ?? [];
-        this.#setQueue(sessionId, rows.map((r) => (r.id === opts.rowId ? { ...r, inflight: false } : r)));
+        this.#setQueue(sessionId, rows.map((r) => (r.id === trackRowId ? { ...r, inflight: false } : r)));
       }
+      // 占场标记必须还回去：drainQueue 见到 `#takingFloor` 就直接 return，离线点一次重发会把
+      // 整个队列永久卡死（直到整页重载）。
+      this.#takingFloor.delete(sessionId);
       return;
     }
     const timer = setTimeout(() => this.#requeueUnconfirmed(pid), SEND_ACK_MS);
-    this.#pendingSends.set(pid, { sessionId, pid, text: opts.text, attachments: opts.attachments, rowId: opts.rowId, timer });
+    this.#pendingSends.set(pid, { sessionId, pid, text: opts.text, attachments: opts.attachments, rowId: trackRowId, timer });
   }
 
   /** The server started a turn for this prompt: it is a real message now. */
@@ -1110,7 +1138,7 @@ export class Cockpit {
   /** Send a command. Returns false when it could not go out and was queued for the next
    *  connection — a caller that promises the operator "delivered" must not do so for a queued
    *  command, and one that watches for an acknowledgement must not expect one. */
-  send(cmd: ClientCommand): boolean {
+  send(cmd: ClientCommand, opts?: { queueIfOffline?: boolean }): boolean {
     if (this.auth === "out") {
       // Queueing here would promise a delivery that can never happen.
       this.#setNet(false, "未登录 — 请先登录再发送指令");
@@ -1128,7 +1156,9 @@ export class Cockpit {
       // the agent did in the meantime, so a message pressed during a blip can land on a busy turn and
       // be refused. File it in the queue instead — the queue is the operator's, it survives a reload,
       // and it hands over at the next turn-end with `interrupt: true`, which is safe either way.
-      this.enqueuePrompt(cmd.sessionId, cmd.text, cmd.attachments ?? []);
+      // 调用方已经有这一行在队列里（通话持久行 / 重发）时不准再排一份：两份同文行会让重连后的
+      // drain 把同一句话说两遍，而且两行互相顶住。
+      if (opts?.queueIfOffline !== false) this.enqueuePrompt(cmd.sessionId, cmd.text, cmd.attachments ?? []);
       this.#setNet(false, "连接已断开 — 消息已排队，重连后自动发送");
       return false;
     }
@@ -1163,8 +1193,9 @@ export class Cockpit {
           id: String(r.id ?? `q-${r.at ?? Date.now()}`), text: r.text, attachments: r.attachments ?? [], at: r.at ?? Date.now(),
           // `unsure` survives a reload (issue #26): a message that was never confirmed is still
           // unconfirmed after a refresh, and must not turn into an ordinary queued row that the
-          // drain would then send on its own.
-          ...(r.unsure ? { unsure: true, pid: typeof r.pid === "string" ? r.pid : undefined } : {}),
+          // drain would then send on its own. 发送中（inflight）同理：页面没了，替它跑看门狗的定时器
+          // 也就没了，重载后它同样是「未发送」，否则会永远停在「发送中」或者被 drain 悄悄发一遍。
+          ...((r.unsure || r.inflight) ? { unsure: true, pid: typeof r.pid === "string" ? r.pid : undefined } : {}),
         }));
     } catch { return []; }
   }
@@ -1303,6 +1334,9 @@ export class Cockpit {
   /** The ✕: drop it. (Nothing was sent, so there is nothing to undo server-side.) */
   dropQueued(sessionId: string, id: string): void {
     const rows = this.#queues.get(sessionId) ?? [];
+    const gone = rows.find((r) => r.id === id);
+    // 丢掉一条还在飞的：它的看门狗也必须停，否则 8s 后会把这句话又塞回队列（「删了又回来」）。
+    if (gone?.pid) this.#forgetSent(gone.pid);
     this.#setQueue(sessionId, rows.filter((r) => r.id !== id));
   }
 
@@ -1326,10 +1360,11 @@ export class Cockpit {
     // `unsure` and takes the ordinary in-flight path (its `turn-start` settles it, #26).
     this.#setQueue(sessionId, rows.map((r) => (r.id === id ? { ...r, inflight: true, unsure: false } : r)));
     // Acknowledged like any other send (#26): a retry can hit the same dead socket, and then the row
-    // has to come back rather than sit in "sending…" forever.
+    // has to come back rather than sit in "sending…" forever — `trackRowId` (local only) is what lets
+    // the watchdog restore THIS row instead of filing a duplicate of the same sentence.
     // NO `rowId`: ↑ / ⌘Enter 是操作者**亲手**再发一次（他刚在一行 unsure 上按了按钮）。带上行号会让
     // 服务器的幂等（#104）把这一次当成「同一行的第二份副本」吞掉 —— 幂等只属于自动 drain，不属于人。
-    this.#sendAcked(sessionId, { text: item.text, attachments: item.attachments, interrupt: true });
+    this.#sendAcked(sessionId, { text: item.text, attachments: item.attachments, interrupt: true, trackRowId: id });
   }
 
   /** ⌘/Ctrl+Enter — 插话: put what is in the box on the floor NOW, interrupting the running turn.
@@ -2472,12 +2507,21 @@ export class Cockpit {
         // A prompt refused with "turn already running" never became a message, and the red bubble is
         // not a place to keep the operator's sentence: file it again so the queue hands it over at
         // turn-end. A race costs a delay; it must not cost the words.
-        const rejected = (e.message as { payload?: { rejectedPrompt?: unknown; pid?: unknown } }).payload?.rejectedPrompt;
+        const rejected = (e.message as { payload?: { rejectedPrompt?: unknown; pid?: unknown; text?: unknown } }).payload?.rejectedPrompt;
         // A refusal names the prompt it refused: drop the ack budget for it, because the branch below
         // is already putting that sentence back in line (#26). Without this the timeout fires later
         // and files a SECOND copy of the same message.
         const refusedPid = (e.message as { payload?: { pid?: unknown } }).payload?.pid;
-        if (typeof refusedPid === "string") this.#forgetSent(refusedPid);
+        if (typeof refusedPid === "string") {
+          // 有些失败帧只带 pid、不带 rejectedPrompt（最典型：抢话时「上一个回合没能停下来」，
+          // 服务端见 index.ts 的 lost 名单不含它）。它同样意味着「这句话一个字都没落地」——
+          // 只清 pending 就等于静默丢掉操作者刚说的话，所以按看门狗同一条路放回队列。
+          const payloadText = (e.message as { payload?: { text?: unknown } }).payload?.text;
+          const turnFailed = e.message.kind === "meta" && typeof rejected !== "string"
+            && typeof payloadText === "string" && payloadText.startsWith("turn failed:");
+          if (turnFailed) this.#requeueUnconfirmed(refusedPid);
+          else this.#forgetSent(refusedPid);
+        }
         if (e.message.kind === "meta" && typeof rejected === "string" && rejected.trim()) {
           this.enqueuePrompt(e.message.sessionId, rejected);
         }

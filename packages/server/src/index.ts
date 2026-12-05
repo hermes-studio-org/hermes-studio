@@ -791,6 +791,8 @@ function runPrompt(
     void mgr.prompt(sessionId, text, attachments, {
       interrupt,
       pid,
+      // 抢话要先停上一轮：立刻回「held」，页面的 8s 判死才不会被一次合法的等待误判成丢包。
+      onHeld: () => { if (pid) emit({ t: "prompt-held", sessionId, pid }); },
       // First send opts in to auto-recovery; the resend carries attempt:1 so a second lost turn stops.
       autoRecover: { mode: "resend", ...(attempt === 0 ? {} : { attempt: 1 }) },
       // The first delivery already logged the user row / turn-start; only the ACP submit is retried.
