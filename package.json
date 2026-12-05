@@ -55,6 +55,7 @@
     "backend-mode-cli-e2e": "node scripts/qa/backend-mode-cli-sweep.mjs",
     "auth-smoke": "node scripts/auth-smoke.mjs",
     "workspace-smoke": "node scripts/workspace-smoke.mjs",
+    "skills-page-sweep": "tsx scripts/qa/skills-page-sweep.mts",
     "attach-upload": "tsx scripts/qa/attach-upload-sweep.mts",
     "attach-draft-units": "tsx scripts/qa/attach-draft-units.mts",
     "attach-link-e2e": "tsx scripts/qa/attach-link-e2e.mts",

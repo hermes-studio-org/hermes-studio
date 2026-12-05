@@ -24,6 +24,7 @@ import { createJudgeOps } from "./workflow/judge.js";
 import { BACKENDS } from "./acp/backends.js";
 import { HERMES_DEFAULT_HOME, classifyError, checkedHealth, coerceRow, inspectRow, planFor, rowWarnings, seedRows, startupCheck } from "./acp/registry.js";
 import { ChangedOnDiskError, FsError, listDirs, readTextFile, statFile, writeTextFile } from "./fs.js";
+import { skillsApi } from "./skills.js";
 import { diskFileName, maxUploadBytes, parseMultipart, safeUploadName, uploadDir } from "./upload.js";
 import { acquireInstanceLock, humanAge } from "./instance-lock.js";
 import { repairMisTieredTitles } from "./title-repair.js";
@@ -2521,6 +2522,12 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
           ...(typeof field === "string" ? { field } : {}),
         });
       }
+    }
+    // Global skills page (v0.41.0 B). Declared AFTER the auth gate above on purpose:
+    // these routes touch Hermes homes and must never be reachable anonymously.
+    if (url.pathname.startsWith("/api/skills")) {
+      const payload = req.method === "GET" ? {} : await readJson(req);
+      if (await skillsApi(url, req.method ?? "GET", payload, (code, value) => send(res, code, value))) return;
     }
     // The model ids the configured endpoint really serves, for the settings dropdowns
     // ("其它的也可选"): ask the endpoint instead of shipping a catalogue.
