@@ -28,9 +28,11 @@ const freePort = () => new Promise((res, rej) => {
 
 const PORT = await freePort();
 const DATA = mkdtempSync(path.join(tmpdir(), "agentus-rodv2-"));
-// 短参数：静默期 700ms、中性 2.5s、硬超时 5s —— 用短参数测定时器行为，不真等 30min/2h。
+// 短参数：静默期 700ms、完成注入宽限 800ms、中性 2.5s、硬超时 5s —— 用短参数测定时器行为，不真等 30min/2h。
+// 0.44.3：COMPLETION_GRACE_MS 必须显式设短值，否则默认 10s 会把这些短参数用例的回推推迟到超时。
 const TIMING = {
   HERMES_STUDIO_REPLY_QUIET_MS: "700",
+  HERMES_STUDIO_COMPLETION_GRACE_MS: "800",
   HERMES_STUDIO_REPLY_NEUTRAL_MS: "2500",
   HERMES_STUDIO_REPLY_HARD_MS: "5000",
 };

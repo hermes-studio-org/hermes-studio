@@ -898,6 +898,60 @@ const agent = () => ({
       }, secs * 1000);
     }
 
+    // `[gap-delegation:E:G]` — 0.44.3「假完成窗口」红证夹具。回合结束后立刻发 running 快照，
+    // E 毫秒后只发 exited（不发 completion），再过 G 毫秒才注入 completion（＝网关注入完成通知）。
+    // exit→completion 这段空洞里 busy/background/pendingCompletions 全假：旧代码 quiet 期一到就投
+    // 假「跑完了」，而 completion 唤醒的新回合还在跑、真完成无人登记。新代码靠 COMPLETION_GRACE_MS
+    // 宽限窗口撑到新回合起来。
+    if (/\[gap-delegation:\d+:\d+\]/.test(text)) {
+      const [, eStr, gStr] = /\[gap-delegation:(\d+):(\d+)\]/.exec(text) ?? [];
+      const exitMs = Number(eStr ?? 1500);
+      const gapMs = Number(gStr ?? 2000);
+      const subId = `deleg-gap-${sessionId}`;
+      const snap = (rows) => ({
+        sessionUpdate: "agent_thought_chunk",
+        _meta: { hermes: { kind: "background", tasks: rows } },
+        content: { type: "text", text: "" },
+      });
+      const row = {
+        id: subId, kind: "delegation", command: "子代理并行查资料", pid: null,
+        status: "running", phase: "running", uptimeSeconds: 1, notifyOnComplete: true, taskCount: 3,
+      };
+      void send(agent._conn, sessionId, snap([row])).catch(() => undefined);
+      setTimeout(() => {
+        void send(agent._conn, sessionId, snap([{ ...row, status: "exited", phase: "completed", exitCode: 0 }]))
+          .catch(() => undefined);
+        setTimeout(() => {
+          void send(agent._conn, sessionId, {
+            sessionUpdate: "agent_thought_chunk",
+            _meta: { hermes: { kind: "completion", text: `子代理已完成（gap 夹具）：并行查资料结束`, processId: subId } },
+            content: { type: "text", text: "" },
+          }).catch(() => undefined);
+        }, gapMs);
+      }, exitMs);
+    }
+
+    // `[exit-only:E]` — 0.44.3「真·干完」夹具：running → E 毫秒后 exited，之后没有 completion、
+    // 没有新回合。宽限窗口过后必须照常投「跑完了」，不能因为防假完成就永远不发。
+    if (/\[exit-only:\d+\]/.test(text)) {
+      const exitMs = Number(/\[exit-only:(\d+)\]/.exec(text)?.[1] ?? 1500);
+      const subId = `deleg-exitonly-${sessionId}`;
+      const snap = (rows) => ({
+        sessionUpdate: "agent_thought_chunk",
+        _meta: { hermes: { kind: "background", tasks: rows } },
+        content: { type: "text", text: "" },
+      });
+      const row = {
+        id: subId, kind: "delegation", command: "一次性子代理", pid: null,
+        status: "running", phase: "running", uptimeSeconds: 1, notifyOnComplete: true, taskCount: 1,
+      };
+      void send(agent._conn, sessionId, snap([row])).catch(() => undefined);
+      setTimeout(() => {
+        void send(agent._conn, sessionId, snap([{ ...row, status: "exited", phase: "completed", exitCode: 0 }]))
+          .catch(() => undefined);
+      }, exitMs);
+    }
+
     // `[bgquiet]` — a SILENT background process: running, no notify, no completion carrier. This is
     // what the agent's own polling looks like, and the cockpit hides it by default (issue #35).
     if (/\[bgquiet\]/.test(text)) {

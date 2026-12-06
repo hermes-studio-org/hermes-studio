@@ -1624,14 +1624,29 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             message: "reply-on-done 只能由另一个会话发起（要有一个可以回推的 origin）；操作者模式下没人接这条通知",
           });
         }
-        // 忙的目标照旧拒收：带 --reply-on-done 不等于可以插队，抢话头仍然只有 --interrupt 一条路。
-        if (wantReply && mgr.isBusy(to) && !wantInterrupt) {
-          return send(res, 409, targetBusyBody(to));
-        }
         if (wantReply && caller === to) {
           return send(res, 400, {
             error: COCKPIT_ERRORS.badRequest,
             message: "reply-on-done 不能发给自己：那是一次普通发言，回一条「你跑完了」只会变成乒乓",
+          });
+        }
+        // 0.44.3: 忙目标 + --reply-on-done 不再裸 409 丢消息——消息和登记一起排队，等这一轮
+        // 结束再投递。抢话头仍然只有 --interrupt 一条路（排队不插队），但派活不会凭空消失，
+        // 调用方也不需要「记住带 --reply-on-done 重试」这种易错的人肉补救。
+        if (wantReply && mgr.isBusy(to) && !wantInterrupt) {
+          const originTitle = scopeRows().find((s: SessionInfo) => s.id === caller)?.title ?? null;
+          const origin = { sessionId: caller!, title: originTitle };
+          mgr.queueDispatch(to, {
+            message,
+            origin,
+            originKind: "dispatch",
+            surface: dispatchSurface(origin),
+          }, { origin: caller!, originTitle, brief: briefOf(message) });
+          // 登记刚落地，立刻让调用方的 rail 看到那条在等的回执。
+          emit(sessionsEvent());
+          return send(res, 200, {
+            delivered: false, to, code: "queued", reply_on_done: true, queued: true,
+            message: "消息已排队（目标正忙），这一轮结束后投递；回执在那时登记并回推",
           });
         }
         // 登记必须绑在**这一轮**上，而不是绑在会话上：先登记再 prompt，被 --interrupt 干掉的那一轮
