@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createGatewayController, cliCandidates, type CommandResult, type CommandRunner } from "../../packages/server/src/gateway.js";
+import { createGatewayController, cliCandidates, restartWaitBudgetMs, type CommandResult, type CommandRunner } from "../../packages/server/src/gateway.js";
 import type { CronTarget } from "../../packages/server/src/cron/jobs.js";
 
 let pass = 0;
@@ -14,9 +14,9 @@ const ok = (label: string, fn: () => void) => { fn(); pass++; console.log(`  ✓
 const target = (home: string, cmd = "hermes"): CronTarget => ({ home, profile: null, cmd });
 
 const calls: { cmd: string; args: string[] }[] = [];
-const runner = (respond: (cmd: string, args: string[]) => CommandResult): CommandRunner => async (cmd, args) => {
+const runner = (respond: (cmd: string, args: string[], opts: { timeout: number }) => CommandResult): CommandRunner => async (cmd, args, opts) => {
   calls.push({ cmd, args });
-  return respond(cmd, args);
+  return respond(cmd, args, opts);
 };
 const statusOk = (cmd: string, args: string[]) =>
   args[0] === "gateway" && args[1] === "status" ? { code: 0, out: "" } : { code: 1, out: "bad args" };
@@ -224,6 +224,88 @@ for (const bad of ["Supervisor did not relaunch: gateway did not exit", "Error: 
     if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome;
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+}
+
+{
+  // 0.44.1: drain 预算不是硬编码 90s。配置的三段之和 + CLI/server 余量必须透传到执行器。
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-budget-"));
+  fs.writeFileSync(path.join(tmp, "config.yaml"), [
+    "agent:",
+    "  restart_after_turn_timeout: 120",
+    "  cron_drain_timeout: 20",
+    "  restart_drain_timeout: 0",
+    "",
+  ].join("\n"));
+  const env = { ...process.env };
+  delete env.HERMES_RESTART_AFTER_TURN_TIMEOUT;
+  delete env.HERMES_CRON_DRAIN_TIMEOUT;
+  delete env.HERMES_RESTART_DRAIN_TIMEOUT;
+  const t = target(tmp, "/opt/good/hermes");
+  // after 120 + stop max(60, max(0, 20+10)+30=60)=60 + cli 15 = 195s + 10s server margin.
+  const expected = 205_000;
+  ok("服务端超时按 CLI 的 drain+cron 预算推导，不再是 90s 硬编码", () => {
+    assert.equal(restartWaitBudgetMs(t, env), expected);
+    assert.ok(expected > 90_000);
+  });
+  let seenTimeout = 0;
+  const ctl = createGatewayController({
+    env,
+    run: runner((cmd, args, opts) => {
+      if (args[0] === "gateway" && args[1] === "status") return { code: 0, out: "" };
+      seenTimeout = opts.timeout;
+      return { code: 0, out: "✓ Gateway relaunched by its supervisor (PID 7777)" };
+    }),
+  });
+  await ctl.restart(t);
+  ok("派生预算真的传给 CLI 执行器", () => assert.equal(seenTimeout, expected));
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+
+{
+  // 已受理形状 + 被信号杀掉 → 已受理/稍后生效，不是失败。
+  const ctl = createGatewayController({
+    run: runner((cmd, args) => {
+      if (args[0] === "gateway" && args[1] === "status") return { code: 0, out: "" };
+      return { code: 1, out: "⚠ restart proceeds: 活跃回合排空后完成", timedOut: true };
+    }),
+  });
+  const r = await ctl.restart(target("/tmp/gw-deferred"));
+  ok("drain 超时但已受理 → ok:true / deferred:true / 稍后生效文案", () => {
+    assert.equal(r.ok, true);
+    assert.equal(r.deferred, true);
+    assert.match(r.out, /已受理|稍后/);
+  });
+}
+
+{
+  // 普通非零退出（无已受理、无信号杀）仍必须失败。
+  const ctl = createGatewayController({
+    run: runner((cmd, args) => {
+      if (args[0] === "gateway" && args[1] === "status") return { code: 0, out: "" };
+      return { code: 1, out: "RuntimeError: permission denied" };
+    }),
+  });
+  const r = await ctl.restart(target("/tmp/gw-real-fail"));
+  ok("真报错仍回失败，不会被当成已受理", () => {
+    assert.equal(r.ok, false);
+    assert.equal(r.code, "cli_failed");
+    assert.match(r.out, /RuntimeError/);
+  });
+}
+
+{
+  // 超时 + 明确失败文案不能被「已受理」词翻案。
+  const ctl = createGatewayController({
+    run: runner((cmd, args) => {
+      if (args[0] === "gateway" && args[1] === "status") return { code: 0, out: "" };
+      return { code: 1, out: "restart proceeds; Supervisor did not relaunch: gateway did not exit", timedOut: true };
+    }),
+  });
+  const r = await ctl.restart(target("/tmp/gw-timeout-fail"));
+  ok("超时且明确失败 → 仍回失败，不被受理词翻案", () => {
+    assert.equal(r.ok, false);
+    assert.equal(r.code, "cli_failed");
+  });
 }
 
 console.log(`\nGateway 重启 QA：${pass}/${pass} PASS`);

@@ -151,8 +151,8 @@ function GatewayConfirmModal({ row, onCancel, onConfirm }: {
         </div>
         <p className="set-hint">
           <b>重启的是所有 Hermes 会话共用的那个 gateway，不是只重启这一行（{row.id}）。</b>
-          <br />正在跑的回合可能被排空（最多约 60 秒）后被中断，也可能被立即中断；会话变冷，需要点 resume 恢复。
-          <br />30 秒内不可重复重启。取消不会发任何请求。
+          <br />正在跑的回合会先排空（时长由 gateway 的回合等待预算决定，可能超过 60 秒）后再中断，也可能被立即中断；会话变冷，需要点 resume 恢复。
+          <br />回执若显示「已受理、稍后生效」，表示请求已送达，等活跃回合结束即完成，请勿重复点击。30 秒内不可重复重启。取消不会发任何请求。
         </p>
         <div className="row">
           <button ref={cancelRef} className="cancel" onClick={onCancel}>取消</button>
@@ -179,7 +179,7 @@ export function BackendsPanel({ authOk }: { authOk: boolean }): JSX.Element {
   // from the closure and send two restarts. This ref is the synchronous source of truth.
   const gwBusyRef = useRef<string | null>(null);
   const [gwStatus, setGwStatus] = useState<{
-    id: string; phase: "restarting" | "done" | "error"; msg: string; pid: number | null;
+    id: string; phase: "restarting" | "deferred" | "done" | "error"; msg: string; pid: number | null;
   } | null>(null);
 
   const confirmGatewayRestart = useCallback(async (id: string): Promise<void> => {
@@ -194,7 +194,7 @@ export function BackendsPanel({ authOk }: { authOk: boolean }): JSX.Element {
         method: "POST", credentials: "same-origin",
       });
       const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean; out?: string; pid?: number; code?: string; command?: string;
+        ok?: boolean; out?: string; pid?: number; code?: string; command?: string; deferred?: boolean;
       };
       if (res.status === 429) {
         setGwStatus({ id, phase: "error", msg: "30 秒内不可重复重启 gateway", pid: null });
@@ -204,6 +204,13 @@ export function BackendsPanel({ authOk }: { authOk: boolean }): JSX.Element {
         setGwStatus({
           id, phase: "error", pid: null,
           msg: data.out || `重启失败（HTTP ${res.status}）${data.code ? ` · ${data.code}` : ""}`,
+        });
+        return;
+      }
+      if (data.deferred) {
+        setGwStatus({
+          id, phase: "deferred", pid: null,
+          msg: data.out || "已受理：网关会在活跃回合结束后完成切启，无需重复点击。",
         });
         return;
       }
