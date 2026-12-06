@@ -177,10 +177,15 @@ for (const [label, toks, panel, raised] of [
   const tint = mixOld(panel, acc, 0.22);
   check(contrastRatio(tintText, tint) >= 4.5, `${label} --accent-text-tint clears AA on the 22% chip tint`,
     `${tintText} on ${tint} = ${contrastRatio(tintText, tint).toFixed(2)}:1`);
+  const raisedBg = toks.get("--bg-raised") ?? "";
+  const raisedText = toks.get("--accent-text-raised") ?? "";
+  const raisedTint = mixOld(raisedBg, acc, 0.22);
+  check(contrastRatio(raisedText, raisedTint) >= 4.5, `${label} --accent-text-raised clears AA on the 22% raised tint`,
+    `${raisedText} on ${raisedTint} = ${contrastRatio(raisedText, raisedTint).toFixed(2)}:1`);
 }
 // the @media copy of the light palette is hand-synced; a fix applied to one copy only is a bug
 if (light && sysLight) {
-  const keys = ["--bg", "--bg-panel", "--bg-raised", "--line", "--text", "--text-dim", "--accent-text", "--accent-text-tint",
+  const keys = ["--bg", "--bg-panel", "--bg-raised", "--line", "--text", "--text-dim", "--accent-text", "--accent-text-tint", "--accent-text-raised",
     "--accent", "--accent-rgb", "--accent-dim", "--on-accent"];
   check(keys.every((k) => light.get(k) === sysLight.get(k)), "the two light-palette copies agree",
     keys.filter((k) => light.get(k) !== sysLight.get(k)).map((k) => `${k}: ${light.get(k)} vs ${sysLight.get(k)}`).join("; ") || "all equal");

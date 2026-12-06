@@ -223,15 +223,15 @@ export function accentTextColor(accent: string, panel: string): string {
   return accent;
 }
 
-/** The surface an accent-coloured LABEL sits on — `.sidebar`'s wordmark, `+ new session`, the
- *  active tab, links, permission badges: all of them are drawn on `--bg-panel`. Read from the
- *  live stylesheet instead of duplicating the palette, so editing theme.css cannot leave this
- *  behind; the fallback covers a call before the stylesheet is applied (and any non-DOM call). */
-function panelSurface(fallback: string): string {
+/** A surface an accent-coloured LABEL sits on. Read from the live stylesheet instead of
+ *  duplicating the palette, so editing theme.css cannot leave this behind; the fallback covers
+ *  a call before the stylesheet is applied (and any non-DOM call). */
+function surfaceOf(name: string, fallback: string): string {
   if (typeof document === "undefined") return fallback;
-  const v = getComputedStyle(document.documentElement).getPropertyValue("--bg-panel").trim();
+  const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   return /^#[0-9a-f]{6}$/i.test(v) ? v : fallback;
 }
+const panelSurface = (fallback: string): string => surfaceOf("--bg-panel", fallback);
 
 /** Write the choice onto <html>: data-theme drives the palette, the two custom
  *  properties drive the accent (and every rgba() that is derived from it). */
@@ -254,22 +254,20 @@ export function applyTheme(config: ThemeConfig): void {
       "--accent-text",
       accentTextColor(config.accent, panelSurface(dark ? "#121a22" : "#ffffff")),
     );
-    // Selected chips paint a 22% accent tint over the panel, so a label derived for the bare
-    // panel loses ~0.7 contrast (issue #130: 4.82 -> 4.14). Derive a sibling against the
-    // tint actually painted, with the same hue/chroma rule; other text keeps --accent-text.
-    root.style.setProperty(
-      "--accent-text-tint",
-      accentTextColor(
-        config.accent,
-        mixHex(panelSurface(dark ? "#121a22" : "#ffffff"), config.accent, 0.22),
-      ),
-    );
+    // Two tinted chips sit on DIFFERENT opaque surfaces: the session-menu stage chips on
+    // --bg-panel, the rail group switch on --bg-raised. A label derived for the wrong one
+    // loses ~0.6 contrast (issue #130). Derive one sibling per surface, with the same hue.
+    const panel = panelSurface(dark ? "#121a22" : "#ffffff");
+    const raised = surfaceOf("--bg-raised", dark ? "#182430" : "#eaeef4");
+    root.style.setProperty("--accent-text-tint", accentTextColor(config.accent, mixHex(panel, config.accent, 0.22)));
+    root.style.setProperty("--accent-text-raised", accentTextColor(config.accent, mixHex(raised, config.accent, 0.22)));
     root.style.setProperty("--accent-dim", dark ? mixHex(config.accent, "#000000", 0.45) : mixHex(config.accent, "#ffffff", 0.45));
     root.style.setProperty("--on-accent", luminance(config.accent) > 0.45 ? "#101820" : "#f2f6fa");
   } else {
     root.style.removeProperty("--accent");
     root.style.removeProperty("--accent-text");
     root.style.removeProperty("--accent-text-tint");
+    root.style.removeProperty("--accent-text-raised");
     root.style.removeProperty("--accent-dim");
     root.style.removeProperty("--on-accent");
     root.style.setProperty("--accent-rgb", hexToRgbTriplet(ACCENT_FALLBACK) ?? "74, 172, 223");
