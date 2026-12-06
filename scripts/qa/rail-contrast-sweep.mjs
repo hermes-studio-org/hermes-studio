@@ -36,18 +36,45 @@ const check = (ok, what, detail = "") => {
  *  and the HSV saturation of the colour. Mirrors (but does not import) theme.ts's maths on
  *  purpose: a bug in the module under test must not be able to write its own verdict. */
 const AUDIT = `(() => {
-  const px = (s) => { const m = String(s).match(/rgba?\\(([^)]+)\\)/); if (!m) return null;
-    const p = m[1].split(',').map(Number); return { rgb: p.slice(0, 3), a: p.length > 3 ? p[3] : 1 }; };
+  const px = (s) => {
+    const str = String(s).trim();
+    if (str.startsWith("rgb(") || str.startsWith("rgba(")) {
+      const inner = str.slice(str.indexOf("(") + 1, str.lastIndexOf(")"));
+      const p = inner.replaceAll(",", " ").replaceAll("/", " ").split(" ").filter(Boolean).map(Number);
+      return { rgb: p.slice(0, 3), a: p.length > 3 ? p[3] : 1 };
+    }
+    if (str.startsWith("color(srgb")) {
+      const inner = str.slice(str.indexOf("(") + 1, str.lastIndexOf(")"));
+      const bits = inner.split("/");
+      const rgb = bits[0].trim().split(" ").filter(Boolean).slice(1).map((v) => Math.round(Number(v) * 255));
+      return { rgb, a: bits[1] === undefined ? 1 : Number(bits[1].trim()) };
+    }
+    return null;
+  };
   const lin = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
   const lum = (c) => 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
   const ratio = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
   const hsvS = (c) => { const mx = Math.max(...c); return mx === 0 ? 0 : (mx - Math.min(...c)) / mx; };
-  const surface = (el) => { let n = el, seen = null;
-    while (n) { const bg = px(getComputedStyle(n).backgroundColor);
-      if (bg && bg.a > 0.6) { seen = bg.rgb; break; } n = n.parentElement; }
-    return seen || [10, 15, 20]; };
+  /** Composite every translucent layer from the element up to the first opaque ancestor.
+   *  Stopping at the first alpha layer (or skipping it) measured the parent, not the chip. */
+  const surface = (el) => {
+    const layers = [];
+    let out = null;
+    for (let n = el; n; n = n.parentElement) {
+      const bg = px(getComputedStyle(n).backgroundColor);
+      if (!bg || bg.a <= 0) continue;
+      layers.push(bg);
+      if (bg.a >= 0.999) { out = bg.rgb; break; }
+    }
+    if (!out) out = [10, 15, 20];
+    for (let i = layers.length - (layers[layers.length - 1]?.a >= 0.999 ? 2 : 1); i >= 0; i -= 1) {
+      const l = layers[i];
+      out = out.map((v, j) => Math.round(v * (1 - l.a) + l.rgb[j] * l.a));
+    }
+    return out;
+  };
   const out = [];
-  for (const el of document.querySelectorAll('.sidebar *')) {
+  for (const el of document.querySelectorAll('.sidebar *, .sess-menu *')) {
     const own = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim().length > 1);
     if (!own) continue;
     const cs = getComputedStyle(el);
@@ -62,7 +89,8 @@ const AUDIT = `(() => {
       bg: 'rgb(' + bg.join(',') + ')', size: cs.fontSize, weight: cs.fontWeight });
   }
   const tok = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
-  return { rows: out, accentText: tok('--accent-text'), accentTextTint: tok('--accent-text-tint'), textDim: tok('--text-dim'), text: tok('--text'),
+  return { rows: out, accentText: tok('--accent-text'), accentTextTint: tok('--accent-text-tint'), accentTextRaised: tok('--accent-text-raised'),
+    bgPanel: tok('--bg-panel'), bgRaised: tok('--bg-raised'), textDim: tok('--text-dim'), text: tok('--text'),
     accent: tok('--accent'), mode: document.documentElement.dataset.theme };
 })()`;
 
@@ -82,6 +110,8 @@ const ev = async (expr, timeout = 20000) => {
   if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || "eval err");
   return r.result.value;
 };
+await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+await ev(`localStorage.setItem("hermes-studio.rail-mode", "expanded"); true`);
 
 const U = process.env.DEV_USER || "scratch";
 const P = process.env.DEV_PASS || "scratch-pass-1";
@@ -116,6 +146,10 @@ const setTheme = async (mode, accent) => {
     if (ready) break;
     await sleep(400);
   }
+  // #130: the session-menu chip is portalled outside .sidebar; open one row's menu so the
+  // audit actually sees it instead of silently skipping the second tinted chip.
+  await ev(`(() => { const b = document.querySelector('.session-item .row-menu'); if (!b) return false; b.click(); return true; })()`);
+  await sleep(700);
   return ev(AUDIT);
 };
 
@@ -168,14 +202,22 @@ for (const mode of ["dark", "light"]) {
   check(accentSat - dimSat >= 0.4, "…and separates from the neutral text by saturation, not brightness",
     `${accentSat} vs ${dimSat} = ${(accentSat - dimSat).toFixed(2)}`);
 
-  // #130: the selected group chip sits on a 22% accent tint, not the bare panel. Its label
-  // must come from the tint-specific derivation and clear the same 4.8 floor on that surface.
-  const chip = audit.rows.find((r) => r.cls.includes("on") && r.text.includes("工作空间"));
-  check(Boolean(chip), "the selected group chip is on screen to audit", chip?.color || "missing");
-  if (chip) {
-    check(chip.color.toLowerCase().replace(/\s/g, "") === hexToRgbCss(audit.accentTextTint),
-      "selected chip uses the tint-derived accent text token", `${chip.color} vs ${audit.accentTextTint}`);
-    check(chip.contrast >= 4.8, "selected chip clears the accent-text floor on its tint",
+  // #130: each selected chip sits on a 22% accent tint, but on a DIFFERENT opaque surface.
+  // Measure the composited chip colour (not its parent) and lock the matching token.
+  const railChip = audit.rows.find((r) => r.cls.includes("on") && r.text.includes("工作空间"));
+  const menuChip = audit.rows.find((r) => r.cls.includes("on")
+    && ["未分类", "待办", "进行中", "已完成"].includes(r.text));
+  for (const [label, chip, token, surface] of [
+    ["rail", railChip, audit.accentTextRaised, audit.bgRaised],
+    ["session menu", menuChip, audit.accentTextTint, audit.bgPanel],
+  ]) {
+    check(Boolean(chip), `${label} selected chip is on screen to audit`, chip?.color || "missing");
+    if (!chip) continue;
+    check(chip.color.toLowerCase().replace(/\s/g, "") === hexToRgbCss(token),
+      `${label} chip uses its surface-matched accent text token`, `${chip.color} vs ${token}`);
+    check(chip.bg === mixHexCss(surface, audit.accent, 0.22),
+      `${label} chip contrast is measured on the actual tint`, `${chip.bg} expected ${mixHexCss(surface, audit.accent, 0.22)}`);
+    check(chip.contrast >= 4.8, `${label} chip clears the accent-text floor on its tint`,
       `${chip.contrast}:1 ${chip.color} on ${chip.bg}`);
   }
 }
@@ -225,4 +267,10 @@ process.exit(fail ? 1 : 0);
 function hexToRgbCss(hex) {
   const n = Number.parseInt(String(hex).replace("#", "").slice(0, 6), 16);
   return `rgb(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255})`;
+}
+
+function mixHexCss(a, b, t) {
+  const pa = hexToRgbCss(a).match(/\d+/g).map(Number);
+  const pb = hexToRgbCss(b).match(/\d+/g).map(Number);
+  return `rgb(${pa.map((v, i) => Math.round(v + (pb[i] - v) * t)).join(",")})`;
 }
