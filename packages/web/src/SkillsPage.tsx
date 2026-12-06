@@ -3,7 +3,7 @@
 // It consumes the server's ONE merged payload from Hermes' own catalog. Filtering, search
 // and sorting are render-only (no extra request). Usage is `use_count` from Hermes'
 // `.usage.json`; view_count / patch_count never enter this surface.
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Markdown } from "./Markdown";
 import "./skills.css";
 
@@ -84,19 +84,28 @@ export function SkillsPage(): JSX.Element {
   const [usage, setUsage] = useState<UsagePayload | null>(null);
   const [usageOpen, setUsageOpen] = useState(false);
   const [days, setDays] = useState(7);
+  // A failed load on the previous scope must never overwrite the successful one after the
+  // operator switches home/profile (measured on the real home: stale 读取失败 hid 97 skills).
+  const loadGen = useRef(0);
 
   const qs = useMemo(() => scopeQuery(home, profile), [home, profile]);
 
   const load = useCallback(async () => {
+    const gen = ++loadGen.current;
     setBusy("load"); setError("");
     try {
       const payload = await api<ListPayload>(`/api/skills${qs}`);
+      if (gen !== loadGen.current) return;
       setData(payload);
       setDraftHome(payload.scope.home);
       setDraftProfile(payload.scope.profile);
       if (!payload.skills.some((s) => s.name === selected)) setSelected(payload.skills[0]?.name ?? "");
-    } catch (e) { setError((e as Error).message); }
-    finally { setBusy(""); }
+    } catch (e) {
+      if (gen !== loadGen.current) return;
+      setError((e as Error).message);
+    } finally {
+      if (gen === loadGen.current) setBusy("");
+    }
   }, [qs, selected]);
 
   const loadDetail = useCallback(async (name: string) => {

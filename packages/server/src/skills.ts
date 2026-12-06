@@ -335,23 +335,117 @@ export interface CatalogEnvelope {
   counts?: Record<string, number>;
 }
 
-let runtimeCache: { python: string; root: string } | null = null;
+export type RuntimeRunner = (file: string, args: string[], opts: {
+  encoding: "utf8"; timeout: number; stdio: ["ignore", "pipe", "pipe"]; maxBuffer?: number;
+}) => string;
 
-function hermesRuntime(env: NodeJS.ProcessEnv): { python: string; root: string } {
-  if (runtimeCache) return runtimeCache;
-  const fromEnvPython = String(env.AGENTUS_SKILLS_PYTHON ?? "").trim();
-  const fromEnvRoot = String(env.AGENTUS_SKILLS_HERMES_ROOT ?? "").trim();
-  if (fromEnvPython && fromEnvRoot) return (runtimeCache = { python: fromEnvPython, root: fromEnvRoot });
+const defaultRuntimeRunner: RuntimeRunner = (file, args, opts) =>
+  execFileSync(file, args, opts as Parameters<typeof execFileSync>[2] as never) as string;
+
+type Runtime = { python: string; root: string };
+
+let runtimeCache: { key: string; value: Runtime } | null = null;
+
+function failureReason(e: unknown): string {
+  const err = e as { stderr?: Buffer | string; stdout?: Buffer | string; message?: string };
+  const raw = String(err?.stderr ?? err?.stdout ?? err?.message ?? e ?? "unknown error");
+  return raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)[0]?.slice(0, 180) ?? "unknown error";
+}
+
+function isFile(file: string): boolean {
+  try { return fs.statSync(file).isFile(); } catch { return false; }
+}
+
+function parseRuntimeCommand(out: string): Runtime {
+  let argv: unknown;
+  try { argv = JSON.parse(out); }
+  catch { throw new Error("output was not a runtime-command JSON array"); }
+  if (!Array.isArray(argv) || typeof argv[0] !== "string" || !argv[0]) {
+    throw new Error("runtime-command JSON had no executable path");
+  }
+  const code = argv.find((a) => typeof a === "string" && a.includes("sys.path.insert"));
+  const root = typeof code === "string"
+    ? /sys\.path\.insert\(0,\s*['"]([^'"]+)['"]\)/.exec(code)?.[1] ?? ""
+    : "";
+  if (!root) throw new Error("runtime-command JSON had no sys.path.insert root");
+  return { python: argv[0], root };
+}
+
+function installDirectory(out: string): string {
+  const dir = /^Install directory:\s*(.+?)\s*$/m.exec(out)?.[1]?.trim() ?? "";
+  if (!dir) throw new Error("--version did not print an Install directory line");
+  if (!fs.existsSync(dir)) throw new Error(`install directory does not exist: ${dir}`);
+  return dir;
+}
+
+/**
+ * Resolve the python + Hermes source root used by the catalog helper.
+ *
+ * Installations differ: a fork launcher (`.hermes/bin/hermes`) understands
+ * `--print-runtime-command`, but a shell wrapper that execs the CLI does not. Walk the whole
+ * chain and keep every failure reason so an operator sees what was tried, not a bare JSON error.
+ * AGENTUS_SKILLS_PYTHON / AGENTUS_SKILLS_HERMES_ROOT override whatever discovery finds.
+ */
+export function resolveHermesRuntime(
+  env: NodeJS.ProcessEnv = process.env,
+  run: RuntimeRunner = defaultRuntimeRunner,
+): Runtime {
   const cmd = String(env.AGENTUS_HERMES_CMD ?? "hermes").trim() || "hermes";
-  const out = execFileSync(cmd, ["--print-runtime-command"], {
-    encoding: "utf8", timeout: 20_000, stdio: ["ignore", "pipe", "pipe"],
+  const explicitPython = String(env.AGENTUS_SKILLS_PYTHON ?? "").trim();
+  const explicitRoot = String(env.AGENTUS_SKILLS_HERMES_ROOT ?? "").trim();
+  const attempts: string[] = [];
+  const opts = { encoding: "utf8" as const, timeout: 20_000, stdio: ["ignore", "pipe", "pipe"] as ["ignore", "pipe", "pipe"] };
+  const attempt = (label: string, fn: () => Runtime | string): Runtime | string | null => {
+    try { return fn(); }
+    catch (e) { attempts.push(`${label}: ${failureReason(e)}`); return null; }
+  };
+  const merged = (found: Runtime): Runtime => ({
+    python: explicitPython || found.python,
+    root: explicitRoot || found.root,
   });
-  const argv = JSON.parse(out) as string[];
-  const python = argv[0];
-  const code = argv.find((a) => a.includes("sys.path.insert")) ?? "";
-  const root = /sys\.path\.insert\(0,\s*['"]([^'"]+)['"]\)/.exec(code)?.[1] ?? fromEnvRoot;
-  if (!python || !root) throw new SkillsError(502, "runtime_unknown", "cannot resolve the Hermes runtime");
-  return (runtimeCache = { python, root });
+
+  // Explicit overrides win outright when both halves are supplied — no subprocess needed.
+  if (explicitPython && explicitRoot) return { python: explicitPython, root: explicitRoot };
+
+  // 1. The configured command itself.
+  const direct = attempt(`${cmd} --print-runtime-command`, () => parseRuntimeCommand(run(cmd, ["--print-runtime-command"], opts)));
+  if (direct && typeof direct !== "string") return merged(direct);
+
+  // 2. Ask the same command where it is installed, then use that install's launcher.
+  const version = attempt(`${cmd} --version`, () => run(cmd, ["--version"], opts));
+  if (typeof version === "string") {
+    const dir = attempt(`parse install directory from ${cmd} --version`, () => installDirectory(version));
+    if (typeof dir === "string") {
+      const launcher = path.join(dir, ".hermes", "bin", "hermes");
+      if (isFile(launcher)) {
+        const viaLauncher = attempt(`${launcher} --print-runtime-command`, () => parseRuntimeCommand(run(launcher, ["--print-runtime-command"], opts)));
+        if (viaLauncher && typeof viaLauncher !== "string") return merged(viaLauncher);
+      } else {
+        attempts.push(`${launcher}: launcher not found`);
+      }
+      // 3. Last automatic resort: the install's own venv Python plus its source root.
+      const venvPython = path.join(dir, ".venv", "bin", "python");
+      if (isFile(venvPython)) return merged({ python: explicitPython || venvPython, root: explicitRoot || dir });
+      attempts.push(`${venvPython}: venv python not found`);
+    }
+  }
+
+  // A single explicit override can still finish the job when discovery yielded only one half.
+  if (explicitRoot) {
+    const venvPython = explicitPython || path.join(explicitRoot, ".venv", "bin", "python");
+    if (isFile(venvPython)) return { python: venvPython, root: explicitRoot };
+    attempts.push(`${venvPython}: explicit root's venv python not found`);
+  }
+
+  throw new SkillsError(502, "runtime_unknown",
+    `cannot resolve the Hermes runtime; tried: ${attempts.join("; ") || "no candidates"}`);
+}
+
+function hermesRuntime(env: NodeJS.ProcessEnv): Runtime {
+  const cmd = String(env.AGENTUS_HERMES_CMD ?? "hermes").trim() || "hermes";
+  const key = JSON.stringify([cmd, String(env.AGENTUS_SKILLS_PYTHON ?? ""), String(env.AGENTUS_SKILLS_HERMES_ROOT ?? "")]);
+  if (runtimeCache?.key === key) return runtimeCache.value;
+  return (runtimeCache = { key, value: resolveHermesRuntime(env) }).value;
 }
 
 /** One merged catalog from Hermes itself. Fixture injection is QA-only. */
