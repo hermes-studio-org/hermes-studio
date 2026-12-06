@@ -4073,6 +4073,9 @@ export class SessionManager {
     // time the DELETE that asked for this answers, or the page loads a slot the store still calls
     // `starting`.
     await this.#stop(s, "closed");
+    // Tool-inventory cache is capability metadata for the LIVE session only — drop it on close so a
+    // long-running process does not accumulate ≤200-tool inventories for every session ever opened.
+    this.#toolSchemas.delete(sessionId);
     this.#emitSessions();
   }
 
@@ -4516,6 +4519,12 @@ export class SessionManager {
     const toolInventory = toolInventoryOf(u);
     if (toolInventory) {
       this.#toolSchemas.set(live.info.id, { tools: toolInventory, at: Date.now() });
+      // Bound the cache even if a session is never closed cleanly (review m3): evict the oldest
+      // entry beyond 200 sessions. touch-on-read is unnecessary — attach order is a fine LRU proxy.
+      if (this.#toolSchemas.size > 200) {
+        const oldest = this.#toolSchemas.keys().next().value;
+        if (oldest !== undefined) this.#toolSchemas.delete(oldest);
+      }
       return;
     }
     // Project skills the agent is NOT loading (fork: `_meta.hermes = {kind:"project_skills"}`).
@@ -5527,13 +5536,38 @@ export function readCaps(capabilities: unknown): { fork: boolean; load: boolean;
 /** Tool inventory the agent declared at session open (fork `make_tool_inventory_update`):
  *  `_meta.hermes = {kind:"tool_inventory", tools:[{name, kind, server?, description, inputSchema}]}`.
  *  An unknown kind is ignored silently so fork and server ship independently. The payload is
- *  untrusted — callers treat it as display-only data, cap its length, never execute anything. */
+ *  untrusted — clampInventoryRow bounds each row so a 5 MB `description` or a deep schema cannot
+ *  make the preview API return megabytes; callers treat it as display-only data, never execute it. */
+function clampInventoryRow(raw: Record<string, unknown>): Record<string, unknown> {
+  const str = (v: unknown, max: number): string => (typeof v === "string" ? v.slice(0, max) : "");
+  const row: Record<string, unknown> = {
+    name: str(raw.name, 200),
+    description: str(raw.description, 600),
+  };
+  if (typeof raw.kind === "string") row.kind = str(raw.kind, 32);
+  if (typeof raw.server === "string") row.server = str(raw.server, 200);
+  // JSON.stringify with a capped budget bounds both size and (via the string) nesting depth.
+  if (raw.inputSchema !== undefined) {
+    try {
+      const json = JSON.stringify(raw.inputSchema);
+      if (json && json.length <= 64 * 1024) row.inputSchema = JSON.parse(json);
+      else row.inputSchema = {};
+    } catch {
+      row.inputSchema = {};
+    }
+  }
+  return row;
+}
+
 function toolInventoryOf(u: Record<string, unknown>): Record<string, unknown>[] | null {
   if (hermesKindOf(u) !== "tool_inventory") return null;
   const payload = hermesPayload(u);
   const tools = payload.tools;
   if (!Array.isArray(tools)) return null;
-  return tools.filter((t): t is Record<string, unknown> => !!t && typeof t === "object").slice(0, 200);
+  return tools
+    .filter((t): t is Record<string, unknown> => !!t && typeof t === "object")
+    .slice(0, 200)
+    .map(clampInventoryRow);
 }
 
 /** The sentence inside a status carrier, or null when the frame is an ordinary thought chunk.

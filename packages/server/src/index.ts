@@ -2498,7 +2498,11 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
     if (url.pathname === "/api/tools/schema" && req.method === "GET") {
       // Tool schemas the agent declared at session open (fork pushes them via `_meta.hermes.tool_inventory`
       // at attach). Read-only cache; null tools means this agent has not reported an inventory yet.
+      // Scope: inherits the browser API trust model (any authenticated browser may read a session
+      // by id), NOT the agent-side `rowOf` scope — same as /api/sessions/:id/messages. Validate the
+      // id shape so a future multi-user isolation change has a single place to tighten.
       const session = url.searchParams.get("session") ?? "";
+      if (session && !/^[\w-]+$/.test(session)) return send(res, 400, { error: "invalid session id" });
       const name = url.searchParams.get("name") ?? "";
       const cached = session ? mgr.toolSchema(session) : null;
       const schema = (cached?.tools ?? []).find((t) => t.name === name) ?? null;

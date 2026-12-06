@@ -54,28 +54,38 @@ function UsageToolsPopover({ sessionId, onClose }: { sessionId: string; onClose:
   const [schema, setSchema] = useState<Record<string, unknown> | null>(null);
   const [sample, setSample] = useState<Record<string, unknown> | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  // Request-generation guards (review m7): a slow response from an old range/row must not overwrite
+  // the state of a newer click. Increment on every request; only the latest generation may commit.
+  const loadGen = useRef(0);
+  const detailGen = useRef(0);
   // Refit when the async body changes height (loading → list → detail round-trip), else the
   // mount-time fit leaves a stale top and pushes the panel off the viewport (measured 2026-12-06).
-  const fitRef = usePopoverFit<HTMLDivElement>([loading, selected, items.length]);
+  // Detail loads asynchronously (schema + sample + skill body): refit every time the panel's
+  // content height can change, or a short list that grew a long detail would hang off-screen.
+  const fitRef = usePopoverFit<HTMLDivElement>([loading, selected, items.length, detailLoading, detail, schema, sample]);
 
   const load = useCallback(async () => {
+    const gen = ++loadGen.current;
     setLoading(true);
     setError("");
     try {
       const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/tool-usage?range=${encodeURIComponent(range)}`, { credentials: "same-origin" });
       const body = await res.json().catch(() => ({})) as { items?: UsageItem[]; error?: string };
       if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
+      if (gen !== loadGen.current) return; // a newer range request superseded this one
       setItems(body.items ?? []);
     } catch (e) {
+      if (gen !== loadGen.current) return;
       setError((e as Error).message);
       setItems([]);
     } finally {
-      setLoading(false);
+      if (gen === loadGen.current) setLoading(false);
     }
   }, [sessionId, range]);
   useEffect(() => { void load(); }, [load]);
 
   const openDetail = useCallback(async (item: UsageItem) => {
+    const gen = ++detailGen.current;
     setSelected(item);
     setDetail("");
     setSchema(null);
@@ -86,18 +96,21 @@ function UsageToolsPopover({ sessionId, onClose }: { sessionId: string; onClose:
         const res = await fetch(`/api/skills/content?name=${encodeURIComponent(item.name)}`, { credentials: "same-origin" });
         const body = await res.json().catch(() => ({})) as { content?: string; error?: string; message?: string };
         if (!res.ok) throw new Error(body.error ?? body.message ?? `HTTP ${res.status}`);
+        if (gen !== detailGen.current) return;
         setDetail(body.content ?? "");
       } else {
         const res = await fetch(`/api/tools/schema?session=${encodeURIComponent(sessionId)}&name=${encodeURIComponent(item.name)}`, { credentials: "same-origin" });
         const body = await res.json().catch(() => ({})) as { schema?: Record<string, unknown>; sample?: Record<string, unknown>; error?: string };
         if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
+        if (gen !== detailGen.current) return;
         setSchema(body.schema ?? null);
         setSample(body.sample ?? null);
       }
     } catch (e) {
+      if (gen !== detailGen.current) return;
       setDetail(`（读取失败：${(e as Error).message}）`);
     } finally {
-      setDetailLoading(false);
+      if (gen === detailGen.current) setDetailLoading(false);
     }
   }, [sessionId]);
 
@@ -138,7 +151,13 @@ function UsageToolsPopover({ sessionId, onClose }: { sessionId: string; onClose:
               <div className="usage-tools-sub">入参 schema / inputSchema</div>
               <pre>{schema ? JSON.stringify(schema.inputSchema ?? schema.parameters ?? schema, null, 2) : "（该 agent 尚未上报工具清单；升级到支持 tool_inventory 的 Hermes 后可见）"}</pre>
               <div className="usage-tools-sub">一次真实调用的入参出参</div>
-              <pre>{sample ? JSON.stringify({ input: sample.input ?? sample.payload ?? null, detail: sample.detail ?? null }, null, 2) : "（本会话暂无该工具的调用记录）"}</pre>
+              <pre>{sample ? JSON.stringify({
+                input: sample.rawInput ?? sample.input ?? null,
+                output: sample.rawOutput ?? sample.detail ?? null,
+                // Hermes ACP rows carry the call's text in `content` (an array of content blocks),
+                // not an `input`/`detail` pair — show it too so the detail is never empty on real data.
+                content: sample.content ?? null,
+              }, null, 2) : "（本会话暂无该工具的调用记录）"}</pre>
             </div>
           )}
         </div>

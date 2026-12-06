@@ -238,15 +238,28 @@ interface RawMessageRow {
   turn_id?: number | null;
 }
 
-/** Tool name from an ACP tool-call `title`: `mcp__a__b` stays whole; `terminal: cmd` / `skill_view: x`
- *  take the part before the colon; a bare `skill_manage` is the whole title. Used only by the
- *  usage-preview aggregation — the transcript keeps the full title untouched. */
-function toolNameFromTitle(title: string): string {
+/** Parse an ACP tool-call `title` into a display name + MCP flag for the usage preview. The
+ *  transcript keeps the full title untouched. Real titles come in four shapes:
+ *   - `mcp__<server>__<tool>` (Hermes MCP calls) → preserved whole, mcp=true;
+ *   - `<tool> (<server> MCP Server)` (Qoder MCP calls) → normalized to the same `mcp__` shape
+ *     so both backends' calls to one tool land in ONE row;
+ *   - `terminal: <cmd>` / `skill_view: <name>` → part before the colon;
+ *   - `Read /abs/path` / `cd /dir && …` (Qoder built-ins) → the leading verb, never the path.
+ *  Used only by the aggregation; the client-facing name is also what /api/tools/schema is queried
+ *  with, so keep it stable and free of per-call arguments. */
+function toolNameFromTitle(title: string): { name: string; mcp: boolean } {
   const t = title.trim();
-  if (!t) return "";
-  if (t.startsWith("mcp__")) return t.split(/\s/)[0];
+  if (!t) return { name: "", mcp: false };
+  if (t.startsWith("mcp__")) return { name: t.split(/\s/)[0], mcp: true };
+  // Qoder form: `update_plan (agentus-plan MCP Server)` — the parenthesized server is authoritative.
+  const mcpMatch = /^(.+?)\s+\((.+?)\s+MCP Server\)$/.exec(t);
+  if (mcpMatch) {
+    const server = mcpMatch[2].replace(/[^A-Za-z0-9_]/g, "_");
+    return { name: `mcp__${server}__${mcpMatch[1]}`, mcp: true };
+  }
   const colon = t.indexOf(":");
-  return (colon > 0 ? t.slice(0, colon) : t).trim();
+  const head = (colon > 0 ? t.slice(0, colon) : t.split(/\s/)[0]).trim();
+  return { name: head, mcp: false };
 }
 
 function rowToMessage(r: RawMessageRow): StoredMessage {
@@ -1489,18 +1502,24 @@ export class Store {
     sessionId: string,
     range: "session" | "day" | number = "session",
   ): { name: string; kind: "skill" | "tool"; mcp: boolean; count: number; lastAt: number }[] {
-    const rows = this.#db
-      .prepare("select seq, kind, payload, created_at from messages where session_id = ? order by seq asc")
-      .all(sessionId) as { seq: number; kind: string; payload: string; created_at: number }[];
-    let fromSeq = 0;
+    // `day` is pushed into SQL so idx_messages_created(session_id, created_at) is actually used
+    // (the preview's "last 24h" promise); the other ranges filter by turn boundary in JS.
     let fromTime = 0;
-    if (range === "day") {
-      fromTime = Date.now() - 24 * 60 * 60 * 1000;
-    } else if (typeof range === "number" && Number.isFinite(range) && range > 0) {
+    if (range === "day") fromTime = Date.now() - 24 * 60 * 60 * 1000;
+    const rows = (fromTime
+      ? this.#db.prepare("select seq, kind, payload, created_at from messages where session_id = ? and created_at >= ? order by seq asc").all(sessionId, fromTime)
+      : this.#db.prepare("select seq, kind, payload, created_at from messages where session_id = ? order by seq asc").all(sessionId)) as { seq: number; kind: string; payload: string; created_at: number }[];
+    let fromSeq = 0;
+    if (typeof range === "number" && Number.isFinite(range) && range > 0) {
       const userSeqs = rows.filter((r) => r.kind === "user").map((r) => r.seq);
-      // Last N turns = rows strictly after the (len-N)th user row. With u1,u2,u3 and N=1 that is
-      // seq > u2 (=u3's turn); N=2 → seq > u1. Using len-1-N would start one turn too early.
-      if (userSeqs.length > range) fromSeq = userSeqs[userSeqs.length - 1 - range + 1] ?? 0;
+      if (userSeqs.length) {
+        // Any tool row before the FIRST user is orphaned (not part of a turn) — never counted.
+        fromSeq = userSeqs[0];
+        // Last N turns = rows strictly after the (len-N)th user row. With u1,u2,u3 and N=1 that
+        // is seq > u2 (turn 3 only); N=2 → seq > u1. `userSeqs[len-N]` with a floor of the first
+        // user gives that; using len-1-N would start one turn too early.
+        if (userSeqs.length > range) fromSeq = Math.max(fromSeq, userSeqs[userSeqs.length - range] ?? fromSeq);
+      }
     }
     const counts = new Map<string, { name: string; kind: "skill" | "tool"; mcp: boolean; count: number; lastAt: number }>();
     for (const r of rows) {
@@ -1513,13 +1532,15 @@ export class Store {
         continue;
       }
       if (!title) continue;
-      const name = toolNameFromTitle(title);
+      const { name, mcp } = toolNameFromTitle(title);
       // `skill_view: holdings-analysis` is a view of a SPECIFIC skill. Aggregating it under the
       // generic `skill_view` key would make the detail tap ask for a skill literally named
       // "skill_view" (catalog_failed). Use the name after the colon as the skill's identity — the
       // explicit-view-only rule still holds: only skill_view rows ever enter the skill group.
+      // `skill_manage` (the skill registry tool) is a TOOL, not a viewable SKILL.md — putting it in
+      // the skill group makes the detail tap ask for a non-existent skill (review m6).
       const skillMatch = /^skill_view:\s*(.+)$/.exec(title.trim());
-      const skill = !!skillMatch || name === "skill_manage";
+      const skill = !!skillMatch;
       const key = skillMatch ? skillMatch[1].trim() : name;
       if (!key) continue;
       const prev = counts.get(key);
@@ -1530,7 +1551,7 @@ export class Store {
         counts.set(key, {
           name: key,
           kind: skill ? "skill" : "tool",
-          mcp: name.startsWith("mcp__"),
+          mcp,
           count: 1,
           lastAt: r.created_at,
         });
@@ -1554,7 +1575,7 @@ export class Store {
         continue;
       }
       const title = String(payload.title ?? "");
-      if (toolNameFromTitle(title) === name) return payload;
+      if (toolNameFromTitle(title).name === name) return payload;
     }
     return null;
   }

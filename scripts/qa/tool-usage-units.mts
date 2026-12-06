@@ -62,6 +62,48 @@ check("day includes recent rows", day["terminal"]?.count === 3 && day["holdings-
 // lastAt is a real timestamp
 check("lastAt is ms timestamp", sessionItems.every((i) => i.lastAt > 0 && i.lastAt <= now));
 
+// --- normalization (review M2): Qoder backends emit title shapes that must not fragment the list
+// into per-path pseudo-tools, and the two MCP spellings must merge into one row. ---
+const SID2 = "s2";
+put2("user", { text: "turn 1" }, now - 1000);
+put2("tool", { title: "Read /Users/liang/Workspace/agent-dev-workspace/worktrees/agentus-dev/packages/web/src/a.ts" }, now - 900);
+put2("tool", { title: "Read /Users/liang/Workspace/agent-dev-workspace/worktrees/agentus-dev/packages/web/src/b.ts" }, now - 800);
+put2("tool", { title: "cd /Users/liang/Workspace/agentus-dev && git status" }, now - 700);
+put2("tool", { title: "update_plan (agentus-plan MCP Server)" }, now - 600);
+put2("tool", { title: "mcp__agentus_plan__update_plan" }, now - 500);
+const norm = Object.fromEntries(store.toolUsage(SID2, "session").map((i) => [i.name, i]));
+check("Qoder 'Read /path' fragments into one 'Read' row", norm["Read"]?.count === 2 && norm["/Users"] === undefined);
+check("Qoder 'cd /dir && …' becomes 'cd', not a path", norm["cd"]?.count === 1);
+check("two MCP spellings merge into one mcp row", norm["mcp__agentus_plan__update_plan"]?.count === 2 && norm["update_plan"] === undefined && norm["mcp__agentus_plan__update_plan"]?.mcp === true);
+
+// --- real payload shape (review M1): toolSample returns the raw row so the client can show
+// rawInput / rawOutput / content — the actual ACP fields, not a fabricated input/detail pair. ---
+put2("tool", { title: "terminal: git status", rawInput: { cmd: "git status" }, rawOutput: "clean", content: [{ text: "terminal result" }] }, now - 400);
+const sample = store.toolSample(SID2, "terminal") as Record<string, unknown> | null;
+check("toolSample returns rawInput/rawOutput/content", !!sample && (sample as any).rawInput?.cmd === "git status" && (sample as any).rawOutput === "clean" && Array.isArray((sample as any).content));
+
+// --- review m5: orphan tool rows before the first `user` must not count toward "last N turns".
+const SID3 = "s3";
+const put3 = (kind: string, payload: object, at: number) =>
+  store.appendMessage({ sessionId: SID3, kind: kind as never, payload, createdAt: at });
+put3("tool", { title: "terminal: orphan" }, now - 4000);  // before any user
+put3("user", { text: "t1" }, now - 3000);
+put3("tool", { title: "terminal: one" }, now - 2900);
+put3("user", { text: "t2" }, now - 2000);
+put3("tool", { title: "terminal: two" }, now - 1900);
+put3("user", { text: "t3" }, now - 1000);
+put3("tool", { title: "terminal: three" }, now - 900);
+check("orphan tool before first user excluded from turn:3", (store.toolUsage(SID3, 3).find((i) => i.name === "terminal")?.count ?? 0) === 3);
+
+// --- review m6: skill_manage is a tool, not a viewable SKILL.md.
+put3("tool", { title: "skill_manage" }, now - 800);
+const s3 = Object.fromEntries(store.toolUsage(SID3, "session").map((i) => [i.name, i]));
+check("skill_manage classified as tool", s3["skill_manage"]?.kind === "tool");
+
+function put2(kind: string, payload: object, at: number) {
+  store.appendMessage({ sessionId: SID2, kind: kind as never, payload, createdAt: at });
+}
+
 store.close();
 fs.rmSync(dir, { recursive: true, force: true });
 console.log(`\n${pass} passed, ${fail} failed`);
