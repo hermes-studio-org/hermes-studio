@@ -1,28 +1,17 @@
-# v0.44.4 发布说明
+## Fixes
 
-0.44.3 引入的「忙目标 + --reply-on-done 自动排队」是错误设计，本版整体撤回。
+- Reverted the implicit busy-target queue introduced in v0.44.3. It was the wrong design: a `--reply-on-done` dispatch to a busy target silently queued instead of being refused, so callers could not tell their message was not delivered (company-line issue #131). This release removes the queue entirely — `queueDispatch` / `#deliverQueuedDispatch` / the queue state machine and timers, the `queued_dispatches` table, and every `queueId` / `position` / `eta` field and the `--queue` / unqueue CLI surface. On upgrade a migration runs `DROP TABLE IF EXISTS queued_dispatches` and terminalizes any leftover `phase='queued'` reply registration as `cancelled`, so no dead table or never-delivered waiter survives the upgrade.
+- Restored the two-exit busy contract. Without `--interrupt`, any send to a busy target — with or without `--reply-on-done` — answers `409 target_busy` with `code:"target_busy"`, `queued:false`, `registered:false`, and a message directing the caller to pass `--interrupt` to take the floor now or wait and resend. The message is not delivered, not queued and not registered; no row is left in the database. With `--interrupt`, the original cancel → wait for the turn to really stop → start the new turn path is unchanged byte-for-byte.
+- Kept the false-completion grace window from v0.44.3. On a subtask chain transitioning `running → exited`, a 10-second hold still defers the idle decision, so the 0.5–4 s gap before the gateway injects the real completion notice cannot produce a premature "finished" push-notification. This fix is independent of the queue and is preserved unchanged.
 
-## 行为变更
+## Notes
 
-- **忙目标恢复 409 拒收**：不带 `--interrupt` 的任意 send（含 `--reply-on-done`）一律返回
-  `409 target_busy`，错误体带 `code:"target_busy"`、`queued:false`、`registered:false`；消息不投递、
-  不排队、不登记，库里无任何残留行。文案指路「要现在就说请带 --interrupt，否则等这一轮结束后重发」。
-- **插话仍只能显式 `--interrupt`**：cancel → 等旧回合真的停 → 起新回合，行为与 0.44.2 一字节一致。
-- **排队机制全部删除**：`queueDispatch` / `#deliverQueuedDispatch` / 队列状态机与计时器 /
-  `queued_dispatches` 表 / `queueId`·`position`·`eta` 字段与接口 / `--queue`·unqueue CLI 面。
-  升级时执行 migration `DROP TABLE IF EXISTS queued_dispatches`，并把 0.44.3 遗留的
-  `phase='queued'` 回执登记终态化为 `cancelled`，不留死表、不留永不投递的挂起登记。
-- **保留 0.44.3 的假完成宽限窗**：子代理退出（`running→exited`）后 10 秒 hold 再判空闲，
-  堵住完成通知注入前 0.5–4 秒空洞里的假「跑完了」回推。此修复与排队无关，本版照旧保留。
+- Install: `npx hermes-studio@0.44.4` or `npm i -g hermes-studio@0.44.4`.
+- Fork build: this release has no new fork build; the pin from v0.44.3 (`studio/v0.23.0/merge-20261206-1338`) is unchanged.
+- Restart: this release changes the server. Restart the cockpit (`:8788`) for the fix to take effect; running sessions briefly disconnect and resume.
+- Validation: verified on a DEV instance (`:8901`) with the real server, real CLI and mock agent — 13/13 covering busy + plain send → 409, busy + `--reply-on-done` → 409 (never 200), busy + `--interrupt` → old turn cancelled and new turn started, the grace window (no notification within exit+2 s, real completion delivered afterwards), and the `queued_dispatches` table being dropped. A separate upgrade-shaped database (dead table present + a `phase='queued'` orphan row) was migrated and verified. Isolated QA sweeps: `busy-refusal-0444` 13/13, `idle-grace-gap` 8/8, `reply-on-done` 40/40, `reply-on-done-v2` 32/32, `reply-on-done-v2-restart` 16/16, `turn-reply-units` 7/7, `composer-busy` 12/12, `session-list-paging` 23/23; typecheck clean. Mutations confirmed the guards: reverting the busy branch to a 200/queued accept turns the refusal assertions red; `GRACE_MS=0` turns the grace assertion red. One independent adversarial review returned releasable with no blockers.
+- Full changelog: https://github.com/hermes-studio-org/hermes-studio/compare/v0.44.3...v0.44.4
 
-## 修复动机
+---
 
-公司线 issue #131 指出 0.44.3 把忙目标从 409 变成隐式排队，调用方在不知情下排队、且回执语义漂移。
-操作者决定排队这条路整个不要——只保留「忙就拒收」与「显式 --interrupt 打断」两种出口。
-
-## 验证
-
-- 红绿 + 变异：忙分支改回隐式排队 → 拒收断言转红；去掉宽限窗 → 宽限断言转红。
-- 回归：reply-on-done 40、reply-on-done-v2 32、reply-on-done-v2-restart 16、turn-reply-units 7、
-  idle-grace-gap 8、composer-busy 12、session-list-paging 23 —— 与 0.44.3 基线零回归。
-- dev :8901 真链路（真 CLI + mock agent）13/13。
+Internal readback to be appended after release.
