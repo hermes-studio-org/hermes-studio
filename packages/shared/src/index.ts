@@ -260,6 +260,72 @@ export interface TopologyView {
   edges: TopologyEdge[];
 }
 
+/** 记忆日历的一天（本地日，由服务端按浏览器的 UTC 偏移切好）。
+ *
+ *  三个类型是 Hindsight 自己的 fact_type：world / experience / observation。`invalidated`
+ *  是当天被推翻的条数 —— 它是**状态**不是类型，所以单独一列，不混进三个类型里。
+ */
+export interface MemoryDay {
+  /** 本地日 YYYY-MM-DD */
+  date: string;
+  world: number;
+  experience: number;
+  observation: number;
+  total: number;
+  invalidated: number;
+}
+
+/** 记忆页顶部那一行 + 日历需要的一切。
+ *
+ *  `available:false` 是**正常结果**：Hindsight 没跑、没有这个 bank、接口不认这张表，都不该
+ *  变成一张画着零点的假日历。`code` 给面板选措辞，`why` 是给人看的原因。
+ */
+export interface MemoryOverview {
+  available: boolean;
+  code?: "unreachable" | "no_bank" | "auth" | "bad_response" | "upstream_error";
+  why?: string;
+  bank?: string;
+  /** 服务端真正用的窗口（天）与分钟偏移（东八区 = 480）。 */
+  days?: number;
+  tz?: number;
+  from?: number;
+  to?: number;
+  totals?: { all: number; valid: number; invalidated: number; week: number };
+  calendar?: MemoryDay[];
+  generatedAt?: number;
+}
+
+/** 一条记忆，按面板要的方式摊平（Hindsight 的字段原样保留可用的那几个）。 */
+export interface MemoryItem {
+  id: string;
+  text: string;
+  /** world / experience / observation */
+  type: string;
+  /** valid / invalidated */
+  state: string;
+  entities: string[];
+  tags: string[];
+  /** mentioned_at（取不到时退 date），ms */
+  at: number | null;
+  proofCount?: number;
+  /** 「最近 N 天在 Studio 被召回过」——按文本前缀的**可能匹配**，不是准确计数。
+   *  没有可靠数据（Hindsight 的 access_count 从未写入、已删除），所以这里只给疑似条数。 */
+  recall?: { matches: number; windowDays: number };
+}
+
+export interface MemoryListPage {
+  available: boolean;
+  code?: "unreachable" | "no_bank" | "auth" | "bad_response" | "upstream_error";
+  why?: string;
+  bank?: string;
+  items: MemoryItem[];
+  total: number;
+  limit: number;
+  offset: number;
+  /** 召回匹配的窗口（天）；0 = 没查（服务端还没扫） */
+  recallWindowDays: number;
+}
+
 /** 一条 hermes 定时作业，按面板要的方式摊平。
  *
  *  字段全部来自 `<home>/cron/jobs.json` 里的那一行 —— 驾驶舱**不重算**调度、不改写状态，只决定

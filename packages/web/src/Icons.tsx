@@ -272,6 +272,15 @@ export const IconSubtitles = (p: IconProps = {}): JSX.Element =>
 export const IconClock = (p: IconProps = {}): JSX.Element =>
   svg(<><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 1.9" /></>, p);
 
+/** 3×3 dots — the memory page's entry. The page IS a dot matrix, so the icon is the same shape
+ *  the operator will see inside; a database cylinder would promise a table editor we do not ship. */
+export const IconMemory = (p: IconProps = {}): JSX.Element =>
+  svg(<>
+    <circle cx="6" cy="6" r="1.3" /><circle cx="12" cy="6" r="1.3" /><circle cx="18" cy="6" r="1.3" />
+    <circle cx="6" cy="12" r="1.3" /><circle cx="12" cy="12" r="1.3" /><circle cx="18" cy="12" r="1.3" />
+    <circle cx="6" cy="18" r="1.3" /><circle cx="12" cy="18" r="1.3" /><circle cx="18" cy="18" r="1.3" />
+  </>, p);
+
 /** run now — a filled triangle, distinct from IconStop's square */
 export const IconPlay = (p: IconProps = {}): JSX.Element =>
   svg(<path d="M8 5.5l10 6.5-10 6.5z" />, p);
