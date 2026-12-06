@@ -108,19 +108,30 @@ export function SkillsPage(): JSX.Element {
     }
   }, [qs, selected]);
 
+  // A mutation may be in flight while the operator edits the scope inputs. Only the newest
+  // detail/usage request may commit state; otherwise switching scope renders the old home's
+  // detail and error on top of the new list (the same stale-overwrite class as `load`).
+  const detailGen = useRef(0);
+  const usageGen = useRef(0);
+
   const loadDetail = useCallback(async (name: string) => {
+    const gen = ++detailGen.current;
     if (!name) { setDetail(null); return; }
     setDetailError(""); setEditing(false); setUnlocked(false);
     try {
       const d = await api<Detail>(`/api/skills/content${qs}&name=${encodeURIComponent(name)}`);
+      if (gen !== detailGen.current) return;
       setDetail(d); setEditText(d.content);
-    } catch (e) { setDetail(null); setDetailError((e as Error).message); }
+    } catch (e) { if (gen === detailGen.current) { setDetail(null); setDetailError((e as Error).message); } }
   }, [qs]);
 
   const loadUsage = useCallback(async () => {
     if (!usageOpen) return;
-    try { setUsage(await api<UsagePayload>(`/api/skills/usage${qs}&days=${days}`)); }
-    catch (e) { setError((e as Error).message); }
+    const gen = ++usageGen.current;
+    try {
+      const value = await api<UsagePayload>(`/api/skills/usage${qs}&days=${days}`);
+      if (gen === usageGen.current) setUsage(value);
+    } catch (e) { if (gen === usageGen.current) setError((e as Error).message); }
   }, [qs, usageOpen, days]);
 
   useEffect(() => { void load(); }, [qs]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -205,7 +216,7 @@ export function SkillsPage(): JSX.Element {
       <div className="skills-scope-edit">
         <label>主目录 <input className="set-input" value={draftHome} placeholder="留空 = 服务端默认" onChange={(e) => setDraftHome(e.target.value)} /></label>
         <label>配置 <input className="set-input" value={draftProfile} onChange={(e) => setDraftProfile(e.target.value)} /></label>
-        <button className="set-mini" disabled={busy === "load"} onClick={() => { setHome(draftHome); setProfile(draftProfile || "default"); setSelected(""); }}>切换作用域</button>
+        <button className="set-mini" disabled={busy !== ""} onClick={() => { setHome(draftHome); setProfile(draftProfile || "default"); setSelected(""); }}>切换作用域</button>
         <button className="set-mini" onClick={openDirs}>外部目录管理</button>
         <button className="set-mini" data-testid="skills-usage-toggle" onClick={() => setUsageOpen((v) => !v)}>{usageOpen ? "收起用量" : "用量统计"}</button>
       </div>
