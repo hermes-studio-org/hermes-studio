@@ -238,6 +238,17 @@ interface RawMessageRow {
   turn_id?: number | null;
 }
 
+/** Tool name from an ACP tool-call `title`: `mcp__a__b` stays whole; `terminal: cmd` / `skill_view: x`
+ *  take the part before the colon; a bare `skill_manage` is the whole title. Used only by the
+ *  usage-preview aggregation — the transcript keeps the full title untouched. */
+function toolNameFromTitle(title: string): string {
+  const t = title.trim();
+  if (!t) return "";
+  if (t.startsWith("mcp__")) return t.split(/\s/)[0];
+  const colon = t.indexOf(":");
+  return (colon > 0 ? t.slice(0, colon) : t).trim();
+}
+
 function rowToMessage(r: RawMessageRow): StoredMessage {
   return {
     seq: r.seq,
@@ -671,6 +682,10 @@ export class Store {
     // folding on "same kind as the row above" alone would merge two genuinely separate replies.
     if (!mcols.has("turn_id")) this.#db.exec("alter table messages add column turn_id integer");
     this.#db.exec("create index if not exists idx_messages_turn on messages (session_id, turn_id)");
+    // tool-usage preview: aggregate a session's tool rows by time window (最近一天) without a
+    // full scan. The existing idx_messages_ts is (session_id, seq) — seq order and created_at order
+    // diverge when a replay carries an older frame, so it cannot serve a created_at range filter.
+    this.#db.exec("create index if not exists idx_messages_created on messages (session_id, created_at)");
     // plans: the one-line TITLE a completion notification reads (issue #11). Additive, and null for
     // every existing plan — a card that has never been given a title falls back to its remark, and
     // then to the last step it closed, so an old store keeps behaving exactly as before.
@@ -1462,6 +1477,86 @@ export class Store {
       .prepare("select session_id from voice_mode where in_call = 1")
       .all() as { session_id: string }[];
     return rows.map((r) => this.getVoiceMode(r.session_id));
+  }
+
+  /** Aggregate a session's tool calls for the "recently used" preview. One row per tool-name with
+   *  its frequency and last-seen time. `range` is `session` (all), `day` (last 24h by created_at),
+   *  or a number N = the last N turns (a turn starts at a `user` row). Explicit `skill_view`
+   *  tool rows are reported as kind=skill so the preview can separate skills from tools; prompt
+   *  auto-injected skills emit no tool row and are therefore not counted (the UI says so).
+   */
+  toolUsage(
+    sessionId: string,
+    range: "session" | "day" | number = "session",
+  ): { name: string; kind: "skill" | "tool"; mcp: boolean; count: number; lastAt: number }[] {
+    const rows = this.#db
+      .prepare("select seq, kind, payload, created_at from messages where session_id = ? order by seq asc")
+      .all(sessionId) as { seq: number; kind: string; payload: string; created_at: number }[];
+    let fromSeq = 0;
+    let fromTime = 0;
+    if (range === "day") {
+      fromTime = Date.now() - 24 * 60 * 60 * 1000;
+    } else if (typeof range === "number" && Number.isFinite(range) && range > 0) {
+      const userSeqs = rows.filter((r) => r.kind === "user").map((r) => r.seq);
+      // Last N turns = rows strictly after the (len-N)th user row. With u1,u2,u3 and N=1 that is
+      // seq > u2 (=u3's turn); N=2 → seq > u1. Using len-1-N would start one turn too early.
+      if (userSeqs.length > range) fromSeq = userSeqs[userSeqs.length - 1 - range + 1] ?? 0;
+    }
+    const counts = new Map<string, { name: string; kind: "skill" | "tool"; mcp: boolean; count: number; lastAt: number }>();
+    for (const r of rows) {
+      if (r.seq <= fromSeq || r.created_at < fromTime) continue;
+      if (r.kind !== "tool") continue;
+      let title = "";
+      try {
+        title = String((JSON.parse(r.payload) as { title?: unknown }).title ?? "");
+      } catch {
+        continue;
+      }
+      if (!title) continue;
+      const name = toolNameFromTitle(title);
+      // `skill_view: holdings-analysis` is a view of a SPECIFIC skill. Aggregating it under the
+      // generic `skill_view` key would make the detail tap ask for a skill literally named
+      // "skill_view" (catalog_failed). Use the name after the colon as the skill's identity — the
+      // explicit-view-only rule still holds: only skill_view rows ever enter the skill group.
+      const skillMatch = /^skill_view:\s*(.+)$/.exec(title.trim());
+      const skill = !!skillMatch || name === "skill_manage";
+      const key = skillMatch ? skillMatch[1].trim() : name;
+      if (!key) continue;
+      const prev = counts.get(key);
+      if (prev) {
+        prev.count += 1;
+        prev.lastAt = Math.max(prev.lastAt, r.created_at);
+      } else {
+        counts.set(key, {
+          name: key,
+          kind: skill ? "skill" : "tool",
+          mcp: name.startsWith("mcp__"),
+          count: 1,
+          lastAt: r.created_at,
+        });
+      }
+    }
+    return [...counts.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  }
+
+  /** Most recent tool-call row for a tool name, for the usage-preview detail view. Returns the raw
+   *  payload so the client can show the real input/output of one call. `name` matches the parsed
+   *  title (mcp__... whole, else the part before the colon). */
+  toolSample(sessionId: string, name: string): Record<string, unknown> | null {
+    const rows = this.#db
+      .prepare("select payload from messages where session_id = ? and kind = 'tool' order by seq desc")
+      .all(sessionId) as { payload: string }[];
+    for (const r of rows) {
+      let payload: Record<string, unknown>;
+      try {
+        payload = JSON.parse(r.payload) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      const title = String(payload.title ?? "");
+      if (toolNameFromTitle(title) === name) return payload;
+    }
+    return null;
   }
 
   /**

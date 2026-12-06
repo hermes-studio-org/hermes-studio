@@ -66,7 +66,7 @@ export function useDismiss(
  *
  *  And it brings the current row into view: with 439 models the selection sits far down the list,
  *  and "which model am I on" must not require a hunt. */
-export function usePopoverFit<T extends HTMLElement>(): RefObject<T> {
+export function usePopoverFit<T extends HTMLElement>(deps: readonly unknown[] = []): RefObject<T> {
   const ref = useRef<T>(null);
   useLayoutEffect(() => {
     const el = ref.current;
@@ -103,7 +103,10 @@ export function usePopoverFit<T extends HTMLElement>(): RefObject<T> {
     fit();
     window.addEventListener("resize", fit);
     return () => window.removeEventListener("resize", fit);
-  }, []);
+    // Most callers mount the list with its final content and rely on the default `[]` (fit once).
+    // A list whose height changes after an async fetch — the usage preview — passes deps so the
+    // mount-time fit does not leave a stale top/height and push the panel off the viewport.
+  }, deps);
   return ref;
 }
 

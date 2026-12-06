@@ -661,6 +661,10 @@ export function isFrozenMcpConflict(err: unknown): boolean {
 
 export class SessionManager {
   #sessions = new Map<string, LiveSession>();
+  /** session id → the tool inventory (name/description/inputSchema/server) the agent pushed at
+   *  session open via `_meta.hermes.tool_inventory`. Manager-level so a query can read it even when
+   *  the frame arrived on a different code path; capability metadata, never written to messages. */
+  #toolSchemas = new Map<string, { tools: Record<string, unknown>[]; at: number }>();
   /** 会话 id → 等「agent 里那一轮」跑完再自己重试的定时器（issue #238）。一次性、可被新的 resume 覆盖。 */
   #busyRetries = new Map<string, NodeJS.Timeout>();
   #store: Store;
@@ -2448,6 +2452,12 @@ export class SessionManager {
     const live = this.#sessions.get(id);
     if (live) return live.info;
     return this.#store.getSession(id) ? this.#coldInfo(id) : null;
+  }
+
+  /** Tool inventory (name/description/inputSchema/server) the agent pushed at session open, for the
+   *  usage-preview detail view. Returns null when no live session has reported one yet. */
+  toolSchema(id: string): { tools: Record<string, unknown>[]; at: number } | null {
+    return this.#toolSchemas.get(id) ?? null;
   }
 
   /** #62-3：把这次选择写进 agent 自己的配置。失败只记日志 —— 会话已经在新模型上跑起来了，
@@ -4500,6 +4510,14 @@ export class SessionManager {
       this.#queueOrWakeCompletion(live, { text: finishedText, kind: "background" });
       return;
     }
+    // Tool inventory the agent declared at session open (`_meta.hermes.tool_inventory`). Cache it
+    // manager-level for the usage-preview API; it is capability metadata, not a transcript row —
+    // persisting it would put a stale tool list above last month's conversation.
+    const toolInventory = toolInventoryOf(u);
+    if (toolInventory) {
+      this.#toolSchemas.set(live.info.id, { tools: toolInventory, at: Date.now() });
+      return;
+    }
     // Project skills the agent is NOT loading (fork: `_meta.hermes = {kind:"project_skills"}`).
     // The same door, one more kind. It rides the live status channel on purpose: the sentence is
     // about THIS open, and persisting it would put 「这个仓库有 N 个 skill 未启用」 above a
@@ -5504,6 +5522,18 @@ export function readCaps(capabilities: unknown): { fork: boolean; load: boolean;
     // viewer and its exit does not end the turn (see #onChildExit).
     gatewayOwned: false,
   };
+}
+
+/** Tool inventory the agent declared at session open (fork `make_tool_inventory_update`):
+ *  `_meta.hermes = {kind:"tool_inventory", tools:[{name, kind, server?, description, inputSchema}]}`.
+ *  An unknown kind is ignored silently so fork and server ship independently. The payload is
+ *  untrusted — callers treat it as display-only data, cap its length, never execute anything. */
+function toolInventoryOf(u: Record<string, unknown>): Record<string, unknown>[] | null {
+  if (hermesKindOf(u) !== "tool_inventory") return null;
+  const payload = hermesPayload(u);
+  const tools = payload.tools;
+  if (!Array.isArray(tools)) return null;
+  return tools.filter((t): t is Record<string, unknown> => !!t && typeof t === "object").slice(0, 200);
 }
 
 /** The sentence inside a status carrier, or null when the frame is an ordinary thought chunk.

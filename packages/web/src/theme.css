@@ -4246,3 +4246,47 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
   font-size: 10px; color: var(--accent-text); background: var(--accent-dim);
   padding: 2px 8px; border-radius: 999px; pointer-events: none; white-space: nowrap;
 }
+
+/* ── Usage-tools preview popover (0.43.0) ──────────────────────────────────────────────────
+   A light trigger on the composer's usage row; the panel reuses `.tb-list` (fixed, fitted by
+   usePopoverFit: upward on desktop, a sheet above the composer on a phone). It is an aggregate
+   preview — per-skill/per-tool counts and same-panel detail — never a 4th tab. */
+.usage-tools-trigger {
+  display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto;
+  height: 22px; padding: 0 7px; white-space: nowrap;
+  background: transparent; border: 1px solid var(--line); border-radius: 999px;
+  color: var(--text-dim); font-family: inherit; font-size: 10.5px; cursor: pointer;
+}
+.usage-tools-trigger:hover, .usage-tools-trigger[aria-expanded="true"] {
+  color: var(--accent-text); border-color: var(--accent-dim); background: var(--bg-panel);
+}
+.tb-list.usage-tools {
+  min-width: 320px; max-width: min(480px, 88vw); max-height: min(62vh, 520px);
+  display: flex; flex-direction: column; overflow: hidden; padding: 8px;
+}
+.usage-tools-head { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; margin-bottom: 6px; }
+.usage-tools-title { font-size: 12px; color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usage-tools-close, .usage-tools-back {
+  flex: 0 0 auto; background: transparent; border: none; color: var(--text-dim);
+  font-family: inherit; font-size: 12px; cursor: pointer; padding: 2px 6px; border-radius: 6px;
+}
+.usage-tools-close:hover, .usage-tools-back:hover { background: var(--bg-panel); color: var(--text); }
+.usage-tools-back { margin-left: -4px; border: 1px solid var(--line); }
+.usage-tools-ranges { display: flex; gap: 5px; flex: 0 0 auto; margin-bottom: 6px; }
+.usage-tools .tb-scroll { min-height: 0; }
+.usage-tools-group {
+  position: sticky; top: 0; z-index: 1; padding: 4px 2px 2px;
+  font-size: 10px; color: var(--text-dim); background: var(--bg-raised);
+}
+.usage-tools-detail, .usage-tools-schema { min-height: 0; overflow-y: auto; flex: 1 1 auto; }
+.usage-tools-md { min-height: 0; overflow-y: auto; font-size: 12px; color: var(--text); }
+.usage-tools-sub { font-size: 10px; color: var(--text-dim); margin: 8px 0 3px; text-transform: uppercase; letter-spacing: .04em; }
+.usage-tools-desc { font-size: 12px; color: var(--text); white-space: pre-wrap; }
+.usage-tools-schema pre {
+  margin: 0; padding: 7px 8px; background: var(--bg-panel); border: 1px solid var(--line);
+  border-radius: 6px; font-size: 10.5px; line-height: 1.45; overflow-x: auto;
+  max-height: 180px; color: var(--text-dim); white-space: pre-wrap; word-break: break-word;
+}
+@media (max-width: 720px) {
+  .tb-list.usage-tools { min-width: 0; max-height: 60vh; }
+}
