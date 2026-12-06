@@ -17,7 +17,7 @@ const freePort = () => new Promise((res, rej) => { const s = createTcp(); s.on("
 
 const PORT = await freePort();
 const DATA = mkdtempSync(path.join(tmpdir(), "agentus-rodr-"));
-const TIMING = { HERMES_STUDIO_REPLY_QUIET_MS: "600", HERMES_STUDIO_REPLY_NEUTRAL_MS: "1500", HERMES_STUDIO_REPLY_HARD_MS: "4000" };
+const TIMING = { HERMES_STUDIO_REPLY_QUIET_MS: "600", HERMES_STUDIO_COMPLETION_GRACE_MS: "700", HERMES_STUDIO_REPLY_NEUTRAL_MS: "1500", HERMES_STUDIO_REPLY_HARD_MS: "4000" };
 let proc, log;
 const BASE = `http://127.0.0.1:${PORT}`;
 const start = async () => {
