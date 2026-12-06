@@ -1,7 +1,7 @@
 // Usage preview — a light popover on the composer's usage row (0.43.0 task A).
 //
 // Answers 「最近用了哪些 skill / 工具、各多少次」 — an aggregate preview, not another per-call
-// transcript (that already exists in the chat). Three ranges (session / last turn / last day), then
+// transcript (that already exists in the chat). Three ranges (last day / last turn / session), then
 // tap a row to switch to its detail INSIDE the same popover (no second layer, no 4th tab):
 //  * skill  → session-scoped GET /api/sessions/:id/skill-content (SKILL.md in the session's own
 //              backend home/profile) rendered with the app's Markdown.
@@ -25,9 +25,9 @@ type UsageItem = {
 };
 
 const RANGES: { value: Range; label: string }[] = [
-  { value: "session", label: "本会话" },
-  { value: "turn:1", label: "最近一轮" },
   { value: "day", label: "最近一天" },
+  { value: "turn:1", label: "最近一轮" },
+  { value: "session", label: "本会话" },
 ];
 
 function when(at: number): string {
@@ -46,7 +46,7 @@ function when(at: number): string {
  * be positioned (measured 2026-12-06: it fell below the trigger and off the bottom of the viewport).
  */
 function UsageToolsPopover({ sessionId, onClose }: { sessionId: string; onClose: () => void }): JSX.Element {
-  const [range, setRange] = useState<Range>("session");
+  const [range, setRange] = useState<Range>("day");
   const [items, setItems] = useState<UsageItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");

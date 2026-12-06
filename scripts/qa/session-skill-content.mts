@@ -144,6 +144,11 @@ if (cdpReady) {
   check("浮层入口出现在真实页面", opened === true,
     JSON.stringify(await ev("({url:location.href,text:document.body.innerText.slice(0,300)})")));
   await sleep(400);
+  const chips = await ev(`[...document.querySelectorAll('.usage-tools-ranges .usage-chip')].map((x) => ({ label: x.textContent.trim(), sel: x.classList.contains('sel') }))`);
+  check("三段顺序：最近一天 / 最近一轮 / 本会话",
+    JSON.stringify((chips ?? []).map((c: { label: string }) => c.label)) === JSON.stringify(["最近一天", "最近一轮", "本会话"]),
+    JSON.stringify(chips));
+  check("默认段是最近一天", (chips as { sel: boolean }[] | undefined)?.[0]?.sel === true, JSON.stringify(chips));
   const clicked = await ev(`(() => { const rows = [...document.querySelectorAll('.tb-opt')];
     const row = rows.find((x) => x.textContent.includes('alpha')); if (!row) return false; row.click(); return true; })()`);
   check("汇总列表能点到该 skill", clicked === true);
