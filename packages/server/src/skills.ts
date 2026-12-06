@@ -12,6 +12,7 @@ import { homedir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
+import { HERMES_DEFAULT_HOME } from "./acp/registry.js";
 
 export class SkillsError extends Error {
   status: number;
@@ -86,10 +87,16 @@ export function scopeForSession(
   },
   sessionId: string,
   env: NodeJS.ProcessEnv = process.env,
+  defaultHome = HERMES_DEFAULT_HOME,
 ): SkillScope {
   const row = store.getSession(sessionId);
-  const backend = row ? store.getBackend(row.backend) : null;
-  return resolveScope({ home: backend?.home ?? null, profile: backend?.profile ?? null, env });
+  if (!row) throw new SkillsError(404, "session_not_found", `unknown session: ${sessionId}`);
+  const backend = store.getBackend(row.backend);
+  if (!backend) throw new SkillsError(404, "backend_not_found", `unknown backend row: ${row.backend}`);
+  // A null home on a builtin row means "the operator's default home" — the same value spawn uses.
+  // Never fall through to process.env.HERMES_HOME here: that can point at a different home than
+  // the one the agent was actually spawned with, which is the original 读取失败 shape.
+  return resolveScope({ home: backend.home ?? defaultHome, profile: backend.profile ?? null, env });
 }
 
 export interface UsageEntry {

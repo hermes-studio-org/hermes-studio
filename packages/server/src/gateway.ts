@@ -92,7 +92,7 @@ const RUN_RE = /✓\s*Gateway relaunched by its supervisor \(PID\s+(\d+)\)/;
 const FAIL_RE = /Supervisor did not relaunch|did not exit|Failed to restart|gateway .*not running/i;
 // 「已受理」形状：CLI 在信号发出后、真正切启前打印的排空/延迟提示。只在进程确实被服务端
 // 超时信号杀掉时才采信；普通非零退出仍按失败处理，避免把真实错误里的同形词当成功。
-const ACCEPTED_RE = /(?:restart\s+)?(?:proceeds|deferred|will\s+(?:be\s+)?(?:complete|finish|apply)|活跃回合[^。\n]*(?:结束|完成|排空))/i;
+const ACCEPTED_RE = /(?:restart\s+)?(?:proceeds|deferred|service restart requested|stopping gateway[^\n]*draining in-flight runs|still draining|drain timed out|will\s+(?:be\s+)?(?:complete|finish|apply)|活跃回合[^。\n]*(?:结束|完成|排空))/i;
 
 const STOP_FLOOR_S = 60;
 const CRON_RESERVE_S = 10;

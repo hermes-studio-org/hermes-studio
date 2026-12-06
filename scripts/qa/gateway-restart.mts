@@ -278,6 +278,21 @@ for (const bad of ["Supervisor did not relaunch: gateway did not exit", "Error: 
 }
 
 {
+  // 真实 CLI 排空横幅（不含守卫横幅）同样算已受理。
+  const ctl = createGatewayController({
+    run: runner((_cmd, args) => {
+      if (args[0] === "gateway" && args[1] === "status") return { code: 0, out: "" };
+      return { code: 1, out: "→ Stopping gateway (PID 81882) — draining in-flight runs (up to 1800s)...", timedOut: true };
+    }),
+  });
+  const r = await ctl.restart(target("/tmp/gw-deferred-real-line"));
+  ok("真实排空横幅 + 信号杀 → 已受理", () => {
+    assert.equal(r.ok, true);
+    assert.equal(r.deferred, true);
+  });
+}
+
+{
   // 普通非零退出（无已受理、无信号杀）仍必须失败。
   const ctl = createGatewayController({
     run: runner((cmd, args) => {

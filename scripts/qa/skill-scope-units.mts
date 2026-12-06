@@ -44,10 +44,23 @@ check("会话作用域取 backend 行的 home/profile，而不是进程继承的
   assert.equal(scope.home, home);
 });
 
-check("未知会话不偷偷回落到别的 home", () => {
-  const scope = scopeForSession(store as never, "missing", { ...env, HERMES_HOME: path.join(tmp, "other") });
-  assert.equal(scope.home, path.join(tmp, "other"));
-  assert.equal(scope.root, path.join(tmp, "other"));
+check("未知会话直接 404，不回落到别的 home", () => {
+  assert.throws(
+    () => scopeForSession(store as never, "missing", { ...env, HERMES_HOME: path.join(tmp, "other") }),
+    /unknown session: missing/,
+  );
+});
+
+check("builtin 空 home 用显式 defaultHome，不读 HERMES_HOME", () => {
+  const nullHome = {
+    getSession: () => ({ backend: "builtin" }),
+    getBackend: (id: string) => id === "builtin" ? { home: null, profile: null } : null,
+  };
+  const scope = scopeForSession(
+    nullHome as never, "s1", { ...env, HERMES_HOME: path.join(tmp, "other") }, root,
+  );
+  assert.equal(scope.home, root);
+  assert.equal(scope.root, root);
 });
 
 check("session-scoped 内容读取拿到的是这个 profile 的 SKILL.md 正文", () => {

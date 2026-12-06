@@ -9,7 +9,7 @@
 - Install: `npx hermes-studio@0.44.1` or `npm i -g hermes-studio@0.44.1`.
 - Fork build: this release has no new fork build; the pin from v0.44.0 is unchanged.
 - Restart: this release changes the server. Restart the cockpit (`:8788`) for the session-scoped skill route and the new restart receipt to take effect; running sessions briefly disconnect and resume.
-- Validation: `gateway-restart` 20/20, `skill-scope-units` 4/4, `session-skill-content` 6/6 including a real-browser click-through, `tool-usage-units` 14/14, `skills-page-sweep` 27/27; typecheck and build clean. Both fixes were mutation-checked back to red and restored.
+- Validation: `gateway-restart` 21/21, `skill-scope-units` 5/5, `session-skill-content` 6/6 including a real-browser click-through, `tool-usage-units` 14/14, `skills-page-sweep` 27/27; typecheck and build clean. Both fixes were mutation-checked back to red and restored.
 - Full changelog: https://github.com/hermes-studio-org/hermes-studio/compare/v0.44.0...v0.44.1
 
 ---
