@@ -109,7 +109,8 @@ export function contrastRatio(a: string, b: string): number {
 
 /** The floor an accent-as-TEXT colour must clear. 4.8 is WCAG AA for normal text; the extra
  *  0.3 is headroom, because these labels are 11–13.5px and are read as a *distinction* from
- *  the body text rather than as body text. */
+ *  the body text rather than as body text. Chips with a 22% accent fill use the sibling
+ *  `--accent-text-tint`, derived against that actual tinted surface (issue #130). */
 const ACCENT_TEXT_FLOOR = 4.8;
 
 /** The CHROMA an accent-as-TEXT colour must carry — measured in HSV saturation,
@@ -253,11 +254,22 @@ export function applyTheme(config: ThemeConfig): void {
       "--accent-text",
       accentTextColor(config.accent, panelSurface(dark ? "#121a22" : "#ffffff")),
     );
+    // Selected chips paint a 22% accent tint over the panel, so a label derived for the bare
+    // panel loses ~0.7 contrast (issue #130: 4.82 -> 4.14). Derive a sibling against the
+    // tint actually painted, with the same hue/chroma rule; other text keeps --accent-text.
+    root.style.setProperty(
+      "--accent-text-tint",
+      accentTextColor(
+        config.accent,
+        mixHex(panelSurface(dark ? "#121a22" : "#ffffff"), config.accent, 0.22),
+      ),
+    );
     root.style.setProperty("--accent-dim", dark ? mixHex(config.accent, "#000000", 0.45) : mixHex(config.accent, "#ffffff", 0.45));
     root.style.setProperty("--on-accent", luminance(config.accent) > 0.45 ? "#101820" : "#f2f6fa");
   } else {
     root.style.removeProperty("--accent");
     root.style.removeProperty("--accent-text");
+    root.style.removeProperty("--accent-text-tint");
     root.style.removeProperty("--accent-dim");
     root.style.removeProperty("--on-accent");
     root.style.setProperty("--accent-rgb", hexToRgbTriplet(ACCENT_FALLBACK) ?? "74, 172, 223");
