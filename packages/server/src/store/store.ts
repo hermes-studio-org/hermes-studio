@@ -699,6 +699,10 @@ export class Store {
     // full scan. The existing idx_messages_ts is (session_id, seq) — seq order and created_at order
     // diverge when a replay carries an older frame, so it cannot serve a created_at range filter.
     this.#db.exec("create index if not exists idx_messages_created on messages (session_id, created_at)");
+    // memory page (0.44.0): the recall notes are queried across ALL sessions by (kind, time), so
+    // idx_messages_created cannot serve it — its leading column is session_id. Without this, the
+    // 60s recall cache would rescan 170k+ rows on the request path each time it expires.
+    this.#db.exec("create index if not exists idx_messages_kind_created on messages (kind, created_at)");
     // plans: the one-line TITLE a completion notification reads (issue #11). Additive, and null for
     // every existing plan — a card that has never been given a title falls back to its remark, and
     // then to the last step it closed, so an old store keeps behaving exactly as before.
@@ -2022,6 +2026,29 @@ export class Store {
       )
       .all(sessionId, afterSeq, limit) as unknown as RawMessageRow[];
     return rows.map(rowToMessage);
+  }
+
+  /** 最近一段时间的「记忆召回」状态行（`kind=note`, payload.category=memory）。
+   *
+   *  记忆页（0.44.0）只拿它做**可能匹配**：Hindsight 没有 per-memory 的召回计数（access_count
+   *  从未写入、已删除），Studio 这边的召回行是唯一的旁证。只读；category 下推到 SQL
+   *  （json_extract），否则 LIMIT 会先被 bg-done/压缩行占满，memory 行被挤出窗口。
+   */
+  recentRecallNotes(since: number, limit = 800): Array<{ at: number; items: Array<{ text?: unknown }> }> {
+    const rows = this.#db
+      .prepare(
+        `select payload, created_at from messages
+          where kind = 'note' and json_extract(payload, '$.category') = 'memory' and created_at >= ?
+          order by created_at desc limit ?`,
+      )
+      .all(since, limit) as unknown as Array<{ payload: string; created_at: number }>;
+    const out: Array<{ at: number; items: Array<{ text?: unknown }> }> = [];
+    for (const r of rows) {
+      const p = parseJson(r.payload) as { items?: unknown } | null;
+      if (!p || !Array.isArray(p.items)) continue;
+      out.push({ at: r.created_at, items: p.items as Array<{ text?: unknown }> });
+    }
+    return out;
   }
 
   close(): void {

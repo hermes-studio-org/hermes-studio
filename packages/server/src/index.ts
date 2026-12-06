@@ -25,6 +25,10 @@ import { BACKENDS } from "./acp/backends.js";
 import { HERMES_DEFAULT_HOME, classifyError, checkedHealth, coerceRow, inspectRow, planFor, rowWarnings, seedRows, startupCheck } from "./acp/registry.js";
 import { ChangedOnDiskError, FsError, listDirs, readTextFile, statFile, writeTextFile } from "./fs.js";
 import { skillsApi } from "./skills.js";
+import {
+  RECALL_WINDOW_DAYS, attachRecall, buildRecallIndex, clampDays, clampLimit, clampOffset, clampTz,
+  fetchList, fetchOverview, resolveTarget,
+} from "./memory/hindsight.js";
 import { diskFileName, maxUploadBytes, parseMultipart, safeUploadName, uploadDir } from "./upload.js";
 import { acquireInstanceLock, humanAge } from "./instance-lock.js";
 import { repairMisTieredTitles } from "./title-repair.js";
@@ -216,6 +220,18 @@ for (const suffix of ["", "-wal", "-shm", "-journal"]) {
   }
 }
 const store = new Store(path.join(DATA_DIR, "hermes-studio.sqlite"));
+
+// 记忆页的「可能被召回过」索引：最近 7 天的 recall 行，60s 一次。扫 messages 表 ~60ms
+// （173k 行、1.3k 条 note），比每次翻页都扫便宜；operator 很少在一分钟内翻很多页。
+let recallCache: { at: number; index: Map<string, number> } | null = null;
+function recallIndex(): Map<string, number> {
+  const now = Date.now();
+  if (recallCache && now - recallCache.at < 60_000) return recallCache.index;
+  const notes = store.recentRecallNotes(now - RECALL_WINDOW_DAYS * 86_400_000, 800);
+  const index = buildRecallIndex(notes);
+  recallCache = { at: now, index };
+  return index;
+}
 // M6: an existing cockpit must behave exactly as before, so the registry starts as a copy of
 // the builtin (env-driven) rows and the operator edits from there. Seeding is one-shot: an
 // empty registry means "first boot", a non-empty one means the operator owns those rows.
@@ -2375,6 +2391,55 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
       } catch (e) {
         return send(res, 500, { error: String((e as Error)?.message ?? e) });
       }
+    }
+    // ---- 记忆页（0.44.0）：Hindsight 的只读代理 -------------------------------------------
+    //
+    // 两条都**只读**、都只回 200（上游不可用是 `available:false`，不是 HTTP 错误 —— 面板据此
+    // 画空态与原因，而不是一个「加载失败」重试按钮）。浏览器拿不到 Hindsight 的地址与 key：
+    // 解析全在 memory/hindsight.ts，这里只收 days/tz/翻页这些面板参数。
+    if (url.pathname === "/api/memory/overview" && req.method === "GET") {
+      res.setHeader("cache-control", "no-store");
+      const out = await fetchOverview(resolveTarget(), {
+        days: clampDays(url.searchParams.get("days")),
+        tz: clampTz(url.searchParams.get("tz")),
+        refresh: url.searchParams.get("refresh") === "1",
+      });
+      return send(res, 200, out);
+    }
+    if (url.pathname === "/api/memory/list" && req.method === "GET") {
+      res.setHeader("cache-control", "no-store");
+      const q = url.searchParams;
+      const state = (q.get("state") ?? "").trim();
+      const type = (q.get("type") ?? "").trim();
+      if (state && state !== "valid" && state !== "invalidated") {
+        return send(res, 400, { error: "state must be valid or invalidated", code: "bad_query" });
+      }
+      if (type && type !== "world" && type !== "experience" && type !== "observation") {
+        return send(res, 400, { error: "unknown fact type", code: "bad_query" });
+      }
+      const from = Number(q.get("from"));
+      const to = Number(q.get("to"));
+      const hasFrom = Number.isFinite(from) && from > 0;
+      const hasTo = Number.isFinite(to) && to > 0;
+      if (hasFrom && hasTo && from > to) {
+        return send(res, 400, { error: "from must be <= to", code: "bad_query" });
+      }
+      const page = await fetchList(resolveTarget(), {
+        state, type,
+        q: (q.get("q") ?? "").trim().slice(0, 200),
+        tags: (q.get("tags") ?? "").trim().slice(0, 300),
+        entity: (q.get("entity") ?? "").trim().slice(0, 64),
+        ...(hasFrom ? { from } : {}),
+        ...(hasTo ? { to } : {}),
+        limit: clampLimit(q.get("limit")),
+        offset: clampOffset(q.get("offset")),
+      });
+      if (!page.available) return send(res, 200, page);
+      return send(res, 200, {
+        ...page,
+        items: attachRecall(page.items, recallIndex(), RECALL_WINDOW_DAYS),
+        recallWindowDays: RECALL_WINDOW_DAYS,
+      });
     }
     // The session's plan object — what the cockpit's card renders. STATE too, and the one piece of
     // it that cannot be replayed: after the agent process died there are no frames left to read,

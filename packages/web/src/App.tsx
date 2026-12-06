@@ -10,6 +10,7 @@ import { Markdown } from "./Markdown";
 import { SettingsPage } from "./SettingsPage";
 import { TopologyBoard } from "./TopologyBoard";
 import { CronPanel } from "./CronPanel";
+import { MemoryPanel } from "./MemoryPanel";
 import { WorkflowPanel } from "./WorkflowPanel";
 import { clockHM, messageTime, relTime, stamp } from "./time";
 import { durationWords, turnPulseState } from "./turn-state";
@@ -56,7 +57,7 @@ import { describeSpeakable } from "./speakable";
 import { settledReplies, type SpeakMode } from "./autoRead";
 import { createHoldToTalk, finePointer, holdHintText, HOLD_HINT_KEY, type HoldToTalk } from "./holdToTalk";
 import { hotkeyAllowed, hotkeyOf, HOT_KEY_HOLD_MS, isHotkeyDown, isHotkeyUp } from "./voiceHotkey";
-import { IconActivity, IconArrowDown, IconArrowLeft, IconArrowUp, IconArchive, IconCheck, IconChevronDown, IconChevronRight, IconClose, IconCopy, IconDot, IconDotsV, IconDownload, IconEye, IconFile, IconFolder, IconFolderOpen, IconGauge, IconChip, IconFork, IconHome, IconMenu, IconMic, IconPaperclip, IconPencil, IconPhone, IconPlus, IconPower, IconRefresh, IconResume, IconSearch, IconSend, IconSettings, IconShield, IconStop, IconVolume, IconVolumeOff, IconBrain, IconUsers, IconStar, IconClock, IconWorkflow } from "./Icons";
+import { IconActivity, IconArrowDown, IconArrowLeft, IconArrowUp, IconArchive, IconCheck, IconChevronDown, IconChevronRight, IconClose, IconCopy, IconDot, IconDotsV, IconDownload, IconEye, IconFile, IconFolder, IconFolderOpen, IconGauge, IconChip, IconFork, IconHome, IconMenu, IconMic, IconPaperclip, IconPencil, IconPhone, IconPlus, IconPower, IconRefresh, IconResume, IconSearch, IconSend, IconSettings, IconShield, IconStop, IconVolume, IconVolumeOff, IconBrain, IconUsers, IconStar, IconClock, IconWorkflow, IconMemory } from "./Icons";
 import { PANES, headPanes, readPair, useIdeStatus, useWide, type ViewTab } from "./panes";
 import { stripEmoTags } from "./tusMood";
 import type { ClientCommand, PermissionDecision, PermissionDiff, PermissionRequestView, PromptAttachment, SessionInfo, SessionStage, StatusNoteItem, TurnTrace, UsageView } from "../../shared/src/index";
@@ -113,31 +114,38 @@ export function App(): JSX.Element {
   /** 定时作业面板（issue #92）：同样是替换主区的视图，与拓扑互斥 —— 两个都开时最后一个赢，
    *  但入口只在会话页的 head 上，所以实际不会同时打开。 */
   const [cron, setCron] = useState(false);
+  /** 记忆页（0.44.0）：同样是替换主区的全局视图，与拓扑/工作流/定时任务互斥。 */
+  const [memory, setMemory] = useState(false);
   /** Agent工作流面板（2.0）：独立全局主区视图，与会话列表彻底脱钩。 */
   const [workflowOpen, setWorkflowOpen] = useState(false);
   // The speaker menu's 「自定义节拍…」 needs to OPEN settings, and it lives four components deep
   // (App → Main → ChatPane → head). An event beats threading a prop through three layers for one
   // global action — and the menu closes itself on click either way.
   useEffect(() => {
-    const open = (): void => { setSettings(true); setDrawer(false); };
+    const open = (): void => { setSettings(true); setMemory(false); setDrawer(false); };
     window.addEventListener("hermes-studio:open-settings", open);
     return () => window.removeEventListener("hermes-studio:open-settings", open);
   }, []);
   // 同一个模式给拓扑面板用：入口按钮在 chat head 里（它拿不到 App 的 state），一条事件最短。
   useEffect(() => {
-    const open = (): void => { setTopo(true); setTopoWin(null); setDrawer(false); };
+    const open = (): void => { setTopo(true); setTopoWin(null); setMemory(false); setDrawer(false); };
     window.addEventListener("hermes-studio:open-topology", open);
     return () => window.removeEventListener("hermes-studio:open-topology", open);
   }, []);
   useEffect(() => {
-    const open = (): void => { setCron(true); setTopo(false); setTopoWin(null); setWorkflowOpen(false); setDrawer(false); };
+    const open = (): void => { setCron(true); setTopo(false); setTopoWin(null); setWorkflowOpen(false); setMemory(false); setDrawer(false); };
     window.addEventListener("hermes-studio:open-cron", open);
     return () => window.removeEventListener("hermes-studio:open-cron", open);
   }, []);
   useEffect(() => {
-    const open = (): void => { setWorkflowOpen(true); setTopo(false); setTopoWin(null); setCron(false); setDrawer(false); };
+    const open = (): void => { setWorkflowOpen(true); setTopo(false); setTopoWin(null); setCron(false); setMemory(false); setDrawer(false); };
     window.addEventListener("hermes-studio:open-workflow", open);
     return () => window.removeEventListener("hermes-studio:open-workflow", open);
+  }, []);
+  useEffect(() => {
+    const open = (): void => { setMemory(true); setTopo(false); setTopoWin(null); setCron(false); setWorkflowOpen(false); setDrawer(false); };
+    window.addEventListener("hermes-studio:open-memory", open);
+    return () => window.removeEventListener("hermes-studio:open-memory", open);
   }, []);
 
   // ---- the two side panes, both resizable and both the operator's to size -----------------
@@ -174,6 +182,7 @@ export function App(): JSX.Element {
   useEscape(topo && topoWin === null, () => setTopo(false));
   useEscape(cron, () => setCron(false));
   useEscape(workflowOpen, () => setWorkflowOpen(false));
+  useEscape(memory, () => setMemory(false));
   // The server's palette is the source of truth; the localStorage copy only made the
   // first frame right. Adopted once the operator is in (the endpoint needs a session).
   useEffect(() => {
@@ -200,12 +209,14 @@ export function App(): JSX.Element {
         mode={railMode}
         onNew={() => setModal({})}
         onNewIn={(cwd) => setModal({ cwd })}
-        onSettings={() => { setSettings(true); setDrawer(false); }}
+        onSettings={() => { setSettings(true); setMemory(false); setDrawer(false); }}
         settingsOpen={settings}
         railWidth={rail.width}
         railHandle={rail.handle}
       />
-      {topo ? (
+      {memory ? (
+        <MemoryPanel onClose={() => setMemory(false)} />
+      ) : topo ? (
         <TopologyBoard
           onClose={() => { setTopo(false); setTopoWin(null); }}
           onOpen={(id) => { cockpit.setActive(id); setTopoWin(id); }}
@@ -1606,6 +1617,17 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
         >
           <IconFork size={14} />
           <span>会话拓扑</span>
+        </button>
+        <button
+          type="button"
+          className="rail-nav-item"
+          data-nav="memory"
+          title="记忆 —— Hindsight 攒了什么、哪天攒的（点阵日历）"
+          aria-label="打开记忆"
+          onClick={() => window.dispatchEvent(new CustomEvent("hermes-studio:open-memory"))}
+        >
+          <IconMemory size={14} />
+          <span>记忆</span>
         </button>
         <button
           type="button"
