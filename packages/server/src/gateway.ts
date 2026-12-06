@@ -11,6 +11,7 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import YAML from "yaml";
 import type { CronTarget } from "./cron/jobs.js";
 
 export const GATEWAY_RESTART_THROTTLE_MS = 30_000;
@@ -25,9 +26,16 @@ export interface GatewayRestartResult {
   /** 429 时给前端区分「在途/节流」，502 时列出试过的候选（不放 traceback）。 */
   code?: "restart_in_flight" | "cli_failed" | "kickstart_failed";
   candidates?: string[];
+  /** CLI 已被服务端超时信号终止，但输出确认「已受理」：网关会在活跃回合排空后完成切启。 */
+  deferred?: boolean;
 }
 
-export interface CommandResult { code: number; out: string }
+export interface CommandResult {
+  code: number;
+  out: string;
+  /** execFile 因服务端超时被信号杀掉；生产执行器填写，假执行器可显式模拟。 */
+  timedOut?: boolean;
+}
 
 /** 可注入执行器：QA 用假 runner 验节流/解析/失败文案，生产用下面的 execFile 实现。 */
 export type CommandRunner = (cmd: string, args: string[], opts: { env: NodeJS.ProcessEnv; timeout: number }) => Promise<CommandResult>;
@@ -35,11 +43,15 @@ export type CommandRunner = (cmd: string, args: string[], opts: { env: NodeJS.Pr
 const defaultRunner: CommandRunner = (cmd, args, opts) => new Promise((resolve) => {
   execFile(cmd, args, { timeout: opts.timeout, env: opts.env, maxBuffer: 64 << 10 }, (err, stdout, stderr) => {
     const out = `${String(stdout ?? "")}${String(stderr ?? "")}`.trim();
-    const code = err
-      ? (typeof (err as NodeJS.ErrnoException & { code?: number }).code === "number"
-        ? Number((err as NodeJS.ErrnoException & { code: number }).code) : 1)
+    const e = err as (NodeJS.ErrnoException & { killed?: boolean; signal?: string | null }) | null;
+    const code = e
+      ? (typeof (e as { code?: unknown }).code === "number" ? Number(e.code) : 1)
       : 0;
-    resolve({ code, out });
+    resolve({
+      code,
+      out,
+      timedOut: Boolean(e && (e.killed || e.signal || (e as { code?: unknown }).code === "ETIMEDOUT")),
+    });
   });
 });
 
@@ -78,6 +90,55 @@ function installCandidates(): string[] {
 
 const RUN_RE = /✓\s*Gateway relaunched by its supervisor \(PID\s+(\d+)\)/;
 const FAIL_RE = /Supervisor did not relaunch|did not exit|Failed to restart|gateway .*not running/i;
+// 「已受理」形状：CLI 在信号发出后、真正切启前打印的排空/延迟提示。只在进程确实被服务端
+// 超时信号杀掉时才采信；普通非零退出仍按失败处理，避免把真实错误里的同形词当成功。
+const ACCEPTED_RE = /(?:restart\s+)?(?:proceeds|deferred|service restart requested|stopping gateway[^\n]*draining in-flight runs|still draining|drain timed out|will\s+(?:be\s+)?(?:complete|finish|apply)|活跃回合[^。\n]*(?:结束|完成|排空))/i;
+
+const STOP_FLOOR_S = 60;
+const CRON_RESERVE_S = 10;
+const STOP_HEADROOM_S = 30;
+const CLI_HEADROOM_S = 15;
+const SERVER_MARGIN_MS = 10_000;
+const DEFAULTS = {
+  restartAfterTurn: 1800,
+  cronDrain: 30,
+  restartDrain: 0,
+};
+
+function seconds(value: unknown, fallback: number): number {
+  const raw = String(value ?? "").trim();
+  if (!raw) return fallback;
+  if (/^(inf|infinity)$/i.test(raw)) return Number.POSITIVE_INFINITY;
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.max(0, n) : fallback;
+}
+
+/**
+ * How long the SERVER waits for the restart CLI. Mirror the CLI's own exit-wait budget — the
+ * in-band after-turn drain plus the supervisor stop envelope (cron drain + reserve/headroom/floor)
+ * plus CLI headroom — then add a small server-side margin so we never kill the CLI before it can
+ * finish its own wait. A configured infinite drain means "no server timeout" (undefined).
+ */
+export function restartWaitBudgetMs(t: CronTarget, env: NodeJS.ProcessEnv = process.env): number | undefined {
+  const fromConfig = (envName: string, key: string, fallback: number): number => {
+    const raw = env[envName];
+    if (raw != null && String(raw).trim() !== "") return seconds(raw, fallback);
+    try {
+      const doc = YAML.parse(fs.readFileSync(path.join(t.home, "config.yaml"), "utf8")) as
+        | { agent?: Record<string, unknown> } | null;
+      const value = doc?.agent?.[key];
+      if (value != null && String(value).trim() !== "") return seconds(value, fallback);
+    } catch { /* no config / unreadable → CLI's own default */ }
+    return fallback;
+  };
+  const afterTurn = fromConfig("HERMES_RESTART_AFTER_TURN_TIMEOUT", "restart_after_turn_timeout", DEFAULTS.restartAfterTurn);
+  const cron = fromConfig("HERMES_CRON_DRAIN_TIMEOUT", "cron_drain_timeout", DEFAULTS.cronDrain);
+  const drain = fromConfig("HERMES_RESTART_DRAIN_TIMEOUT", "restart_drain_timeout", DEFAULTS.restartDrain);
+  if (!Number.isFinite(afterTurn) || !Number.isFinite(cron) || !Number.isFinite(drain)) return undefined;
+  const cronBudget = cron > 0 ? cron + CRON_RESERVE_S : 0;
+  const stop = Math.max(STOP_FLOOR_S, Math.max(drain, cronBudget) + STOP_HEADROOM_S);
+  return Math.ceil((afterTurn + stop + CLI_HEADROOM_S) * 1000) + SERVER_MARGIN_MS;
+}
 
 /** 502 回执只给已知失败短语或首行人话，traceback / 本机路径只留在服务端日志。 */
 function safeOut(raw: string, code: number): string {
@@ -102,13 +163,15 @@ export function createGatewayController(opts: {
   now?: () => number;
   uid?: number;
   throttleMs?: number;
+  env?: NodeJS.ProcessEnv;
 } = {}): GatewayController {
   const run = opts.run ?? defaultRunner;
   const now = opts.now ?? Date.now;
   const uid = opts.uid ?? process.getuid?.() ?? 0;
   const throttleMs = opts.throttleMs ?? GATEWAY_RESTART_THROTTLE_MS;
+  const env = opts.env ?? process.env;
   let lastStart = 0;      // 完成时写入，作为 30s 冷却起点
-  let restarting = false; // 在途锁：长 restart（最多 90s）期间不能再进第二次 exec
+  let restarting = false; // 在途锁：长 restart（按 drain 预算计）期间不能再进第二次 exec
   const cache = new Map<string, string>();
   const probes = new Map<string, Promise<string | null>>();
 
@@ -121,7 +184,7 @@ export function createGatewayController(opts: {
     const p = (async () => {
       for (const cmd of candidates) {
         const r = await run(cmd, ["gateway", "status"], {
-          env: { ...process.env, HERMES_HOME: t.home }, timeout: 25_000,
+          env: { ...env, HERMES_HOME: t.home }, timeout: 25_000,
         });
         if (r.code === 0) { cache.set(t.home, cmd); return cmd; }
       }
@@ -154,7 +217,7 @@ export function createGatewayController(opts: {
           // 兜底：launchctl 直接拉起，代价是立即中断在跑的回合（UI 文案不预设哪种方式）。
           const kick = `/bin/launchctl kickstart -k gui/${uid}/ai.hermes.gateway`;
           const r = await run("/bin/launchctl", ["kickstart", "-k", `gui/${uid}/ai.hermes.gateway`], {
-            env: { ...process.env, HERMES_HOME: t.home }, timeout: 30_000,
+            env: { ...env, HERMES_HOME: t.home }, timeout: 30_000,
           });
           if (r.code !== 0) {
             return { ok: false, out: `CLI 探测全失败且兜底重启也失败：${kick} 退出码 ${r.code}`, code: "kickstart_failed", candidates };
@@ -162,16 +225,23 @@ export function createGatewayController(opts: {
           return { ok: true, out: `CLI 不可用，已用兜底方式重启（会立即中断在跑的回合）：${kick}\n${r.out}`.trim(), command: "kickstart" };
         }
 
-        // The operator already confirmed in the settings-page dialog before this POST. The CLI's
-        // `refuse_while_sessions_live` guard would ask again — and with no TTY here (execFile), it
-        // refuses outright while any turn is live. Pass `--yes` (alias `--interrupt`, registered on
-        // `gateway restart` as dest=interrupt) so the already-confirmed request clears that guard;
-        // the guard then prints "--yes: restart proceeds" naming what it interrupts. The fallback
-        // kickstart path above does not go through the CLI guard and is untouched.
+        // 预确认已经由设置页弹窗给过。CLI 侧活动会话守卫不再二次拦截，但会打印一行
+        // 「restart proceeds / 活跃回合排空后完成」的受理提示后才等待网关退出。
+        const timeout = restartWaitBudgetMs(t, env) ?? 0; // 0 = CLI 配了无限等待，服务端也不设超时
         const r = await run(cli, ["gateway", "restart", "--yes"], {
-          env: { ...process.env, HERMES_HOME: t.home }, timeout: 90_000,
+          env: { ...env, HERMES_HOME: t.home }, timeout,
         });
         const pidMatch = RUN_RE.exec(r.out);
+        // 超时被信号杀掉 + 已受理文案 = 已受理、稍后生效，不是失败（drain 可以远超旧的 90s）。
+        // 明确失败文案或普通非零退出仍是失败；受理词单独出现不足以翻案。
+        if (r.timedOut && !FAIL_RE.test(r.out) && ACCEPTED_RE.test(r.out)) {
+          return {
+            ok: true,
+            deferred: true,
+            out: "已受理：网关会在活跃回合结束后完成切启，无需重复点击；可稍后核对运行状态。",
+            command: "cli",
+          };
+        }
         // 判据按 brief：CLI exit 0 + 不含明确失败文案即成功；PID 只是可选回执，没给就不编。
         if (r.code !== 0 || FAIL_RE.test(r.out)) {
           return { ok: false, out: safeOut(r.out, r.code), code: "cli_failed", command: "cli", candidates };

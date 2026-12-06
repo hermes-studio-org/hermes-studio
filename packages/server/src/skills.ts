@@ -12,6 +12,7 @@ import { homedir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
+import { HERMES_DEFAULT_HOME } from "./acp/registry.js";
 
 export class SkillsError extends Error {
   status: number;
@@ -71,6 +72,31 @@ export function resolveScope(input: {
     usagePath: path.join(root, "skills", ".usage.json"),
     label: `${home} · ${profile}`,
   };
+}
+
+/**
+ * Scope for a SESSION's skill detail. The usage preview knows only a session id; resolving the
+ * skill against the server's inherited HERMES_HOME is what made the popover say 读取失败 on a
+ * real home. The session's backend row is the authority — the same row that spawned the agent and
+ * therefore owns the skill directories it actually sees.
+ */
+export function scopeForSession(
+  store: {
+    getSession(id: string): { backend: string } | undefined;
+    getBackend(id: string): { home?: string | null; profile?: string | null } | null;
+  },
+  sessionId: string,
+  env: NodeJS.ProcessEnv = process.env,
+  defaultHome = HERMES_DEFAULT_HOME,
+): SkillScope {
+  const row = store.getSession(sessionId);
+  if (!row) throw new SkillsError(404, "session_not_found", `unknown session: ${sessionId}`);
+  const backend = store.getBackend(row.backend);
+  if (!backend) throw new SkillsError(404, "backend_not_found", `unknown backend row: ${row.backend}`);
+  // A null home on a builtin row means "the operator's default home" — the same value spawn uses.
+  // Never fall through to process.env.HERMES_HOME here: that can point at a different home than
+  // the one the agent was actually spawned with, which is the original 读取失败 shape.
+  return resolveScope({ home: backend.home ?? defaultHome, profile: backend.profile ?? null, env });
 }
 
 export interface UsageEntry {
@@ -484,6 +510,46 @@ export function usagePayload(scope: SkillScope, days = 7, env: NodeJS.ProcessEnv
   };
 }
 
+/**
+ * Read one skill's SKILL.md inside an explicit scope. Shared by the global skills page and the
+ * session-scoped usage preview: both must resolve the SAME catalog row, not the server's inherited
+ * home. QA catalog fixtures flow through loadCatalog as before.
+ */
+export function skillContent(
+  scope: SkillScope,
+  name: string,
+  fileParam: string | null,
+  env: NodeJS.ProcessEnv = process.env,
+): Record<string, unknown> {
+  if (!name) throw new SkillsError(400, "name_required", "name is required");
+  const { row } = findSkill(scope, name, env);
+  if (!row.path || !row.root) throw new SkillsError(404, "not_found", "skill has no file on disk");
+  let target = row.path;
+  if (fileParam) {
+    const skillDir = path.dirname(row.path);
+    const joined = path.resolve(skillDir, fileParam);
+    if (joined !== skillDir && !joined.startsWith(skillDir + path.sep)) {
+      throw new SkillsError(400, "bad_file", "file must be relative to the skill directory");
+    }
+    target = joined;
+  }
+  const safe = assertWithinRoot(row.root, target);
+  const content = fs.readFileSync(safe, "utf8");
+  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(content);
+  const skippedFiles: string[] = [];
+  return {
+    name: row.name,
+    path: fileParam ?? "SKILL.md",
+    content,
+    frontmatter: frontmatter?.[1] ?? "",
+    markdown: frontmatter ? content.slice(frontmatter[0].length) : content,
+    files: fileParam ? [] : listSkillFiles(path.dirname(safe), 300, skippedFiles),
+    skippedFiles,
+    source: row.source,
+    readonly: row.source !== "local" && row.source !== "agent",
+  };
+}
+
 /** All /api/skills* routes. Returns true when it handled the request. */
 export async function skillsApi(
   url: URL,
@@ -508,35 +574,8 @@ export async function skillsApi(
     }
     if (p === "/api/skills/content" && is("GET")) {
       const scope = resolveScope(q);
-      const name = String(url.searchParams.get("name") ?? "");
-      if (!name) throw new SkillsError(400, "name_required", "name is required");
-      const { row } = findSkill(scope, name, process.env);
-      if (!row.path || !row.root) throw new SkillsError(404, "not_found", "skill has no file on disk");
-      const fileParam = url.searchParams.get("file");
-      let target = row.path;
-      if (fileParam) {
-        const skillDir = path.dirname(row.path);
-        const joined = path.resolve(skillDir, fileParam);
-        if (joined !== skillDir && !joined.startsWith(skillDir + path.sep)) {
-          throw new SkillsError(400, "bad_file", "file must be relative to the skill directory");
-        }
-        target = joined;
-      }
-      const safe = assertWithinRoot(row.root, target);
-      const content = fs.readFileSync(safe, "utf8");
-      const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(content);
-      const skippedFiles: string[] = [];
-      return send(200, {
-        name: row.name,
-        path: fileParam ?? "SKILL.md",
-        content,
-        frontmatter: frontmatter?.[1] ?? "",
-        markdown: frontmatter ? content.slice(frontmatter[0].length) : content,
-        files: fileParam ? [] : listSkillFiles(path.dirname(safe), 300, skippedFiles),
-        skippedFiles,
-        source: row.source,
-        readonly: row.source !== "local" && row.source !== "agent",
-      }), true;
+      return send(200, skillContent(scope,
+        String(url.searchParams.get("name") ?? ""), url.searchParams.get("file"), process.env)), true;
     }
     if (p === "/api/skills/toggle" && is("PUT")) {
       confirmOf(body, "SAVE", true);

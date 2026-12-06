@@ -3,7 +3,8 @@
 // Answers 「最近用了哪些 skill / 工具、各多少次」 — an aggregate preview, not another per-call
 // transcript (that already exists in the chat). Three ranges (session / last turn / last day), then
 // tap a row to switch to its detail INSIDE the same popover (no second layer, no 4th tab):
-//  * skill  → existing GET /api/skills/content (SKILL.md) rendered with the app's Markdown.
+//  * skill  → session-scoped GET /api/sessions/:id/skill-content (SKILL.md in the session's own
+//              backend home/profile) rendered with the app's Markdown.
 //  * tool   → existing GET /api/tools/schema (fork-pushed inputSchema) + one real call's input/output
 //             from the server-side aggregate, so nothing here says 「未上报」 as a placeholder.
 //
@@ -93,7 +94,7 @@ function UsageToolsPopover({ sessionId, onClose }: { sessionId: string; onClose:
     setDetailLoading(true);
     try {
       if (item.kind === "skill") {
-        const res = await fetch(`/api/skills/content?name=${encodeURIComponent(item.name)}`, { credentials: "same-origin" });
+        const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/skill-content?name=${encodeURIComponent(item.name)}`, { credentials: "same-origin" });
         const body = await res.json().catch(() => ({})) as { content?: string; error?: string; message?: string };
         if (!res.ok) throw new Error(body.error ?? body.message ?? `HTTP ${res.status}`);
         if (gen !== detailGen.current) return;

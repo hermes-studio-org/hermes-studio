@@ -24,7 +24,7 @@ import { createJudgeOps } from "./workflow/judge.js";
 import { BACKENDS } from "./acp/backends.js";
 import { HERMES_DEFAULT_HOME, classifyError, checkedHealth, coerceRow, inspectRow, planFor, rowWarnings, seedRows, startupCheck } from "./acp/registry.js";
 import { ChangedOnDiskError, FsError, listDirs, readTextFile, statFile, writeTextFile } from "./fs.js";
-import { skillsApi } from "./skills.js";
+import { skillsApi, skillContent, scopeForSession, SkillsError } from "./skills.js";
 import {
   RECALL_WINDOW_DAYS, attachRecall, buildRecallIndex, clampDays, clampLimit, clampOffset, clampTz,
   fetchList, fetchOverview, resolveTarget,
@@ -2336,6 +2336,7 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
       if (r.code === "restart_in_flight") return send(res, 429, { ok: false, code: r.code, out: r.out });
       return send(res, r.ok ? 200 : 502, {
         ok: r.ok, code: r.code, out: r.out, pid: r.pid, command: r.command,
+        ...(r.deferred ? { deferred: true } : {}),
         ...(r.candidates && !r.ok ? { candidates: r.candidates } : {}),
       });
     }
@@ -3100,6 +3101,21 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
         }
         const page = store.messagesTail(id, pageSize);
         return send(res, 200, { messages: page.messages, hasOlder: page.hasOlder });
+      }
+      if (req.method === "GET" && sub === "/skill-content") {
+        // The usage preview knows only a session id. Resolve the skill through that session's
+        // backend row — the same home/profile that spawned the agent — instead of the server's
+        // inherited HERMES_HOME. This is what made the popover say 读取失败 on a real home.
+        const name = url.searchParams.get("name") ?? "";
+        try {
+          const scope = scopeForSession(store, id);
+          return send(res, 200, skillContent(scope, name, url.searchParams.get("file"), process.env));
+        } catch (e) {
+          if (e instanceof SkillsError) {
+            return send(res, e.status, { error: e.code, message: e.message });
+          }
+          throw e;
+        }
       }
       if (req.method === "GET" && sub === "/tool-usage") {
         // Aggregated tool/skill frequency for the usage preview. Server-side so page reloads and a
