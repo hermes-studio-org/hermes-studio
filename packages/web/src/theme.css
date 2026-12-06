@@ -40,6 +40,7 @@
      is ~2.5:1, the same way amber was ~2.7:1, which is why links and small accent labels need a
      darker variant. Fills keep --accent (their label is --on-accent). */
   --accent-text: #4aacdf;
+  --accent-text-tint: #4aacdf;
   --scrim: rgba(0, 0, 0, 0.55);
   --shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
   /* The scrollbar thumb, when it is shown at all — see the global rule near `box-sizing`. */
@@ -76,6 +77,7 @@
   --code-line: rgba(255, 255, 255, 0.12);
   --chip-bg: #e8ecf2;
   --accent-text: #16659b;
+  --accent-text-tint: #16659b;
   --on-accent: #101820;
   --scrim: rgba(12, 17, 22, 0.42);
   --shadow: 0 18px 40px rgba(23, 36, 48, 0.18);
@@ -108,6 +110,7 @@
   --code-line: rgba(255, 255, 255, 0.12);
   --chip-bg: #e8ecf2;
   --accent-text: #16659b;
+  --accent-text-tint: #16659b;
     --on-accent: #101820;
     --scrim: rgba(12, 17, 22, 0.42);
     --shadow: 0 18px 40px rgba(23, 36, 48, 0.18);
@@ -325,7 +328,7 @@ button { font: inherit; }
 .deleg-task { margin-top: 7px; padding-top: 6px; border-top: 1px dashed var(--line); }
 .deleg-task:first-of-type { margin-top: 4px; padding-top: 0; border-top: 0; }
 .deleg-task-head { display: flex; align-items: baseline; gap: 6px; }
-.deleg-mark { flex: 0 0 auto; font-size: 11.5px; color: var(--accent); }
+.deleg-mark { flex: 0 0 auto; font-size: 11.5px; color: var(--accent-text); }
 .deleg-task[data-ok="fail"] .deleg-mark { color: var(--err); }
 .deleg-goal { flex: 1 1 auto; min-width: 0; font-size: 12.5px; color: var(--text); word-break: break-word; }
 .deleg-meta { flex: 0 0 auto; font-size: 11px; color: var(--text-dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -391,7 +394,7 @@ button { font: inherit; }
 }
 .speak-menu-item:hover { background: var(--bg-panel); border-color: var(--line); }
 .speak-menu-item.on { color: var(--text); font-weight: 600; }
-.speak-check { width: 10px; flex: 0 0 10px; color: var(--accent); font-size: 11px; }
+.speak-check { width: 10px; flex: 0 0 10px; color: var(--accent-text); font-size: 11px; }
 .speak-hint {
   margin: 2px 4px 4px; padding-top: 6px; border-top: 1px solid var(--line);
   font-size: 11px; line-height: 1.5; color: var(--text-dim);
@@ -414,7 +417,7 @@ button { font: inherit; }
 }
 .speech-note-tag {
   flex: 0 0 auto; font: inherit; font-size: 10px; letter-spacing: 0.04em; text-transform: uppercase;
-  color: var(--accent); background: none; border: 1px solid var(--line); border-radius: 5px;
+  color: var(--accent-text); background: none; border: 1px solid var(--line); border-radius: 5px;
   padding: 0 5px; cursor: pointer;
 }
 .speech-note-text {
@@ -450,7 +453,7 @@ button { font: inherit; }
 /* 一次性提示（issue #82）：不抢位置，长在输入框下方那条状态区里；「知道了」是唯一入口，
    9 秒后自己消失 —— 它只是提示，不该需要操作。 */
 .dict-chip.hint { border-color: var(--accent); color: var(--text); }
-.dict-chip.hint .dict-stop { color: var(--accent); }
+.dict-chip.hint .dict-stop { color: var(--accent-text); }
 
 /* A failure must be readable, not a whisper: it says why nothing was spoken. */
 .bubble-note.err { color: var(--err); }
@@ -834,7 +837,7 @@ button { font: inherit; }
 .plan-step .step-icon { flex: 0 0 14px; text-align: center; color: var(--text-dim); }
 .plan-step.completed .step-icon { color: var(--ok); }
 .plan-step.completed .step-title { color: var(--text-dim); }
-.plan-step.in_progress .step-icon { color: var(--accent); animation: pulse 1.2s infinite; }
+.plan-step.in_progress .step-icon { color: var(--accent-text); animation: pulse 1.2s infinite; }
 .plan-step.cancelled .step-icon { color: var(--err); }
 .plan-step.cancelled .step-title { color: var(--text-dim); text-decoration: line-through; }
 .plan-step .step-title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -2484,7 +2487,7 @@ body.pane-dragging-row * { cursor: row-resize !important; }
    淡底 9/10）。实心底会把小 chip 变成一整块深色，压过旁边的文字。 */
 .rail-group-switch button.on {
   background: color-mix(in srgb, var(--accent) 22%, transparent);
-  color: var(--accent); border-color: var(--accent);
+  color: var(--accent-text-tint); border-color: var(--accent);
 }
 /* Status dots on a LABEL group head: the folder icon would lie (a label is not a directory). */
 .rail-stage-dot { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; background: var(--text-dim); }
@@ -2504,10 +2507,10 @@ body.pane-dragging-row * { cursor: row-resize !important; }
   border: 1px solid var(--accent); border-radius: 8px;
 }
 .rail-stage-hint-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.rail-stage-hint-text strong { font-size: 11.5px; color: var(--accent); }
+.rail-stage-hint-text strong { font-size: 11.5px; color: var(--accent-text); }
 .rail-stage-hint-text span { font-size: 11px; line-height: 1.5; color: var(--text); }
 .rail-stage-hint-ok {
-  flex: 0 0 auto; border: 1px solid var(--accent); background: transparent; color: var(--accent);
+  flex: 0 0 auto; border: 1px solid var(--accent); background: transparent; color: var(--accent-text);
   font: inherit; font-size: 11px; padding: 3px 7px; border-radius: 6px; cursor: pointer;
 }
 .rail-stage-hint-ok:hover { background: color-mix(in srgb, var(--accent) 18%, transparent); }
@@ -3002,7 +3005,7 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
   border-radius: 6px; cursor: pointer; white-space: nowrap;
 }
 .sess-menu-stage-chips button:hover { color: var(--text); }
-.sess-menu-stage-chips button.on { background: color-mix(in srgb, var(--accent) 22%, transparent); border-color: var(--accent); color: var(--accent); }
+.sess-menu-stage-chips button.on { background: color-mix(in srgb, var(--accent) 22%, transparent); border-color: var(--accent); color: var(--accent-text-tint); }
 .sess-menu-item {
   display: flex; align-items: center; gap: 9px;
   width: 100%; padding: 7px 8px; text-align: left;
@@ -3595,7 +3598,7 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
   font-size: 10.5px; padding: 1px 6px; border-radius: 999px;
   border: 1px solid var(--line); color: var(--text-dim); background: var(--chip-bg);
 }
-.be-badge.be-warn { color: var(--accent); border-color: var(--accent-dim); }
+.be-badge.be-warn { color: var(--accent-text); border-color: var(--accent-dim); }
 .be-badge.be-danger, .be-danger { color: var(--err); }
 .be-badge.be-dim { opacity: 0.75; }
 /* health (M6.1): the last check the server ran on this row, and the handshake a real session
@@ -3613,7 +3616,7 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
 .be-handshake { margin-top: 4px; font-size: 11.5px; color: var(--text-dim); }
 .be-handshake code { font-family: var(--mono); }
 .be-dim { color: var(--text-dim); font-size: 11.5px; }
-.hint-warn { color: var(--accent); font-size: 11.5px; margin-top: 4px; }
+.hint-warn { color: var(--accent-text); font-size: 11.5px; margin-top: 4px; }
 .be-hint { display: block; }
 .be-hint code, .be-inspect code, .be-inspect-out { font-family: var(--mono); }
 .be-hint code { word-break: break-all; }
@@ -3817,7 +3820,7 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
 }
 .head-actions .icon-btn.call-entry.press-armed .press-fill { animation: call-press-fill 480ms linear forwards; }
 @keyframes call-press-fill { from { transform: scaleX(0); } to { transform: scaleX(1); } }
-.head-actions .icon-btn.call-entry.press-armed { color: var(--accent); }
+.head-actions .icon-btn.call-entry.press-armed { color: var(--accent-text); }
 /* 在途态：没有按钮、带一个走动的光条 —— 让"已经出发了，在等对方起来"这件事一直可见。
    （真实教训：新建会话要等 ACP 握手，几秒沉默之后操作员会再按一次，于是真的建出两个。） */
 .bridge-toast.busy { border-style: dashed; }
@@ -3864,7 +3867,7 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
 }
 .pane-picker-item:hover {
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .pane-picker-item svg { opacity: 0.9; }
 
@@ -3938,7 +3941,7 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
   transition: opacity .12s;
 }
 .topo-group:hover .topo-group-add, .topo-group-add:focus-visible { opacity: 1; }
-.topo-group-add:hover { color: var(--accent); border-color: var(--accent-dim); }
+.topo-group-add:hover { color: var(--accent-text); border-color: var(--accent-dim); }
 .topo-cards { position: relative; }
 
 .topo-card {
@@ -3983,7 +3986,7 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
   display: flex; align-items: center; justify-content: center;
 }
 .topo-card:hover .topo-card-act, .topo-card-act:focus-visible { opacity: 1; }
-.topo-card-act:hover { color: var(--accent); background: var(--bg-panel); }
+.topo-card-act:hover { color: var(--accent-text); background: var(--bg-panel); }
 
 .topo-dispatch {
   position: absolute; right: 16px; top: 62px; width: 344px; z-index: 3;
@@ -4183,14 +4186,14 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
   display: inline-flex; align-items: center; justify-content: center;
   color: var(--text-dim); width: 12px; flex: none; transition: color .12s;
 }
-.topo-group-head:hover .topo-group-caret { color: var(--accent); }
+.topo-group-head:hover .topo-group-caret { color: var(--accent-text); }
 .topo-group.collapsed .topo-group-name { max-width: 62%; }
 .topo-group:not(.collapsed) .topo-group-head { border-bottom-color: var(--line); }
 .topo-reset {
   font: inherit; font-size: 11px; padding: 3px 8px; border-radius: 8px; cursor: pointer;
   border: 1px solid var(--line); background: transparent; color: var(--text-dim);
 }
-.topo-reset:hover { color: var(--accent); border-color: var(--accent-dim); }
+.topo-reset:hover { color: var(--accent-text); border-color: var(--accent-dim); }
 .topo-card {
   /* 拖动的卡片永远在最上面。`touch-action` 只在有真指针（鼠标/触控笔）的桌面上关掉滚动，
      触屏上必须留着 —— 否则手指在卡片上划，页面一动不动。 */
@@ -4229,7 +4232,7 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
 }
 .topo-link circle { fill: var(--accent); }
 .topo-card.link-source { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent-dim), 0 0 14px rgba(0, 0, 0, .34); }
-.topo-card.link-source .topo-card-act { opacity: 1; color: var(--accent); }
+.topo-card.link-source .topo-card-act { opacity: 1; color: var(--accent-text); }
 .topo-card.link-target {
   border-color: var(--accent); border-style: dashed;
   box-shadow: 0 0 0 2px var(--accent-dim);

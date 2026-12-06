@@ -62,7 +62,7 @@ const AUDIT = `(() => {
       bg: 'rgb(' + bg.join(',') + ')', size: cs.fontSize, weight: cs.fontWeight });
   }
   const tok = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
-  return { rows: out, accentText: tok('--accent-text'), textDim: tok('--text-dim'), text: tok('--text'),
+  return { rows: out, accentText: tok('--accent-text'), accentTextTint: tok('--accent-text-tint'), textDim: tok('--text-dim'), text: tok('--text'),
     accent: tok('--accent'), mode: document.documentElement.dataset.theme };
 })()`;
 
@@ -167,6 +167,17 @@ for (const mode of ["dark", "light"]) {
     `hsv-saturation ${accentSat} (${audit.accentText})`);
   check(accentSat - dimSat >= 0.4, "…and separates from the neutral text by saturation, not brightness",
     `${accentSat} vs ${dimSat} = ${(accentSat - dimSat).toFixed(2)}`);
+
+  // #130: the selected group chip sits on a 22% accent tint, not the bare panel. Its label
+  // must come from the tint-specific derivation and clear the same 4.8 floor on that surface.
+  const chip = audit.rows.find((r) => r.cls.includes("on") && r.text.includes("工作空间"));
+  check(Boolean(chip), "the selected group chip is on screen to audit", chip?.color || "missing");
+  if (chip) {
+    check(chip.color.toLowerCase().replace(/\s/g, "") === hexToRgbCss(audit.accentTextTint),
+      "selected chip uses the tint-derived accent text token", `${chip.color} vs ${audit.accentTextTint}`);
+    check(chip.contrast >= 4.8, "selected chip clears the accent-text floor on its tint",
+      `${chip.contrast}:1 ${chip.color} on ${chip.bg}`);
+  }
 }
 
 // The built-in default is a blue now (issue #5). What a device with NO stored theme — a first visit,
