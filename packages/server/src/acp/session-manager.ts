@@ -640,6 +640,8 @@ interface LiveSession {
   pendingCompletions: PendingCompletion[];
   /** 0.44.3: 忙目标 --reply-on-done 派活队列（消息+登记一起排队，回合结束后投递）。见 PendingDispatch。 */
   pendingDispatches: PendingDispatch[];
+  /** 0.44.3: 队列是否已有在途投递——串行闸门，防止一次排多条时并发 prompt 抢话筒。 */
+  dispatchInFlight?: boolean;
   /** True when THIS manager flipped info.status to running because the agent-side turn lease says a
    *  turn is running, but the turn was NOT submitted by our prompt() (a background wake, a cron, a
    *  completion admitted by the gateway owner). Only such slots may be restored to ready by the
@@ -1045,9 +1047,16 @@ export class SessionManager {
       : "这次等待已被操作者取消";
     if (this.#turnReplies.get(row.target)?.has(id)) {
       const entry = this.#retireTurnReply(row.target, id, { phase: "cancelled", cancelledAt: Date.now() });
+      // 0.44.3: queued 派活被取消时，消息本体也要撤掉——否则目标空下来还会把已取消的活投出去。
+      if (row.phase === "queued") {
+        const s = this.#sessions.get(row.target);
+        if (s) s.pendingDispatches = s.pendingDispatches.filter((d) => d.replyId !== id);
+        this.#store.deleteQueuedDispatch(id);
+      }
       if (entry) void this.#deliverTurnReplies(row.target, [entry], { note });
     } else {
       this.#store.patchTurnReply(id, { phase: "cancelled", cancelled_at: Date.now() });
+      if (row.phase === "queued") this.#store.deleteQueuedDispatch(id);
       // 发起方可能冷了；仍要投一条「已取消」，从 DB 行重建最小条目。
       void this.#deliverTurnReplies(row.target, [{
         origin: row.origin, originTitle: row.origin_title, brief: row.brief, at: row.at,
@@ -3177,11 +3186,12 @@ export class SessionManager {
       const stillWaitingTurn = r.phase === "waiting-turn";
       if (!stillWaitingTurn && !sessionFatal) continue;
       if (terminal) {
+        const wasQueued = r.phase === "queued";   // retire 会原地改 phase，先存下来
         this.#retireTurnReply(target, id, {
           phase: "delivered", deliveredAt: Date.now(), durationMs: outcome.durationMs ?? r.durationMs,
         });
         // queued 登记被 fatal 收尾（会话关闭/agent 退出）：消息还没投出去，载荷也要删。
-        if (r.phase === "queued") this.#store.deleteQueuedDispatch(id);
+        if (wasQueued) this.#store.deleteQueuedDispatch(id);
         entries.push({ id, ...r });
       } else {
         // 0.39.0 根治：正常完成不再「回合结束即投」。标记挂起、留在 map，等整条链真闲再投。
@@ -3405,8 +3415,14 @@ export class SessionManager {
    *  dispatch 拿到新回合号时用 replyId 精确绑定登记（不用 origin+brief——同一调用方同brief多条会错配），
    *  phase queued→waiting-turn，并删掉持久化的消息载荷。 */
   #drainQueuedDispatches(s: LiveSession): void {
-    if (!s.pendingDispatches?.length || s.busy || s.foreignBusy) return;
+    // 串行闸门：一次排队多条 / 两个 drain 触发点叠加时，只放一条在途投递；其余等这一条
+    // 真正结束（deliver 的 finally 会清标记并再 drain）再投，避免并发 prompt 抢话筒。
+    // 重启恢复场景：agent 还没 initialize 完（starting/error）时 prompt 会 "no such session"，
+    // 消息进了 transcript 但 agent 没跑成 —— floor 没真正就绪就不投，等下一 tick。
+    if (s.dispatchInFlight || !s.pendingDispatches?.length || s.busy || s.foreignBusy ||
+        ["error", "closed", "reaped", "starting"].includes(s.info.status)) return;
     const d = s.pendingDispatches.shift()!;
+    s.dispatchInFlight = true;
     // 异步投递：调用点常在 prompt 的 finally 里（busy 刚清），同步重入 prompt 会和 teardown 抢话筒。
     // setTimeout(0) 让本次收尾先跑完；unref 避免拖住进程退出。
     setTimeout(() => void this.#deliverQueuedDispatch(s, d), 0).unref?.();
@@ -3414,10 +3430,14 @@ export class SessionManager {
 
   async #deliverQueuedDispatch(s: LiveSession, d: PendingDispatch): Promise<void> {
     try {
+      // surface 是 provenance 装饰（让页面标注来源），不是消息本身。重启恢复时新 agent 可能还没
+      // initialize 完、caps.surfaceV1 尚未声明——此时硬带 surface 会被 prompt 拒绝、消息丢失。
+      // 没声明就降级投递（消息照送，只是页面少一行来源标注）。
+      const surface = s.caps.surfaceV1 ? d.surface : undefined;
       await this.prompt(s.info.id, d.message, [], {
         origin: d.origin,
         originKind: d.originKind,
-        surface: d.surface,
+        surface,
         autoRecover: { mode: "settle" },
         onTurnStarted: (seq) => {
           const row = this.#turnReplies.get(s.info.id)?.get(d.replyId);
@@ -3442,6 +3462,9 @@ export class SessionManager {
           failed: String((err as Error)?.message ?? err), failureKind: "send",
         });
       }
+    } finally {
+      s.dispatchInFlight = false;
+      this.#drainQueuedDispatches(s);
     }
   }
 
@@ -3453,6 +3476,18 @@ export class SessionManager {
     for (const q of pending) {
       const entry = this.#turnReplies.get(q.target)?.get(q.reply_id);
       if (entry?.phase !== "queued") { this.#store.deleteQueuedDispatch(q.reply_id); continue; }
+      // queued 不进 idle 检测的中性/2h 兜底：冷目标若一直 resume 失败，调用方会永久等。
+      // 超过硬超时就诚实落一条失败回执（消息没送出去），终态化登记、删载荷。
+      const queuedAt = entry.at;
+      if (Date.now() - queuedAt >= this.#replyTiming.hardMs) {
+        this.#retireTurnReply(q.target, q.reply_id, { phase: "timed-out", cancelledAt: Date.now() });
+        this.#store.patchTurnReply(q.reply_id, { phase: "timed-out" });
+        this.#store.deleteQueuedDispatch(q.reply_id);
+        void this.#deliverTurnReplies(q.target, [{ id: q.reply_id, ...entry }], {
+          failed: "这一条派活一直没能投出去（目标长时间不可用），请重发", failureKind: "send",
+        });
+        continue;
+      }
       let s = this.#sessions.get(q.target);
       if (!s) {
         // 冷目标：本进程只尝试唤醒一次；resume 失败也不删载荷，下次重启还能再试。

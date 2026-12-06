@@ -123,9 +123,14 @@ try {
   await cli(asA, ["session", "send", B.id, "[hold:30000] 占住它"]);
   await sleep(300);
   const brief = `重启恢复派活-${Date.now()}`;
+  const brief2 = `重启恢复派活二-${Date.now()}`;
   const queued = cli(asA, ["session", "send", B.id, `重启后要送达的活 ${brief}`, "--reply-on-done"]);
   check("1. 忙目标排队派活被接受", queued.code === 0 && queued.doc?.data?.queued === true,
     JSON.stringify(queued.doc?.data ?? queued.doc?.error).slice(0, 180));
+  // 复审 blocker：同一忙目标再排一条——重启恢复时两条都必须送达，不能只投第一条。
+  const queued2 = cli(asA, ["session", "send", B.id, `重启后要送达的第二条活 ${brief2}`, "--reply-on-done"]);
+  check("1b. 第二条忙目标派活也被排队", queued2.code === 0 && queued2.doc?.data?.queued === true,
+    JSON.stringify(queued2.doc?.data ?? queued2.doc?.error).slice(0, 180));
   // 登记与载荷都在 DB
   const before = (await rowsApi()).find((r) => String(r.brief).includes(brief));
   check("2. 重启前登记已在 DB（state=queued）", Boolean(before) && before.state === "queued", JSON.stringify(before));
@@ -139,11 +144,16 @@ try {
   // 消息从 DB 恢复 → 目标空下来后投递 → B 的 transcript 有那条活。
   const delivered = await waitFor(async () => (await messages(B.id)).some((m) => textOf(m).includes(brief)), 12000);
   check("4. 重启后消息从 DB 恢复并投递（没丢）", Boolean(delivered), String(delivered).slice(0, 160));
+  // 复审 blocker：第二条也必须送达（旧代码并发 prompt 抢话筒会丢掉第二条）。
+  const delivered2 = await waitFor(async () => (await messages(B.id)).some((m) => textOf(m).includes(brief2)), 8000);
+  check("4b. 第二条派活也送达（多条重启恢复不丢消息）", Boolean(delivered2), String(delivered2).slice(0, 160));
 
   // A 收到【完成回推】，且是"跑完了"——不是假完成（消息确实投了、目标确实跑了那轮）。
   // 重启后 token 轮换，CLI 身份不可靠；用 Bearer API 读 A 的消息。
   const notice = await waitNotice(A.id, brief, 8000, (t) => /跑完了/.test(t));
   check("5. 重启后投递那轮照常回推「跑完了」（不是假完成）", Boolean(notice), String(notice).slice(0, 180));
+  const notice2 = await waitNotice(A.id, brief2, 12000, (t) => /跑完了/.test(t));
+  check("5b. 第二条派活也回推（不是假失败）", Boolean(notice2) && !/没送进去/.test(notice2 ?? ""), String(notice2).slice(0, 180));
 
 } finally {
   try { process.kill(-proc.pid, "SIGTERM"); } catch { /* gone */ }
