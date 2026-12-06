@@ -152,24 +152,22 @@ try {
     await sleep(300);
   }
 
-  // ---- 4. 忙目标 + 不抢话头（0.44.3）：消息+登记一起排队，回合结束后投递并回推 --------
+  // ---- 4. 忙目标 + 不抢话头：仍然 target_busy，而且不留登记 -------------------------
   const slow = cli(asA, ["session", "send", B.id, "[hold:7000] 占住它", "--reply-on-done"]);
   check("the worker is now busy with a long turn", slow.code === 0, slow.stderr);
-  const queued = cli(asA, ["session", "send", B.id, "排队等它空下来的活", "--reply-on-done"]);
-  check("a BUSY target QUEUES the dispatch (200 queued, not a dropped 409)",
-    queued.code === 0 && queued.doc?.data?.queued === true && queued.doc?.data?.reply_on_done === true,
-    JSON.stringify(queued.doc?.data ?? queued.doc?.error).slice(0, 200));
-  // CLI 把排队语义讲清楚：消息没丢、等这一轮结束投递、回推报的是那一轮。
-  check("…CLI note explains it was queued, not dropped",
-    /queued/i.test(JSON.stringify(queued.doc?.meta?.note ?? "")), JSON.stringify(queued.doc?.meta?.note).slice(0, 200));
-  await sleep(12000);   // 慢回合 7s + 排队那轮 + 静默期
+  const refused = cli(asA, ["session", "send", B.id, "抢不了就该拒", "--reply-on-done"]);
+  check("a BUSY target still answers target_busy (reply-on-done does not buy a queue slot)",
+    refused.code !== 0 && /target_busy/.test(JSON.stringify(refused.doc)), JSON.stringify(refused.doc).slice(0, 160));
+  // #93-1：只说「忙」不够 —— 调用方多半是另一个 agent，它得知道下一步要么等、要么 --interrupt。
+  check("…and the refusal names both ways forward (retry later / --interrupt)",
+    /--interrupt/.test(JSON.stringify(refused.doc)), JSON.stringify(refused.doc).slice(0, 200));
+  await sleep(9000);   // 让上面那条慢回合跑完
   const rowsAfter = await messages(A.id);
   // the mock ECHOES whatever it is given, so each notice shows up twice in the transcript (the
   // injected user row + the agent repeating it) — count distinct texts, not rows.
-  const notices = [...new Set(rowsAfter.map(textOf).filter((t) => t.startsWith("【完成回推】")))];
-  // 排队那条活的回执必须出现——消息没丢 → 登记没被撤 → 目标空下来后投递并回推。
-  check("…the queued dispatch still produces its completion receipt (message was not lost)",
-    notices.some((t) => t.includes("排队等它空下来的活")), `notices=${JSON.stringify(notices).slice(0, 240)}`);
+  const notices = new Set(rowsAfter.map(textOf).filter((t) => t.startsWith("【完成回推】")));
+  check("…and the refused send left no stale reply behind (exactly the two real ones)",
+    notices.size === 2, `distinct notices=${notices.size}`);
 
   // ---- 5. 操作者模式：没有 caller 就没有人接这条通知 -------------------------------
   const operator = cli(

@@ -450,11 +450,9 @@ export interface EdgeRow {
 }
 
 /** 一行回执登记（turn_replies 表）。0.39.0：跨会话 --reply-on-done 的持久真相源。
- *  phase: queued（0.44.3 忙目标派活已登记、消息尚未投递）→ waiting-turn（回合在跑）→
- *    waiting-idle（回合结束、等链真闲）→ neutral-sent（30min 中性回执，非终态）→
- *    delivered（真闲「跑完了」）| timed-out（2h 停止等待）| cancelled（发起方取消）。
- *  queued 不参与回合结算（settle 只认 waiting-turn）、也不参与空闲投递（idle 只认 waiting-idle /
- *  neutral-sent）——它在目标这一轮结束后由 drain 投递、绑定真 turnSeq 后才转 waiting-turn。
+ *  phase: waiting-turn（回合还在跑）→ waiting-idle（回合结束、等链真闲）→
+ *    neutral-sent（30min 中性回执，非终态）→ delivered（真闲「跑完了」）|
+ *    timed-out（2h 停止等待）| cancelled（发起方取消）。
  *  终态行保留 24h 供 list 查询，之后清理。 */
 export interface TurnReplyRow {
   id: string;
@@ -464,7 +462,7 @@ export interface TurnReplyRow {
   brief: string;
   at: number;
   turn_seq: number | null;
-  phase: "queued" | "waiting-turn" | "waiting-idle" | "neutral-sent" | "timed-out" | "cancelled" | "delivered";
+  phase: "waiting-turn" | "waiting-idle" | "neutral-sent" | "timed-out" | "cancelled" | "delivered";
   arm_at: number | null;
   duration_ms: number | null;
   stop_reason: string | null;
@@ -475,13 +473,6 @@ export interface TurnReplyRow {
 }
 
 export type TurnReplyPhase = TurnReplyRow["phase"];
-
-/** 排队派活的消息载荷（0.44.3），queued_dispatches 表的形状。按 reply_id 与 turn_replies 的 queued 登记对齐。 */
-export interface QueuedDispatchRow {
-  reply_id: string; target: string; message: string;
-  origin: string | null; origin_title: string | null; origin_kind: string | null; surface_json: string | null;
-  reply_origin: string; reply_title: string | null; reply_brief: string;
-}
 
 export class Store {
   #db: DatabaseSync;
@@ -618,22 +609,14 @@ export class Store {
       );
       create index if not exists idx_turn_replies_target on turn_replies (target);
       create index if not exists idx_turn_replies_origin on turn_replies (origin);
-      -- 0.44.3: 忙目标排队派活的消息载荷。登记在 turn_replies（phase=queued），
-      -- 消息本体在这里 —— 重启后凭 reply_id 恢复队列，避免「登记在、消息丢」的假完成。
-      create table if not exists queued_dispatches (
-        reply_id text primary key,
-        target text not null,
-        message text not null,
-        origin text,
-        origin_title text,
-        origin_kind text,
-        surface_json text,
-        reply_origin text not null,
-        reply_title text,
-        reply_brief text not null
-      );
-      create index if not exists idx_queued_dispatches_target on queued_dispatches (target);
     `);
+    // 0.44.4 issue #131：0.44.3 引入的排队整体撤回——DROP 掉那张表，别在用户机上留死表。
+    // 同时把 0.44.3 遗留的 phase='queued' 登记（消息载荷已随表删除，永远不会被投递）终态化为
+    // cancelled：否则 #restoreTurnReplies 把它当挂起行恢复，调用方会永久等一条不会来的回执。
+    this.#db.exec("drop table if exists queued_dispatches");
+    try {
+      this.#db.prepare("update turn_replies set phase = 'cancelled', cancelled_at = ? where phase = 'queued'").run(Date.now());
+    } catch { /* 老库还没有 phase 列/nullable 差异时跳过，无害 */ }
     // The DB now holds the speech endpoint's key, so it is the operator's secret material:
     // 0600 like the file it replaced (a default 0644 sqlite file would be a downgrade).
     try {
@@ -2102,9 +2085,9 @@ export class Store {
 
   /** Patch just the mutable state of one row. No-op when the id is already gone. */
   patchTurnReply(id: string, fields: Partial<Pick<TurnReplyRow,
-    "turn_seq" | "phase" | "arm_at" | "duration_ms" | "stop_reason" | "last_activity_at" |
+    "phase" | "arm_at" | "duration_ms" | "stop_reason" | "last_activity_at" |
     "neutral_at" | "delivered_at" | "cancelled_at">>): void {
-    const allowed = ["turn_seq", "phase", "arm_at", "duration_ms", "stop_reason", "last_activity_at",
+    const allowed = ["phase", "arm_at", "duration_ms", "stop_reason", "last_activity_at",
       "neutral_at", "delivered_at", "cancelled_at"] as const;
     const keys = allowed.filter((k) => k in fields);
     if (!keys.length) return;
@@ -2125,35 +2108,6 @@ export class Store {
 
   deleteTurnReply(id: string): void {
     this.#db.prepare("delete from turn_replies where id = ?").run(id);
-  }
-
-  // ---- queued_dispatches (0.44.3): 忙目标排队派活的消息载荷，按 reply_id 与 turn_replies 对齐 ----
-
-  /** 排队派活落库：登记（phase=queued）在 turn_replies，消息本体在这里。 */
-  saveQueuedDispatch(d: {
-    replyId: string; target: string; message: string;
-    origin?: string | null; originTitle?: string | null; originKind?: string | null;
-    surfaceJson?: string | null;
-    replyOrigin: string; replyTitle?: string | null; replyBrief: string;
-  }): void {
-    this.#db.prepare(`insert into queued_dispatches
-      (reply_id, target, message, origin, origin_title, origin_kind, surface_json,
-       reply_origin, reply_title, reply_brief)
-      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      on conflict(reply_id) do update set message=excluded.message`).run(
-      d.replyId, d.target, d.message, d.origin ?? null, d.originTitle ?? null, d.originKind ?? null,
-      d.surfaceJson ?? null, d.replyOrigin, d.replyTitle ?? null, d.replyBrief,
-    );
-  }
-
-  /** 重启恢复：读出所有还没投递的排队派活。 */
-  listQueuedDispatches(): QueuedDispatchRow[] {
-    return this.#db.prepare("select * from queued_dispatches order by reply_id asc").all() as unknown as QueuedDispatchRow[];
-  }
-
-  /** 派活真正投递后删除载荷（登记仍在 turn_replies 里追踪）。 */
-  deleteQueuedDispatch(replyId: string): void {
-    this.#db.prepare("delete from queued_dispatches where reply_id = ?").run(replyId);
   }
 
   /** 只清理终态行：挂起行（waiting-turn/waiting-idle/neutral-sent）哪怕很旧也不能删——它可能

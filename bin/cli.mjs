@@ -828,9 +828,6 @@ if (cmd === "capabilities") {
           body?.interrupted
             ? "the target was BUSY: its turn was interrupted (cancelled, then the session was waited to really stop) before yours started — the words it had already produced stay in its transcript."
             : null,
-          body?.queued
-            ? "queued: the target was BUSY, so the message was NOT dropped — it is queued together with a reply-on-done registration and will be delivered as its own turn as soon as the current turn ends; the 【完成回推】 then reports THAT turn's completion."
-            : null,
           body?.reply_on_done
             ? "reply-on-done: this call returned as soon as the target's turn STARTED. The cockpit now posts a 【完成回推】 only when the WHOLE dispatch chain goes idle (not merely when one turn ends) — a delegation that spawns subagents reports when they finish, not the 29-second 'i dispatched them' turn. The notice carries the target id and wall-clock duration, NOT the answer body; read that with `session messages <target>`. Track/regret it with `session replies list` / `session replies cancel <id>`."
             : "delivered means the target agent received it and started a turn — it does NOT mean it read or agreed. Only the operator sees the reply.",

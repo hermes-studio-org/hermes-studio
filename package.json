@@ -1,6 +1,6 @@
 {
   "name": "hermes-studio",
-  "version": "0.44.3",
+  "version": "0.44.4",
   "description": "Multi-session web cockpit for ACP-speaking coding agents (Qoder CLI / Hermes). UI has no intelligence — the agent lives in spawned CLI subprocesses.",
   "license": "Apache-2.0",
   "repository": {
@@ -110,10 +110,9 @@
     "call-brief-sweep": "node scripts/qa/call-brief-sweep.mjs",
     "reply-on-done": "node scripts/qa/reply-on-done.mjs",
     "reply-on-done-v2": "node scripts/qa/reply-on-done-v2.mjs",
-    "idle-grace-gap": "node scripts/qa/idle-grace-gap.mjs",
-    "busy-reply-queue": "node scripts/qa/busy-reply-queue.mjs",
-    "busy-reply-queue-restart": "node scripts/qa/busy-reply-queue-restart.mjs",
     "reply-on-done-v2-restart": "node scripts/qa/reply-on-done-v2-restart.mjs",
+    "idle-grace-gap": "node scripts/qa/idle-grace-gap.mjs",
+    "busy-refusal-0444": "node scripts/qa/busy-refusal-0444.mjs",
     "turn-usage": "tsx scripts/qa/turn-usage.mts",
     "turn-usage-sweep": "node scripts/qa/turn-usage-sweep.mjs",
     "tts-stream-units": "tsx scripts/qa/tts-stream-units.mts",
