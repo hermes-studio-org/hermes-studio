@@ -348,7 +348,9 @@ let runtimeCache: { key: string; value: Runtime } | null = null;
 
 function failureReason(e: unknown): string {
   const err = e as { stderr?: Buffer | string; stdout?: Buffer | string; message?: string };
-  const raw = String(err?.stderr ?? err?.stdout ?? err?.message ?? e ?? "unknown error");
+  const raw = [err?.stderr, err?.stdout, err?.message, e]
+    .map((part) => String(part ?? "").trim())
+    .find(Boolean) ?? "unknown error";
   return raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)[0]?.slice(0, 180) ?? "unknown error";
 }
 
@@ -374,8 +376,12 @@ function parseRuntimeCommand(out: string): Runtime {
 function installDirectory(out: string): string {
   const dir = /^Install directory:\s*(.+?)\s*$/m.exec(out)?.[1]?.trim() ?? "";
   if (!dir) throw new Error("--version did not print an Install directory line");
-  if (!fs.existsSync(dir)) throw new Error(`install directory does not exist: ${dir}`);
+  if (!isDirectory(dir)) throw new Error(`install directory is not a directory: ${dir}`);
   return dir;
+}
+
+function isDirectory(dir: string): boolean {
+  try { return fs.statSync(dir).isDirectory(); } catch { return false; }
 }
 
 /**
