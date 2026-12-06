@@ -1624,29 +1624,14 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             message: "reply-on-done 只能由另一个会话发起（要有一个可以回推的 origin）；操作者模式下没人接这条通知",
           });
         }
+        // 忙的目标照旧拒收：带 --reply-on-done 不等于可以插队，抢话头仍然只有 --interrupt 一条路。
+        if (wantReply && mgr.isBusy(to) && !wantInterrupt) {
+          return send(res, 409, targetBusyBody(to));
+        }
         if (wantReply && caller === to) {
           return send(res, 400, {
             error: COCKPIT_ERRORS.badRequest,
             message: "reply-on-done 不能发给自己：那是一次普通发言，回一条「你跑完了」只会变成乒乓",
-          });
-        }
-        // 0.44.3: 忙目标 + --reply-on-done 不再裸 409 丢消息——消息和登记一起排队，等这一轮
-        // 结束再投递。抢话头仍然只有 --interrupt 一条路（排队不插队），但派活不会凭空消失，
-        // 调用方也不需要「记住带 --reply-on-done 重试」这种易错的人肉补救。
-        if (wantReply && mgr.isBusy(to) && !wantInterrupt) {
-          const originTitle = scopeRows().find((s: SessionInfo) => s.id === caller)?.title ?? null;
-          const origin = { sessionId: caller!, title: originTitle };
-          mgr.queueDispatch(to, {
-            message,
-            origin,
-            originKind: "dispatch",
-            surface: dispatchSurface(origin),
-          }, { origin: caller!, originTitle, brief: briefOf(message) });
-          // 登记刚落地，立刻让调用方的 rail 看到那条在等的回执。
-          emit(sessionsEvent());
-          return send(res, 200, {
-            delivered: false, to, code: "queued", reply_on_done: true, queued: true,
-            message: "消息已排队（目标正忙），这一轮结束后投递；回执在那时登记并回推",
           });
         }
         // 登记必须绑在**这一轮**上，而不是绑在会话上：先登记再 prompt，被 --interrupt 干掉的那一轮
@@ -3491,14 +3476,19 @@ function attachmentOf(filePath: string): string {
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
 }
 
-/** 忙的出口只有两条（#93-1）：稍后重试，或者确认要抢占话头。只回一个 `target_busy` 码，调用方
- *  （多数是另一个 agent）只会盲试 —— 实测连试 11 次。文案是给人/给模型读的，所以写全。 */
+/** 忙只有两条出口：稍后重试，或确认要抢占话头（--interrupt）。0.44.4 issue #131：0.44.3 的
+ *  隐式排队是错误设计，已整体撤回——忙目标一律 409，消息不投递、不排队、不登记。只回一个
+ *  `target_busy` 码，调用方（多数是另一个 agent）才会盲试——实测连试 11 次。文案写全：**无论
+ *  带不带 --reply-on-done 都一样**，指路 --interrupt / 稍后重发。 */
 const targetBusyBody = (to: string, interruptible = true): Record<string, unknown> => ({
   error: COCKPIT_ERRORS.targetBusy,
+  code: COCKPIT_ERRORS.targetBusy,
+  queued: false,
+  registered: false,
   message: interruptible
-    ? `目标会话 ${to} 正在跑一个回合。要么稍后重试；要么确认要抢占话头，重发这条时加 --interrupt。`
-    : `目标会话 ${to} 正在跑一个回合。请稍后重试；这个动作不支持抢占，重复发送也不会排队。`,
-  hint: interruptible ? "retry_later | resend with --interrupt to take the floor" : "retry_later",
+    ? `目标会话 ${to} 正忙；需要现在就说请带 --interrupt（会取消它正在跑的回合），否则请等这一轮结束后重发。`
+    : `目标会话 ${to} 正在跑一个回合。请稍后重试；这个动作不支持抢占。`,
+  hint: interruptible ? "retry_later | --interrupt to take the floor" : "retry_later",
 });
 
 /** 面板操作哪个 hermes 目标：`?backend=<id>` 指定，否则第一个 kind=hermes 的 backend 行。
