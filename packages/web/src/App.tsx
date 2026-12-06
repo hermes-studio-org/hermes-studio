@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { useDismiss, useEscape, usePopoverFit } from "./useDismiss";
+import { UsageToolsPanel } from "./UsageToolsPanel";
 import { ModelList } from "./ModelList";
 import { modelProvider, shortModelName, startModelValue } from "./modelNames";
 import { noteModelUse, useModelUsage } from "./modelUsage";
@@ -36,6 +37,7 @@ import {
 import { fitPlanSteps } from "./plan-fit";
 import { delegSummary, parseBgNotice, parseBgNoticeBatch, parseDelegNotice, shortCommand, type BgNoticeBatch, type DelegNotice } from "./bgNotice";
 import { copyText } from "./clipboard";
+import { asrCorrection } from "./asr-learning";
 import { fmtTokens, turnUsageText } from "./tokens";
 import {
   forgetSummary, getLatestSummary, getSummary, subscribeSummaries, summariesVersion, summarizeMessage,
@@ -4900,6 +4902,9 @@ function UsageRow({ v }: { v: SessionView }): JSX.Element | null {
           <i style={{ width: `${hasUsage ? pct : 0}%` }} />
         </div>
       ) : null}
+      {/* Aggregate usage preview: a light trigger here, an upward popover with per-skill/per-tool
+          counts and same-panel detail. Server-side numbers; no 4th tab. */}
+      <UsageToolsPanel sessionId={v.info.id} />
       {/* A nearly-full window gets the useful action in place, using the command this agent
           advertised — never a button for a command it does not have. */}
       {level === "hot" && has("compress") && !busyNow(v) ? (
@@ -5471,10 +5476,8 @@ function Composer({ v, call, tus, onCloseCall }: { v: SessionView; call: boolean
     const snap = lastAsrRef.current;
     lastAsrRef.current = null;
     if (!snap || snap.sessionId !== v.info.id || Date.now() - snap.at > 10 * 60 * 1000) return;
-    const corrected = snap.prefix && final.startsWith(snap.prefix)
-      ? final.slice(snap.prefix.length).trim()
-      : final.trim();
-    if (!corrected || corrected === snap.original) return;
+    const corrected = asrCorrection(final, snap.original, snap.prefix);
+    if (corrected === null) return;
     void learnVoiceCorrections(snap.sessionId, snap.original, corrected).then(({ learned, suggested }) => {
       if (!learned.length && !suggested.length) return;
       // 第一次出现的纠正只是候选：说出来，但别让人以为已经生效了。
@@ -5631,6 +5634,7 @@ function Composer({ v, call, tus, onCloseCall }: { v: SessionView; call: boolean
         timer = null;
         armed = true;
         dictation.cancel();
+        lastAsrRef.current = null;
         void dictation.start(prefs, v.info.id);
         hintOnce();
       }, HOT_KEY_HOLD_MS);
@@ -5652,6 +5656,7 @@ function Composer({ v, call, tus, onCloseCall }: { v: SessionView; call: boolean
         dictation.stop();
       } else {
         dictation.cancel();
+        lastAsrRef.current = null;
         void dictation.start(prefs, v.info.id);
         hintOnce();
       }
@@ -5792,6 +5797,7 @@ function Composer({ v, call, tus, onCloseCall }: { v: SessionView; call: boolean
   };
   const startChatDictation = (): void => {
     dictation.cancel();
+    lastAsrRef.current = null;
     // session id 是热词的来源，漏了它本会话的专有名词就识别不出来（voice.ts 的注释写了这条）
     void dictation.start(prefs, v.info.id);
     hintOnce();
@@ -6698,10 +6704,8 @@ function StartPage({ cwd: initialCwd, onClose, onSubmit, showAttachments = true,
     const snap = lastAsrRef.current;
     lastAsrRef.current = null;
     if (snap && Date.now() - snap.at <= 10 * 60 * 1000) {
-      const corrected = snap.prefix && msg.startsWith(snap.prefix)
-        ? msg.slice(snap.prefix.length).trim()
-        : msg;
-      if (corrected && corrected !== snap.original) void learnVoiceCorrections(undefined, snap.original, corrected);
+      const corrected = asrCorrection(msg, snap.original, snap.prefix);
+      if (corrected !== null) void learnVoiceCorrections(undefined, snap.original, corrected);
     }
     // An attachment alone is a message: the same bargain the chat composer makes.
     if ((!msg && !drafts.length) || !backend || !dir.trim()) return;
@@ -6910,6 +6914,7 @@ function StartPage({ cwd: initialCwd, onClose, onSubmit, showAttachments = true,
                   ref={micBtnRef}
                   onClick={() => {
                     dictation.cancel();
+                    lastAsrRef.current = null;
                     void dictation.start(prefs);
                   }}
                 >

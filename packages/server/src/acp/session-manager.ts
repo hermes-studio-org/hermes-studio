@@ -661,6 +661,10 @@ export function isFrozenMcpConflict(err: unknown): boolean {
 
 export class SessionManager {
   #sessions = new Map<string, LiveSession>();
+  /** session id → the tool inventory (name/description/inputSchema/server) the agent pushed at
+   *  session open via `_meta.hermes.tool_inventory`. Manager-level so a query can read it even when
+   *  the frame arrived on a different code path; capability metadata, never written to messages. */
+  #toolSchemas = new Map<string, { tools: Record<string, unknown>[]; at: number }>();
   /** 会话 id → 等「agent 里那一轮」跑完再自己重试的定时器（issue #238）。一次性、可被新的 resume 覆盖。 */
   #busyRetries = new Map<string, NodeJS.Timeout>();
   #store: Store;
@@ -2450,6 +2454,12 @@ export class SessionManager {
     return this.#store.getSession(id) ? this.#coldInfo(id) : null;
   }
 
+  /** Tool inventory (name/description/inputSchema/server) the agent pushed at session open, for the
+   *  usage-preview detail view. Returns null when no live session has reported one yet. */
+  toolSchema(id: string): { tools: Record<string, unknown>[]; at: number } | null {
+    return this.#toolSchemas.get(id) ?? null;
+  }
+
   /** #62-3：把这次选择写进 agent 自己的配置。失败只记日志 —— 会话已经在新模型上跑起来了，
    *  配置文件没写成是"下次新会话的默认没跟上"，不该回头把一次成功的切换报成失败。 */
   /** #62-2 兑现"冷会话上选好的模型"。
@@ -4063,6 +4073,9 @@ export class SessionManager {
     // time the DELETE that asked for this answers, or the page loads a slot the store still calls
     // `starting`.
     await this.#stop(s, "closed");
+    // Tool-inventory cache is capability metadata for the LIVE session only — drop it on close so a
+    // long-running process does not accumulate ≤200-tool inventories for every session ever opened.
+    this.#toolSchemas.delete(sessionId);
     this.#emitSessions();
   }
 
@@ -4498,6 +4511,20 @@ export class SessionManager {
     const finishedText = completionTextOf(u);
     if (finishedText) {
       this.#queueOrWakeCompletion(live, { text: finishedText, kind: "background" });
+      return;
+    }
+    // Tool inventory the agent declared at session open (`_meta.hermes.tool_inventory`). Cache it
+    // manager-level for the usage-preview API; it is capability metadata, not a transcript row —
+    // persisting it would put a stale tool list above last month's conversation.
+    const toolInventory = toolInventoryOf(u);
+    if (toolInventory) {
+      this.#toolSchemas.set(live.info.id, { tools: toolInventory, at: Date.now() });
+      // Bound the cache even if a session is never closed cleanly (review m3): evict the oldest
+      // entry beyond 200 sessions. touch-on-read is unnecessary — attach order is a fine LRU proxy.
+      if (this.#toolSchemas.size > 200) {
+        const oldest = this.#toolSchemas.keys().next().value;
+        if (oldest !== undefined) this.#toolSchemas.delete(oldest);
+      }
       return;
     }
     // Project skills the agent is NOT loading (fork: `_meta.hermes = {kind:"project_skills"}`).
@@ -5504,6 +5531,43 @@ export function readCaps(capabilities: unknown): { fork: boolean; load: boolean;
     // viewer and its exit does not end the turn (see #onChildExit).
     gatewayOwned: false,
   };
+}
+
+/** Tool inventory the agent declared at session open (fork `make_tool_inventory_update`):
+ *  `_meta.hermes = {kind:"tool_inventory", tools:[{name, kind, server?, description, inputSchema}]}`.
+ *  An unknown kind is ignored silently so fork and server ship independently. The payload is
+ *  untrusted — clampInventoryRow bounds each row so a 5 MB `description` or a deep schema cannot
+ *  make the preview API return megabytes; callers treat it as display-only data, never execute it. */
+function clampInventoryRow(raw: Record<string, unknown>): Record<string, unknown> {
+  const str = (v: unknown, max: number): string => (typeof v === "string" ? v.slice(0, max) : "");
+  const row: Record<string, unknown> = {
+    name: str(raw.name, 200),
+    description: str(raw.description, 600),
+  };
+  if (typeof raw.kind === "string") row.kind = str(raw.kind, 32);
+  if (typeof raw.server === "string") row.server = str(raw.server, 200);
+  // JSON.stringify with a capped budget bounds both size and (via the string) nesting depth.
+  if (raw.inputSchema !== undefined) {
+    try {
+      const json = JSON.stringify(raw.inputSchema);
+      if (json && json.length <= 64 * 1024) row.inputSchema = JSON.parse(json);
+      else row.inputSchema = {};
+    } catch {
+      row.inputSchema = {};
+    }
+  }
+  return row;
+}
+
+function toolInventoryOf(u: Record<string, unknown>): Record<string, unknown>[] | null {
+  if (hermesKindOf(u) !== "tool_inventory") return null;
+  const payload = hermesPayload(u);
+  const tools = payload.tools;
+  if (!Array.isArray(tools)) return null;
+  return tools
+    .filter((t): t is Record<string, unknown> => !!t && typeof t === "object")
+    .slice(0, 200)
+    .map(clampInventoryRow);
 }
 
 /** The sentence inside a status carrier, or null when the frame is an ordinary thought chunk.

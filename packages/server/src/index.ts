@@ -2495,6 +2495,28 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
     if (url.pathname === "/api/context-limits" && req.method === "GET") {
       return send(res, 200, { limits: store.listModelLimits() });
     }
+    if (url.pathname === "/api/tools/schema" && req.method === "GET") {
+      // Tool schemas the agent declared at session open (fork pushes them via `_meta.hermes.tool_inventory`
+      // at attach). Read-only cache; null tools means this agent has not reported an inventory yet.
+      // Scope: inherits the browser API trust model (any authenticated browser may read a session
+      // by id), NOT the agent-side `rowOf` scope — same as /api/sessions/:id/messages. Validate the
+      // id shape so a future multi-user isolation change has a single place to tighten.
+      const session = url.searchParams.get("session") ?? "";
+      if (session && !/^[\w-]+$/.test(session)) return send(res, 400, { error: "invalid session id" });
+      const name = url.searchParams.get("name") ?? "";
+      const cached = session ? mgr.toolSchema(session) : null;
+      const schema = (cached?.tools ?? []).find((t) => t.name === name) ?? null;
+      const sample = session && name ? store.toolSample(session, name) : null;
+      return send(res, 200, {
+        session,
+        available: !!cached,
+        at: cached?.at ?? null,
+        tools: cached?.tools ?? [],
+        // when `name` is given: this tool's declared schema plus one real call's input/output
+        schema,
+        sample,
+      });
+    }
     // Operator settings: the page reads and writes this. Secrets only ever leave
     // through a mask (publicSettings) — an unchanged mask round-trips as "keep".
     // #62-1: 模型使用计数。列表排序要跨会话、跨设备一致，所以它在 server 上；前端只读。
@@ -3013,6 +3035,20 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
         }
         const page = store.messagesTail(id, pageSize);
         return send(res, 200, { messages: page.messages, hasOlder: page.hasOlder });
+      }
+      if (req.method === "GET" && sub === "/tool-usage") {
+        // Aggregated tool/skill frequency for the usage preview. Server-side so page reloads and a
+        // second device see the same numbers (the front-end's loaded `v.msgs` only covers one page).
+        // range: session | day | turn:N (N = last N user-turns).
+        const raw = url.searchParams.get("range") ?? "session";
+        let range: "session" | "day" | number = "session";
+        if (raw === "day") range = "day";
+        else if (raw.startsWith("turn:")) {
+          const n = Number(raw.slice(5));
+          if (Number.isFinite(n) && n > 0) range = Math.min(Math.floor(n), 50);
+        }
+        const items = store.toolUsage(id, range);
+        return send(res, 200, { range: raw, items });
       }
       if (req.method === "POST" && sub === "/prompt") {
         const body = await readJson(req);
