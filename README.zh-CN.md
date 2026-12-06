@@ -53,7 +53,10 @@ web bundle、配套 APK —— 然后直接退出，不启动任何东西）。
 以及 **DeepSeek 的 web 后端**（搜索 + 正文抓取，共用模型 key）—— 来自 fork 的集成构建（tag）。
 装法就五行：
 [§ 该跑哪份 Hermes](docs/installation.zh-CN.md#该跑哪份-hermes) —— 当前是 tag
-`studio/v0.23.0/merge-20261201-1913`，基座 Hermes `v0.23.0`。
+`studio/v0.23.0/merge-20261206-1338`，基座 Hermes `v0.23.0`。
+
+这个构建还会通过 ACP 把每个会话的工具清单（名称、描述、input schema 和 MCP server 来源）上报给驾驶舱，
+让用量浮层能看到工具真正接受什么参数 —— 这是只有这份 fork 构建才有的能力。
 
 这个构建还会自动结算重启后遗留为 `unknown` 的 CLI / 面板投递回合，会话不再被丢失回合卡死、
 无路可恢复：向这样的会话发消息会自动丢弃上一轮并送达新消息（编辑器），跨会话派活则拿到

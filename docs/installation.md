@@ -62,10 +62,15 @@ ref and gets rebuilt, while a tag never moves — so pin the tag. The `studio/` 
 ours apart from upstream's own tags (`v0.23.0`, `v0.23.0+canary.*`), and the timestamp in the
 last segment sorts, so "newest" is a `sort -V`.
 
-**Current integration build: `studio/v0.23.0/merge-20261201-1913`** — the newest tag on the fork,
+**Current integration build: `studio/v0.23.0/merge-20261206-1338`** — the newest tag on the fork,
 built on Hermes `v0.23.0`. This line is for orientation only, not the source of truth: the
 `TAG=$(…)` step below resolves the newest one on every run, so read it there if this sentence
 ever looks stale.
+
+This build reports each session's tool inventory (names, descriptions, input schemas and MCP
+server provenance) to the cockpit over ACP at session attach — the gateway's `tools.schema` RPC
+backs the usage preview's schema detail. This capability requires the gateway to load this build;
+a running gateway keeps using the fork modules it imported at startup until it is restarted.
 
 This build also carries automatic settlement of lost turns: a `unknown` turn left by a restart
 no longer wedges the FIFO for CLI and panel deliveries — it is reported as interrupted and the
