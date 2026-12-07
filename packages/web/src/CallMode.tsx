@@ -316,6 +316,10 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
    *  点一下而不是按住。`manual` 是它的渲染态，ref 是循环里读的那份。 */
   const manualRef = useRef(false);
   const [manual, setManual] = useState(false);
+  // 点「改一改再发」后摊开的编辑区：停麦、收起收音按钮，改完/取消才离开。
+  const [editing, setEditing] = useState(false);
+  const [editText, setEditText] = useState("");
+  const editingRef = useRef(false);
   const sentRef = useRef(false);       // a turn is in flight (do not send twice)
   /** Smart Turn: the previous Silero speech flag, to detect the speech→silence edge that triggers one
    *  inference; and the last probability handed to the send gate. Null = no model result yet. */
@@ -663,9 +667,9 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
       }
       prevSpeechRef.current = speechNow;
       if (phaseRef.current === "listening" && (speechNow || mic > VOICE_RMS)) voiceAtRef.current = Date.now();
-      if (phaseRef.current === "listening") {
-        setHeard((st.text + (st.interim ? ` ${st.interim}` : "")).trim());
-        const text = (st.text || st.interim).trim();
+      if (phaseRef.current === "listening" && !editingRef.current) {
+        const text = heardText();
+        setHeard(text);
         // 唤醒词在「听」的时候也必须被回应。以前关键词闸只在 speaking/thinking 张开，操作者对着
         // 已经说完的它连喊「小灵」毫无反应 —— 既没有打断，也没有任何「我听见了」的回音，读起来
         // 就是功能坏了。听见了就清空并且亮一下，同时这一句不再当成问题发出去。
@@ -1515,6 +1519,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
 
   /** The orb is the one control that means "the floor changes hands". */
   const tapOrb = async (): Promise<void> => {
+    if (editingRef.current) return;    // 编辑区里别再开麦，否则说的话没人处理
     const p = phaseRef.current;
     // 按键打断模式：圆球和左键是同一套语义 —— 一次点击开始听（它正在说就先打断），再点一次结束并发出去。
     // 这里不能走下面的"有文本就发"分支：那种分支只在 voice/keyword 的持续听写下才有意义。
@@ -1524,8 +1529,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
       return;
     }
     if (p === "listening") {
-      const st = dictation.getSnapshot();
-      const text = (st.text || st.interim).trim();
+      const text = heardText();
       if (text) {
         sentRef.current = true;
         setPhase("thinking");
@@ -1553,7 +1557,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
    *  It also takes the floor: playback stops and a running turn is cancelled, so "hold to answer"
    *  works while the agent is still talking. That is the same contract as `bargeIn`. */
   const pttStart = async (): Promise<void> => {
-    if (pttRef.current || !aliveRef.current) return;
+    if (editingRef.current || pttRef.current || !aliveRef.current) return;
     pttRef.current = true;
     setHolding(true);
     manualRef.current = false;          // 按住说话与点按式收音互斥，谁先按下算谁
@@ -1577,12 +1581,17 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
     }
   };
 
+  /** 发送口径：定稿 + 还没出标点的尾巴都要带上。二选一会丢最后一句。 */
+  const heardText = (): string => {
+    const st = dictation.getSnapshot();
+    return [st.text, st.interim].filter(Boolean).join("").trim();
+  };
+
   /** "I have said what I wanted" — the ONE thing both endings need: PTT release, and the
    *  说完了 button while dictating in voice mode. Sending is the same act either way: stop feeding
    *  our own audio to the recogniser, take what it has, and hand it over as the turn. */
   const sendHeard = (): void => {
-    const st = dictation.getSnapshot();
-    const text = (st.text || st.interim).trim();
+    const text = heardText();
     if (!text) return;
     sentRef.current = true;
     setPhase("thinking");
@@ -1605,8 +1614,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
     if (!pttRef.current) return;
     pttRef.current = false;
     setHolding(false);
-    const st = dictation.getSnapshot();
-    const text = (st.text || st.interim).trim();
+    const text = heardText();
     if (!text) {
       // Nothing was said: hand the floor back rather than leaving a dead mic. In button mode there is
       // no continuous listening to hand it back TO — the mic goes away with the attempt.
@@ -1626,7 +1634,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
   /** 点按式收音 · 开始：点「开始说话」（或在大模型输出时点「打断」）—— 停播/取消回合，然后开麦，
    *  文案变「结束」。之后不再有任何自动判断：`manualRef` 让主循环的自动发送分支整段跳过。 */
   const manualStart = async (): Promise<void> => {
-    if (!aliveRef.current) return;
+    if (editingRef.current || !aliveRef.current) return;
     pttRef.current = false;
     setHolding(false);
     takeFloor();
@@ -1654,8 +1662,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
   const manualStop = (): void => {
     manualRef.current = false;
     setManual(false);
-    const st = dictation.getSnapshot();
-    const text = (st.text || st.interim).trim();
+    const text = heardText();
     if (!text) {
       dictation.cancel();
       void backToListening(false);
@@ -1672,6 +1679,54 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
   const hotkeyRef = useRef(hotkeyOf(prefs));
   const hotkeyStateRef = useRef({ canTake: false, dictating: false });
   hotkeyRef.current = hotkeyOf(prefs);
+  /** 按键打断模式下，收音中右格的活儿：先停麦、把这次听到的整段话摊成可编辑区。
+   *  这里必须先取文本再 cancel() —— cancel 会连文本一起清掉。 */
+  const openEdit = (): void => {
+    if (!manualRef.current || holding) return;
+    const text = heardText();
+    if (!text) return;
+    manualRef.current = false;
+    setManual(false);
+    // 与 sendHeard 同一套收麦时序：按键模式关采集图，其它模式关转写 socket。
+    if (cfgRef.current.interruptMode === "button") dictation.cancel();
+    else dictation.setRelay(false);
+    dictation.resetText();
+    setEditText(text);
+    editingRef.current = true;
+    setEditing(true);
+    setHeard(text);
+    setErr("");
+  };
+
+  /** 编辑区里点发送：这才真的把话交出去。 */
+  const sendEdit = (): void => {
+    if (!editingRef.current) return;     // 两次点击不能发出两条
+    const text = editText.trim();
+    editingRef.current = false;
+    setEditing(false);
+    if (!text) { void backToListening(false); return; }
+    sentRef.current = true;
+    setPhase("thinking");
+    setHeard(text);
+    setErr("");
+    baselineKeyRef.current = rawAgentKeyRef.current;
+    // 和 sendHeard 一样交还麦克风：按键模式关采集图，其它模式关转写 socket。
+    if (cfgRef.current.interruptMode === "button") dictation.cancel();
+    else dictation.setRelay(false);
+    cockpit.sendPrompt(sessionId, text, [], true, true);
+    dictation.resetText();
+  };
+
+  /** 不要这句了：什么都不发，回到真正的待命阶段（按键模式是 idle，麦本来就没开）。 */
+  const cancelEdit = (): void => {
+    if (!editingRef.current) return;
+    editingRef.current = false;
+    setEditing(false);
+    setEditText("");
+    dictation.resetText();
+    void backToListening(false);
+  };
+
   const keyActsRef = useRef({ pttStart, pttEnd, manualStart, manualStop, bargeIn, sendHeard, backToListening });
   keyActsRef.current = { pttStart, pttEnd, manualStart, manualStop, bargeIn, sendHeard, backToListening };
   useEffect(() => {
@@ -1698,6 +1753,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
       if (key === "off" || e.repeat) return;
       if (e.code !== key) { cancel(); return; }   // 组合键 / 别的键落下：这次按住作废
       if (!isHotkeyDown(e, key) || !aliveRef.current) return;
+      if (editingRef.current) return;   // 编辑框开着时快捷键让位给打字
       if (!hotkeyAllowed(e.target, key, "call")) return;
       e.preventDefault();
       if (keyRef.current) return;
@@ -1713,6 +1769,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
     };
     const up = (e: KeyboardEvent): void => {
       if (!keyRef.current) return;
+      if (editingRef.current) { keyRef.current = null; clear(); return; }
       const pressed = keyRef.current.code;
       if (!isHotkeyUp(e, pressed)) return;
       const { armed } = keyRef.current;
@@ -2102,6 +2159,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
       onLostPointerCapture={() => pttEnd()}
       onContextMenu={(e) => e.preventDefault()}
       aria-pressed={holding}
+      disabled={editing}
       title="按住说话，松开就发出去；按住的时候不会自动发送"
       aria-label={holding ? "松开发送" : "按住说话"}
     >
@@ -2109,6 +2167,43 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
       <span>{holding ? "松开发送" : "按住说话"}</span>
     </button>
   );
+
+  /** 按键打断模式、已经在收音（manual）时，右格原地换活儿：不用再「按住说话」，改成把听到的话
+   *  改一改再发。位置不变，手不用重新找；按住期间仍保留原按钮，免得换节点丢 pointer capture。 */
+  const rightFloor = cfg.interruptMode === "button" && manual && !holding ? (
+    <button
+      type="button"
+      className="call-floor is-edit"
+      onClick={openEdit}
+      title="先停麦，把听到的话改一改再发"
+      aria-label="改一改再发"
+    >
+      <IconSend size={17} />
+      <span>改一改再发</span>
+    </button>
+  ) : pttButton;
+
+  /** 编辑区挂在两种视图的共用层：字幕视图收起时它不能跟着消失，否则编辑态没出口。 */
+  const editPanel = editing ? (
+    <div className="call-edit-panel" role="dialog" aria-label="改一改再发">
+      <textarea
+        className="call-edit-input"
+        aria-label="修改这句话"
+        autoFocus
+        value={editText}
+        onChange={(e) => setEditText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); sendEdit(); }
+          else if (e.key === "Escape") { e.preventDefault(); cancelEdit(); }
+        }}
+        rows={3}
+      />
+      <div className="call-edit-actions">
+        <button type="button" aria-label="取消修改" onClick={cancelEdit}>取消</button>
+        <button type="button" aria-label="发送修改" onClick={sendEdit}>发送</button>
+      </div>
+    </div>
+  ) : null;
 
   /* WHO interrupts: a two-ended switch on the call, not a knob in the settings sheet. It belongs
      on the call because it is the one setting that changes with the ROOM (a phone on a table, a
@@ -2320,6 +2415,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
                   type="button"
                   className={`call-floor is-take${manual ? " on" : ""}`}
                   onClick={() => { if (manual) manualStop(); else void manualStart(); }}
+                  disabled={editing}
                   title={canTake
                     ? "停下它，接着说你的"
                     : manual
@@ -2331,7 +2427,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
                   {canTake ? <IconStop size={17} /> : manual ? <IconSend size={17} /> : <IconMic size={17} />}
                   <span>{canTake ? "打断" : manual ? "结束" : "开始说话"}</span>
                 </button>
-                {pttButton}
+                {rightFloor}
               </>
             ) : !canTake ? (
               dictating ? (
@@ -2360,7 +2456,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
                   <IconStop size={17} />
                   <span>打断</span>
                 </button>
-                {pttButton}
+                {rightFloor}
               </>
             )}
           </div>
@@ -2409,6 +2505,8 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
           </div>
         </>
       )}
+
+      {editPanel}
 
       {/* Kept mounted in BOTH views. The animation loop owns this canvas together with the orb's,
           and a call that STARTED with captions on would otherwise find no wave node and animate
