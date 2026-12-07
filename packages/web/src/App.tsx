@@ -36,6 +36,7 @@ import {
   tokenIntact, tokenText, type MentionChoice, type MentionToken,
 } from "./mention";
 import { fitPlanSteps } from "./plan-fit";
+import { chatSettingsConfigOptions } from "./permission-controls";
 import { delegSummary, parseBgNotice, parseBgNoticeBatch, parseDelegNotice, shortCommand, type BgNoticeBatch, type DelegNotice } from "./bgNotice";
 import { copyText } from "./clipboard";
 import { asrCorrection } from "./asr-learning";
@@ -5187,9 +5188,10 @@ function SettingsPopover({ v, prefs, setPrefs, onClose, panelRef }: {
       ) : null}
       {/* Everything else the agent advertises — EXCEPT the context window: that one is set on the
           usage row above the input, next to the number it changes (the operator asked for it there,
-          not in settings). A backend that adds an option still gets it rendered here for free. */}
-      {info.configOptions
-        .filter((o) => o.type === "select" && o.options && o !== cfg && o !== modelCfg && !isContextWindowOption(o))
+          not in settings). A backend that adds an option still gets it rendered here for free.
+          A config option whose values are the permission modes under another vocabulary is the
+          SAME decision the selector above already owns; drawing it twice reads as two features. */}
+      {chatSettingsConfigOptions(info.configOptions, info.modes, [cfg, modelCfg], isContextWindowOption)
         .map((o) => (
           <ConfigOptionGroup key={o.id} o={o} sessionId={info.id} />
         ))}
