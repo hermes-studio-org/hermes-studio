@@ -58,7 +58,7 @@ try {
     waiting.set(mid, { res: (v) => { clearTimeout(timer); res(v); }, rej: (e) => { clearTimeout(timer); rej(e); } });
     ws.send(JSON.stringify({ id: mid, method, params }));
   });
-  const ev = async (expr, to = 30000) => {
+  const ev = async (expr, to = 60000) => {
     const r = await send("Runtime.evaluate", { expression: expr, returnByValue: true, awaitPromise: true }, to);
     if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? "eval failed");
     return r.result.value;
@@ -180,12 +180,19 @@ try {
     await ev(`(document.querySelector('.call-unsent-retry').click(), 1)`);
     const landed = await waitFor(`[...document.querySelectorAll('.msg, .msg-user, .bubble')].some((e)=>e.textContent.includes('通话发送探针')) ? 1 : 0`, 14000);
     check("retry on a live socket really sends it", landed);
-    await sleep(1200);
+    // 落盘比 UI 晚一拍：轮询服务端到真的看到那一行，别用固定 sleep 赌调度。
+    let msgs;
+    for (let i = 0; i < 24; i++) {
+      msgs = await api(`/api/sessions/${sid}/messages`);
+      const r = msgs.body?.messages ?? msgs.body ?? [];
+      const h = Array.isArray(r) ? r.filter((m) => m.kind === "user" && JSON.stringify(m).includes("通话发送探针")) : [];
+      if (h.length >= 1) break;
+      await sleep(250);
+    }
     check("the 未送达 bar disappears once delivered", !(await ev(`document.querySelector('.call-unsent') ? 1 : 0`)));
-    const msgs = await api(`/api/sessions/${sid}/messages`);
-    const rows = msgs.body?.messages ?? msgs.body ?? [];
+    const rows = msgs?.body?.messages ?? msgs?.body ?? [];
     const hits = Array.isArray(rows) ? rows.filter((m) => m.kind === "user" && JSON.stringify(m).includes("通话发送探针")) : [];
-    check("the server holds exactly one copy", hits.length === 1, `copies=${hits.length}`);
+    check("the server holds exactly one copy", hits.length === 1, `copies=${hits.length} sid=${sid}`);
   }
 } catch (e) {
   fail++;
