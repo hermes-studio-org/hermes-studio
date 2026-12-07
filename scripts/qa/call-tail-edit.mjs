@@ -88,6 +88,13 @@ try {
   const labels = () => ev(`JSON.stringify([...document.querySelectorAll('.call-floor')].map(b=>b.getAttribute('aria-label')))`);
   const sent = async () => JSON.parse((await ev(`JSON.stringify(window.__sent)`)) || "[]");
   const clickFloor = (label) => ev(`(()=>{const b=[...document.querySelectorAll('.call-floor')].find(x=>x.getAttribute('aria-label')===${JSON.stringify(label)}); if(!b) return false; b.click(); return true})()`);
+  const mouseAt = async (label, type) => {
+    const box = await ev(`(()=>{const b=[...document.querySelectorAll('.call-floor')].find(x=>x.getAttribute('aria-label')===${JSON.stringify(label)}); if(!b) return null; const r=b.getBoundingClientRect(); return JSON.stringify({x:r.x+r.width/2,y:r.y+r.height/2})})()`);
+    if (!box) return false;
+    const { x, y } = JSON.parse(box);
+    await send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+    return true;
+  };
   const startAgain = async () => {
     // 按键模式里 phase=speaking/thinking 时左格也写着「打断」，但它走的是 manualStart，
     // 点一下就开始收音了 —— 别再傻等「开始说话」出现。
@@ -101,6 +108,19 @@ try {
 
   // ---- 形状 A：收音中右格变「改一改再发」→ 编辑 → 发送 ----
   check("before dictating the right floor button is still 按住说话", (await labels()).includes('"按住说话"'), await labels());
+  check("before dictating the floor row has NO edit entry", !(await labels()).includes('"改一改再发"'), await labels());
+  // 按住期间绝不能换按钮：换节点会丢 pointer capture，按住直接断。用真实 CDP 鼠标按下。
+  await ev(`(() => { window.__fakeDict.text=''; window.__fakeDict.interim=''; window.__pttNode = [...document.querySelectorAll('.call-floor')].find(b=>b.getAttribute('aria-label')==='按住说话'); return 1 })()`);
+  const beforeHold = (await sent()).length;
+  check("pointer down on the right button", (await mouseAt("按住说话", "mousePressed")) === true);
+  await sleep(250);
+  check("while held the button says 松开发送, not 改一改再发", (await labels()).includes('"松开发送"') && !(await labels()).includes('"改一改再发"'), await labels());
+  check("while held the SAME DOM node survives (pointer capture kept)", await ev(`window.__pttNode === document.querySelectorAll('.call-floor-row button')[1]`));
+  check("pointer up on the right button", (await mouseAt("松开发送", "mouseReleased")) === true);
+  await sleep(300);
+  check("after release the right button falls back to 按住说话", (await labels()) === '["开始说话","按住说话"]', await labels());
+  check("an empty hold sends nothing", (await sent()).length === beforeHold, JSON.stringify(await sent()));
+  await ev(`(() => { window.__fakeDict.text='第一句已经定稿。'; window.__fakeDict.interim='最后一句还没出标点'; return 1 })()`);
   check("dictating starts", (await clickFloor("开始说话")) === true);
   await sleep(350);
   check("while dictating the right floor button becomes 改一改再发", (await labels()).includes('"改一改再发"'), await labels());
@@ -153,7 +173,7 @@ try {
     await sleep(350);
     check("cancel sends nothing", (await sent()).length === beforeCancel, JSON.stringify(await sent()));
     check("cancel closes the editor", !(await ev(`document.querySelector('.call-edit-panel') ? 1 : 0`)));
-    check("cancel returns to idle right button 按住说话", (await labels()).includes('"按住说话"'), await labels());
+    check("cancel returns to idle right button 按住说话 (no edit entry)", (await labels()) === '["开始说话","按住说话"]', await labels());
     check("cancel returns to the real idle phase", await ev(`document.querySelector('.call-mode')?.dataset.phase === 'idle'`), await ev(`document.querySelector('.call-mode')?.dataset.phase`));
   }
 
@@ -172,6 +192,7 @@ try {
   const waitPhase = (p) => waitFor(`document.querySelector('.call-mode')?.dataset.phase === '${p}' ? 1 : 0`, 10000);
   await ev(`([...document.querySelectorAll('.call-mode-btn')].find(b=>b.textContent.trim()==='关键词打断')?.click(), 1)`);
   check("switched to keyword mode", await ev(`[...document.querySelectorAll('.call-modes .call-mode-btn')].some(b=>b.textContent.trim()==='关键词打断' && b.getAttribute('aria-pressed')==='true')`));
+  check("keyword mode never shows the edit entry", !(await labels()).includes('"改一改再发"'), await labels());
   if (!(await waitPhase("listening"))) {
     await ev(`(document.querySelector('.call-orb')?.click(), 1)`);
     await waitPhase("listening");
