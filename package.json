@@ -83,6 +83,7 @@
     "ws-send-ack": "node scripts/qa/ws-send-ack.mjs",
     "send-ack": "node scripts/qa/send-ack-page.mjs",
     "call-send-ack": "node scripts/qa/call-send-ack.mjs",
+    "call-tail-edit": "node scripts/qa/call-tail-edit.mjs",
     "composer-input": "node scripts/qa/composer-input-sweep.mjs",
     "web-notify-sweep": "node scripts/qa/web-notify-sweep.mjs",
     "apk": "bash scripts/build-apk.sh",
