@@ -2170,7 +2170,8 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
 
   /** 按键打断模式、已经在收音（manual）时，右格原地换活儿：不用再「按住说话」，改成把听到的话
    *  改一改再发。位置不变，手不用重新找；按住期间仍保留原按钮，免得换节点丢 pointer capture。 */
-  const rightFloor = cfg.interruptMode === "button" && manual && !holding ? (
+  const rightFloor = cfg.interruptMode === "button" && !holding && manual
+    && (phase === "listening" || heard.trim().length > 0) ? (
     <button
       type="button"
       className="call-floor is-edit"
