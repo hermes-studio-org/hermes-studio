@@ -93,7 +93,7 @@ try {
   check("call overlay opened", await waitFor(`document.querySelector('.call-mode') ? 1 : 0`, 12000));
 
   // 地板按钮（开始说话 / 说完了）只在字幕视图（.call-cc）里；stage 视图只有 orb + mute/hangup。
-  await ev(`(()=>{const b=document.querySelector('.call-cc-btn'); if(b){b.click();return true} return false})()`);
+  await ev(`(()=>{ if (document.querySelector('.call-floor')) return true; const b=document.querySelector('.call-cc-btn'); if(b){b.click();return true} return false})()`);
   await waitFor(`document.querySelector('.call-cc') ? 1 : 0`, 8000);
 
   // headless 没有麦克风：把 dictation 的启动/取消/快照替换成可控桩，注入识别文本。
