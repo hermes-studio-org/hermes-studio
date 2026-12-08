@@ -41,8 +41,11 @@ export interface CallSettings {
    *  首帧镜像，旧键在 loadServerCallSettings 里一次性上迁。 */
   caption: boolean;
   /** 字幕视图里的小表情：默认开。字幕视图把球藏到玻璃后面，这张小脸是「它还在、它在回应」的
-   *  唯一活信号；贴在字幕键左边，跟按钮同尺寸，不占布局。关掉就纯文字，跟其它通话偏好一样存服务端。 */
+   *  唯一活信号；画面上方水平居中、跟字幕键同尺寸，不占布局。关掉就纯文字，跟其它通话偏好一样存服务端。 */
   captionFace: boolean;
+  /** 小表情相对字幕键的百分比。100 = 跟字幕键同大（最小），往上只放大这张小脸；
+   *  舞台大表情不跟这个值走。范围由 CALL_RANGE 和服务端共同约束。 */
+  captionFaceScale: number;
 }
 
 export const CALL_DEFAULT: CallSettings = {
@@ -55,6 +58,7 @@ export const CALL_DEFAULT: CallSettings = {
   wakePhrase: "摇摇",
   caption: false,
   captionFace: true,
+  captionFaceScale: 100,
 };
 
 /** The switch's ends, in the operator's words, LEFT → RIGHT. 按键打断 comes first because it is
@@ -81,6 +85,7 @@ export const CALL_RANGE: Record<CallKnobKey, [number, number]> = {
   bargeMs: [100, 1000],
   silenceMs: [400, 4000],
   minChars: [1, 20],
+  captionFaceScale: [100, 200],
 };
 
 /** One row per knob: the panel renders straight off this, so a new knob is one entry. */

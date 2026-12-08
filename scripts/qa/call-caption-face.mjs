@@ -1,6 +1,6 @@
-// 字幕键左边的小脸契约（真浏览器 red/green，手机 390×844）：
-//  1. 小脸与字幕键同一行、垂直中线偏差 ≤2px、尺寸差 ≤4px、点击区不重叠；
-//  2. 关掉设置后节点消失且字幕键 x 坐标不变，服务端持久化、恢复默认、非布尔 400 仍成立；
+// 字幕视图小脸契约（真浏览器 red/green，手机 390×844）：
+//  1. 小脸在画面上方水平居中，尺寸默认跟字幕键一致（最小 100%），设置里可放大到 200%；
+//  2. 关掉设置后节点消失且字幕键/设置键 x 坐标不变，服务端持久化、恢复默认、非法值 400 仍成立；
 //  3. 舞台视图不挂小脸，canvas 像素完整（球 + 两眼）。
 //   node scripts/qa/call-caption-face.mjs
 import { spawn } from "node:child_process";
@@ -106,8 +106,11 @@ try {
   const setEditorText = (text) => ev(`(()=>{const t=document.querySelector('.call-edit-panel textarea');
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t, ${JSON.stringify(text)});
     t.dispatchEvent(new Event('input',{bubbles:true})); return t.value})()`);
+  const setRange = (selector, value) => ev(`(()=>{const el=document.querySelector(${JSON.stringify(selector)}); if(!el) return null;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el, ${JSON.stringify(String(value))});
+    el.dispatchEvent(new Event('input',{bubbles:true})); el.dispatchEvent(new Event('change',{bubbles:true})); return el.value})()`);
 
-  // 字幕键左边的小脸：默认开、同排同尺寸、可关、关掉能存到服务端并跨刷新保留。
+  // 字幕视图里的小脸：默认开、画面上方水平居中、跟字幕键同尺寸、可关、关掉能存到服务端并跨刷新保留。
   await ev(`(document.querySelector('button[aria-label="开始语音通话"]').click(), 1)`);
   if (!(await waitFor(`document.querySelector('.call-mode') ? 1 : 0`, 12000))) throw new Error("call overlay never opened");
   // 字幕偏好可能跨刷新保留：先把视图切到舞台，确认那里没有小脸，再切回字幕。
@@ -136,6 +139,7 @@ try {
       btnW:Math.round(br.width), btnH:Math.round(br.height),
       dy:Math.round((a.top + a.height/2) - (br.top + br.height/2)),
       gap:Math.round(br.left - a.right), overlap:Math.round(overlapX * overlapY),
+      faceCenterX:Math.round(a.left + a.width/2), viewCenterX:Math.round(window.innerWidth/2),
       btnX:Math.round(br.x), btnY:Math.round(br.y),
       gearX: Math.round(document.querySelector('.call-gear').getBoundingClientRect().x),
       canvas:!!cv, mood:f.getAttribute('data-mood'), px }; })()`);
@@ -143,9 +147,10 @@ try {
   for (let i=0;i<8;i++) { const s=await shape(); if (s?.px?.ballW>8 && s.px.eyeRuns>=2) { s0=s; break; } await sleep(150); }
   s0 = s0 ?? await shape();
   check("face and caption button share one row, size and vertical centre",
-    !!s0 && Math.abs(s0.faceH - s0.btnH) <= 4 && Math.abs(s0.dy) <= 2 && s0.gap >= 4 && s0.overlap === 0 && s0.canvas, JSON.stringify(s0));
-  check("the face sits immediately left of the caption button",
-    !!s0 && s0.gap >= 4 && s0.gap <= 16 && s0.btnX > 0, JSON.stringify({gap:s0?.gap, btnX:s0?.btnX}));
+    !!s0 && Math.abs(s0.faceH - s0.btnH) <= 4 && Math.abs(s0.dy) <= 2 && s0.overlap === 0 && s0.canvas, JSON.stringify(s0));
+  check("the face is horizontally centred in the caption view",
+    !!s0 && Math.abs(s0.faceCenterX - s0.viewCenterX) <= 2,
+    JSON.stringify({faceCenterX:s0?.faceCenterX, viewCenterX:s0?.viewCenterX}));
   check("the face is NOT cropped: whole ball and two eyes are drawn", !!s0?.px
     && s0.px.ballW < s0.px.bmpW - 2 && s0.px.ballH < s0.px.bmpH - 2 && s0.px.eyeRuns === 2, JSON.stringify(s0?.px));
   check("caption face carries the current mood hook", !!s0 && typeof s0.mood === 'string', JSON.stringify(s0));
@@ -153,8 +158,9 @@ try {
   await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   await sleep(400);
   const desk = await shape();
-  check("desktop breakpoint keeps the same row, size and gap",
-    !!desk && desk.faceH === desk.btnH && desk.faceH === 38 && desk.dy === 0 && desk.gap === 8 && desk.overlap === 0,
+  check("desktop breakpoint keeps the size, row and horizontal centre",
+    !!desk && desk.faceH === desk.btnH && desk.faceH === 38 && desk.dy === 0
+      && desk.overlap === 0 && Math.abs(desk.faceCenterX - desk.viewCenterX) <= 2,
     JSON.stringify(desk));
   await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   await sleep(400);
@@ -164,6 +170,30 @@ try {
   if (!(await waitFor(`document.querySelector('.call-sheet') ? 1 : 0`, 6000))) throw new Error("call settings sheet never opened");
   check("settings sheet has the caption-face switch", await ev(`!!document.querySelector('input[aria-label="字幕里显示表情"]')`));
   check("switch is ON by default", await ev(`document.querySelector('input[aria-label="字幕里显示表情"]')?.checked === true`));
+  check("caption-face size starts at the button size (100%)",
+    await ev(`document.querySelector('input[aria-label="字幕表情大小"]')?.value === '100'`));
+  await setRange('input[aria-label="字幕表情大小"]', 150);
+  await sleep(500);
+  const sized150 = await shape();
+  check("150% grows the face to 1.5x the button and keeps it centred", !!sized150
+    && Math.abs(sized150.faceH - Math.round(sized150.btnH * 1.5)) <= 2
+    && Math.abs(sized150.faceCenterX - sized150.viewCenterX) <= 2
+    && sized150.overlap === 0,
+    JSON.stringify({faceH:sized150?.faceH, btnH:sized150?.btnH, faceCenterX:sized150?.faceCenterX, viewCenterX:sized150?.viewCenterX}));
+  check("150% is persisted on the server",
+    (await ev(`(async()=>{const r=await fetch('/api/settings');const j=await r.json();return Number(j.call?.captionFaceScale)})()`)) === 150);
+  fs.mkdirSync(SHOTS, { recursive: true });
+  fs.writeFileSync(`${SHOTS}/call-caption-face-size-150.png`, Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64"));
+  await setRange('input[aria-label="字幕表情大小"]', 200);
+  await sleep(500);
+  const sized200 = await shape();
+  check("200% caps the face at 2x the button and keeps it centred", !!sized200
+    && Math.abs(sized200.faceH - Math.round(sized200.btnH * 2)) <= 2
+    && Math.abs(sized200.faceCenterX - sized200.viewCenterX) <= 2
+    && sized200.overlap === 0,
+    JSON.stringify({faceH:sized200?.faceH, btnH:sized200?.btnH, faceCenterX:sized200?.faceCenterX, viewCenterX:sized200?.viewCenterX}));
+  await setRange('input[aria-label="字幕表情大小"]', 100);
+  await sleep(400);
   await ev(`(document.querySelector('input[aria-label="字幕里显示表情"]').click(), 1)`);
   await sleep(400);
   const btnXOff = await ev(`(() => { const b=document.querySelector('.call-cc-btn'), g=document.querySelector('.call-gear'); return b && g ? [Math.round(b.getBoundingClientRect().x), Math.round(g.getBoundingClientRect().x)] : null })()`);
@@ -198,6 +228,8 @@ try {
   check("恢复默认 puts the caption face back on", await ev(`Boolean(document.querySelector('.call-cc-face'))`));
   const bad = await ev(`(async()=>{const r=await fetch('/api/settings',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({call:{captionFace:'yes'}})});return r.status})()`);
   check("the server rejects a non-boolean captionFace", bad === 400, String(bad));
+  const badScale = await ev(`(async()=>{const r=await fetch('/api/settings',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({call:{captionFaceScale:250}})});return r.status})()`);
+  check("the server rejects a caption-face size outside 100–200", badScale === 400, String(badScale));
 } catch (e) {
   fail++;
   console.log(`FAIL  harness error: ${e?.message ?? e}`);

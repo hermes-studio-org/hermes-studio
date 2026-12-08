@@ -3420,14 +3420,15 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
    surfaces it was drawn on are the app's paper panels: over the frosted ball those read as
    blocks of the wrong colour. Only colour and spacing change here — never the structure, never
    a second renderer. */
-/* 字幕键左边的小脸：跟字幕键同一行、同一尺寸、垂直中线对齐。绝对定位，不占流，
-   关掉时整个节点不挂载，字幕键的位置一像素都不动。尺寸和 top 直接复用字幕键的 CSS 变量，
-   不是在 JS 里再拍一个数字。 */
+/* 字幕视图的小脸：在画面上方水平居中，尺寸以右上角字幕键为基准，可在设置里 100%–200% 放大。
+   绝对定位，不占流；关掉时整个节点不挂载，字幕键和设置键的位置一像素都不动。 */
 .call-cc-face {
+  --call-cc-face-scale: 1;
   position: absolute; z-index: 3;
   top: var(--call-top-btn-top);
-  right: calc(var(--call-cc-btn-right) + var(--call-top-btn-size) + 8px);
-  width: var(--call-top-btn-size); height: var(--call-top-btn-size);
+  left: 50%; transform: translateX(-50%);
+  width: calc(var(--call-top-btn-size) * var(--call-cc-face-scale));
+  height: calc(var(--call-top-btn-size) * var(--call-cc-face-scale));
   border-radius: 50%; overflow: hidden;
   opacity: 0.92; pointer-events: none;
 }
