@@ -2617,7 +2617,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
               <span>
                 <span className="call-check-name">字幕里显示表情</span>
                 <span className="call-check-hint">
-                  字幕按钮左边放一张跟按钮同大的小脸，跟舞台视图那张同步。默认开：字幕视图里球被毛玻璃挡住，
+                  画面上方居中放一张跟字幕按钮同大的小脸，跟舞台视图那张同步。默认开：字幕视图里球被毛玻璃挡住，
                   它是唯一还活着的「它在听、它在想」信号；嫌占地方可以关掉，纯看文字。
                 </span>
               </span>
