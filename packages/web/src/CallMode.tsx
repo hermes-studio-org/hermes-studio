@@ -2235,7 +2235,24 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
   // data-mood / data-spoken-mood 是跨模式的 QA 钩子： Tus 关着时也要能证明"脸该是哪张"
   // 已经跟着播放句切换了（data-face 才是 Tus 模式的真实渲染结果）。这里有意不按 tus 门控。
   return createPortal(
-    <div className="call-mode" data-phase={phase} data-mood={faceEmotion ?? undefined} data-spoken-mood={spokenMood ?? undefined} data-face={tus ? faceMood ?? undefined : undefined} data-substate={tus ? faceSubstate : undefined} data-caption={caption} data-unsent={unsent.length > 0 ? "true" : "false"} data-tus={tus ? "true" : "false"} role="dialog" aria-modal="true" aria-label={tus ? "Tus 模式通话" : "语音通话"}>
+    <div
+      className="call-mode"
+      data-phase={phase}
+      data-mood={faceEmotion ?? undefined}
+      data-spoken-mood={spokenMood ?? undefined}
+      data-face={tus ? faceMood ?? undefined : undefined}
+      data-substate={tus ? faceSubstate : undefined}
+      data-caption={caption}
+      data-unsent={unsent.length > 0 ? "true" : "false"}
+      data-tus={tus ? "true" : "false"}
+      role="dialog"
+      aria-modal="true"
+      aria-label={tus ? "Tus 模式通话" : "语音通话"}
+      style={{
+        "--call-cc-face-scale": cfg.captionFace ? (cfg.captionFaceScale ?? 100) / 100 : 0,
+        "--call-cc-face-extra-scale": cfg.captionFace ? Math.max(0, (cfg.captionFaceScale ?? 100) / 100 - 1) : 0,
+      } as CSSProperties}
+    >
       <button
         type="button"
         className="call-gear"
@@ -2252,7 +2269,6 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
         <div
           className="call-cc-face"
           data-mood={faceMood ?? faceEmotion ?? "neutral"}
-          style={{ "--call-cc-face-scale": (cfg.captionFaceScale ?? 100) / 100 } as CSSProperties}
         >
           <TusFace
             phase={phase}

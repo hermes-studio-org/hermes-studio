@@ -124,6 +124,7 @@ try {
     const b = document.querySelector('.call-cc-btn');
     if (!f || !b) return null;
     const a = f.getBoundingClientRect(), br = b.getBoundingClientRect();
+    const cc = document.querySelector('.call-cc')?.getBoundingClientRect();
     const cv = f.querySelector('canvas'); let px = null;
     if (cv && cv.width) { const w=cv.width,h=cv.height,d=cv.getContext('2d').getImageData(0,0,w,h).data;
       let x0=1e9,y0=1e9,x1=-1,y1=-1; const cols=new Array(w).fill(0);
@@ -140,6 +141,8 @@ try {
       dy:Math.round((a.top + a.height/2) - (br.top + br.height/2)),
       gap:Math.round(br.left - a.right), overlap:Math.round(overlapX * overlapY),
       faceCenterX:Math.round(a.left + a.width/2), viewCenterX:Math.round(window.innerWidth/2),
+      faceTop:Math.round(a.top), faceBottom:Math.round(a.bottom),
+      ccTop:cc ? Math.round(cc.top) : null,
       btnX:Math.round(br.x), btnY:Math.round(br.y),
       gearX: Math.round(document.querySelector('.call-gear').getBoundingClientRect().x),
       canvas:!!cv, mood:f.getAttribute('data-mood'), px }; })()`);
@@ -151,6 +154,9 @@ try {
   check("the face is horizontally centred in the caption view",
     !!s0 && Math.abs(s0.faceCenterX - s0.viewCenterX) <= 2,
     JSON.stringify({faceCenterX:s0?.faceCenterX, viewCenterX:s0?.viewCenterX}));
+  check("the caption panel starts below the face at the default size",
+    !!s0 && s0.faceTop === 14 && typeof s0.ccTop === 'number' && s0.ccTop >= s0.faceBottom + 4,
+    JSON.stringify({faceTop:s0?.faceTop, faceBottom:s0?.faceBottom, ccTop:s0?.ccTop}));
   check("the face is NOT cropped: whole ball and two eyes are drawn", !!s0?.px
     && s0.px.ballW < s0.px.bmpW - 2 && s0.px.ballH < s0.px.bmpH - 2 && s0.px.eyeRuns === 2, JSON.stringify(s0?.px));
   check("caption face carries the current mood hook", !!s0 && typeof s0.mood === 'string', JSON.stringify(s0));
@@ -178,8 +184,9 @@ try {
   check("150% grows the face to 1.5x the button and keeps it centred", !!sized150
     && Math.abs(sized150.faceH - Math.round(sized150.btnH * 1.5)) <= 2
     && Math.abs(sized150.faceCenterX - sized150.viewCenterX) <= 2
-    && sized150.overlap === 0,
-    JSON.stringify({faceH:sized150?.faceH, btnH:sized150?.btnH, faceCenterX:sized150?.faceCenterX, viewCenterX:sized150?.viewCenterX}));
+    && sized150.overlap === 0
+    && sized150.faceTop === 14 && typeof sized150.ccTop === 'number' && sized150.ccTop >= sized150.faceBottom + 4,
+    JSON.stringify({faceH:sized150?.faceH, btnH:sized150?.btnH, faceTop:sized150?.faceTop, faceBottom:sized150?.faceBottom, ccTop:sized150?.ccTop}));
   check("150% is persisted on the server",
     (await ev(`(async()=>{const r=await fetch('/api/settings');const j=await r.json();return Number(j.call?.captionFaceScale)})()`)) === 150);
   fs.mkdirSync(SHOTS, { recursive: true });
@@ -190,8 +197,10 @@ try {
   check("200% caps the face at 2x the button and keeps it centred", !!sized200
     && Math.abs(sized200.faceH - Math.round(sized200.btnH * 2)) <= 2
     && Math.abs(sized200.faceCenterX - sized200.viewCenterX) <= 2
-    && sized200.overlap === 0,
-    JSON.stringify({faceH:sized200?.faceH, btnH:sized200?.btnH, faceCenterX:sized200?.faceCenterX, viewCenterX:sized200?.viewCenterX}));
+    && sized200.overlap === 0
+    && sized200.faceTop === 14 && typeof sized200.ccTop === 'number' && sized200.ccTop >= sized200.faceBottom + 4,
+    JSON.stringify({faceH:sized200?.faceH, btnH:sized200?.btnH, faceTop:sized200?.faceTop, faceBottom:sized200?.faceBottom, ccTop:sized200?.ccTop}));
+  fs.writeFileSync(`${SHOTS}/call-caption-face-size-200.png`, Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64"));
   await setRange('input[aria-label="字幕表情大小"]', 100);
   await sleep(400);
   await ev(`(document.querySelector('input[aria-label="字幕里显示表情"]').click(), 1)`);

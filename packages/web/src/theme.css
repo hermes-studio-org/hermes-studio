@@ -3081,6 +3081,10 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
   --call-top-btn-size: 38px;
   --call-top-btn-top: max(14px, env(safe-area-inset-top));
   --call-cc-btn-right: 60px;
+  /* 小脸的缩放写在 call-mode 上，_face 与字幕面板共用同一个数：
+     face-scale 控制实际尺寸，extra-scale 是超出按钮高度的那部分，用来把下面的字幕整体顶下去。 */
+  --call-cc-face-scale: 1;
+  --call-cc-face-extra-scale: 0;
   /* The rows in this sheet are the chat page's OWN components (renderTranscript), so they reach for
      surfaces this block did not override: `--bg` behind an expanded tool body, `--chip-bg` behind
      inline code, the semantic tints on tool borders. Left at the light palette's values, a light chip
@@ -3334,14 +3338,19 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
 
 .call-mode[data-caption="true"] {
   gap: 10px;
-  /* the two corner buttons live at the top-right; the record starts below them instead of
-     sliding under a floating button */
-  padding-top: calc(max(14px, env(safe-area-inset-top)) + 44px);
+  /* 小脸顶边固定在最上方，长出来的部分全部向下顶开字幕面板，不能压住阶段/打断方式那一排。 */
+  padding-top: calc(var(--call-top-btn-top) + var(--call-top-btn-size) + 8px
+    + var(--call-top-btn-size) * var(--call-cc-face-extra-scale));
 }
 /* 未发出提示条骑在顶部（top = 上条 +46、高约 36），字幕记录要让开它，否则「阶段/打断方式」
-   那一排（含 tapOrb 地板控制）会被压在条下面点不到。 */
+   那一排（含 tapOrb 地板控制）会被压在条下面点不到。小脸放大时它跟着一起下移。 */
 .call-mode[data-caption="true"][data-unsent="true"] {
-  padding-top: calc(max(14px, env(safe-area-inset-top)) + 44px + 52px);
+  padding-top: calc(var(--call-top-btn-top) + var(--call-top-btn-size) + 8px + 52px
+    + var(--call-top-btn-size) * var(--call-cc-face-extra-scale));
+}
+.call-mode[data-caption="true"] .call-unsent {
+  top: calc(var(--call-top-btn-top) + var(--call-top-btn-size) + 4px
+    + var(--call-top-btn-size) * var(--call-cc-face-extra-scale));
 }
 /* 舞台视图的审批播报条（top: 76）同样要被让开，别让「要你授权」那行被盖住 */
 .call-mode[data-unsent="true"] .call-cue-stage {
@@ -3420,10 +3429,9 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
    surfaces it was drawn on are the app's paper panels: over the frosted ball those read as
    blocks of the wrong colour. Only colour and spacing change here — never the structure, never
    a second renderer. */
-/* 字幕视图的小脸：在画面上方水平居中，尺寸以右上角字幕键为基准，可在设置里 100%–200% 放大。
-   绝对定位，不占流；关掉时整个节点不挂载，字幕键和设置键的位置一像素都不动。 */
+/* 字幕视图的小脸：顶边固定在画面上方，尺寸以右上角字幕键为基准，可在设置里 100%–200% 放大。
+   缩放变量住在 .call-mode 上，下面的字幕面板按多出来的高度一起下移；绝对定位不占流。 */
 .call-cc-face {
-  --call-cc-face-scale: 1;
   position: absolute; z-index: 3;
   top: var(--call-top-btn-top);
   left: 50%; transform: translateX(-50%);
@@ -3592,8 +3600,6 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
      variables above; the transcript view's header row reserves their width so the two never
      overlap on a 360px screen */
   .call-cc-btn { right: var(--call-cc-btn-right); }
-  .call-mode[data-caption="true"] { padding-top: calc(max(14px, env(safe-area-inset-top)) + 48px); }
-  .call-mode[data-caption="true"][data-unsent="true"] { padding-top: calc(max(14px, env(safe-area-inset-top)) + 48px + 52px); }
   .call-cc-head .call-mode-btn { min-height: 26px; padding: 0 9px; font-size: 11.5px; }
   .call-cc-head .call-cc-state { font-size: 12px; gap: 6px; }
   .call-cc { width: 94vw; border-radius: 16px; }
