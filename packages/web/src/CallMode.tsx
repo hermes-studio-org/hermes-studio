@@ -2358,10 +2358,11 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
             {modesSwitch}
             <span className="call-cc-n">{msgs.length} 条</span>
           </div>
-          <div className="call-cc-list" ref={ccRef} onScroll={onCcScroll} role="log" aria-live="polite">
-            {/* 字幕里的小脸：只有字幕视图、只有开关开着时挂载。跟舞台视图那张是同一套表情，
-                只是缩到 36px 居中 —— 字幕区是聊天记录，不能让一张大球把字挤走。 */}
-            {cfg.captionFace && !tus ? (
+          {/* 字幕里的小脸：只有字幕视图、只有开关开着时挂载。跟舞台视图那张是同一套表情，
+              只是缩到 36px 居中。它放在滚动区外面：聊天记录会自动滚到最新一条，放在列表里
+              第一行就会被滚出屏幕（这正是 live 上看不到它的原因）。 */}
+          {cfg.captionFace && !tus ? (
+            <div className="call-cc-facebar">
               <div className="call-cc-face" data-mood={faceMood ?? faceEmotion ?? "neutral"}>
                 <TusFace
                   phase={phase}
@@ -2374,7 +2375,9 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
                   onMood={setFaceMood}
                 />
               </div>
-            ) : null}
+            </div>
+          ) : null}
+          <div className="call-cc-list" ref={ccRef} onScroll={onCcScroll} role="log" aria-live="polite">
             {/* THE CHAT PAGE'S ROWS, not a summary of them. The operator's instruction was
                 「就用我们现在的这个聊天页面……UI 不要变」: same agent mark and name, same YOU,
                 same collapsible thinking, tool cards and plan cards, same streaming markdown.

@@ -3414,11 +3414,17 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
    surfaces it was drawn on are the app's paper panels: over the frosted ball those read as
    blocks of the wrong colour. Only colour and spacing change here — never the structure, never
    a second renderer. */
+.call-cc-facebar {
+  flex: 0 0 auto; display: flex; justify-content: center;
+  padding: 6px 0 4px;
+}
 /* 字幕区的小脸：36px、居中、不抢聊天记录的位置。它不是第二套表情，只是把 TusFace
-   的同一块 canvas 缩到邮票大小；开关关掉时整个节点不挂载。 */
+   的同一块 canvas 缩到邮票大小；开关关掉时整个节点不挂载。
+   注意：它必须留在 .call-cc-list 外面。聊天记录会自动滚到最新一条，放在列表里当第一行
+   的节点会被滚出屏幕（live 上"看不到头像"就是这个原因）。 */
 .call-cc-face {
-  flex: 0 0 auto; align-self: center; width: 36px; height: 36px;
-  margin: 0 auto 2px; border-radius: 50%; overflow: hidden;
+  flex: 0 0 auto; width: 36px; height: 36px;
+  border-radius: 50%; overflow: hidden;
   opacity: 0.92; pointer-events: none;
 }
 .call-cc-face .tus-face-canvas { width: 100%; height: 100%; flex: 0 0 auto; }

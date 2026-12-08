@@ -1,9 +1,8 @@
-// 通话页两项契约（真浏览器 red/green）：
-//  1. 五处发送点必须把定稿+interim 尾巴一起发出（点结束时尾巴不能丢）；
-//  2. 按键打断模式、收音中右格从「按住说话」变「改一改再发」：点它停麦、摊开可编辑区，
-//     改完点发送才发，取消不发；未收音时右格仍是「按住说话」，别的模式不受影响。
-// headless 无麦克风，识别文本用 window.__asDictation 桩注入（唯一诚实注入点）。
-//   node scripts/qa/call-tail-edit.mjs
+// 字幕小脸契约（真浏览器 red/green）：
+//  1. 字幕视图默认显示 36px 居中脸，舞台视图不挂载；关掉开关节点消失；
+//  2. 选择存服务端、刷新/恢复默认仍正确，非布尔值 400；
+//  3. 字幕自动滚到最新一条后小脸仍在字幕卡片可见区内（它必须在滚动区外）。
+//   node scripts/qa/call-caption-face.mjs
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -137,6 +136,20 @@ try {
   check("the small face is NOT cropped: whole ball and two eyes are drawn", !!s0?.px
     && s0.px.ballW < s0.px.bmpW - 2 && s0.px.ballH < s0.px.bmpH - 2 && s0.px.eyeRuns === 2, JSON.stringify(s0?.px));
   check("caption face carries the current mood hook", !!s0 && typeof s0.mood === 'string', JSON.stringify(s0));
+  // 回归：字幕列表会自动滚到最新一条，小脸如果在滚动区里当第一行就会被滚出可视区。
+  // 这里造出足够长的记录再滚到底，断言小脸仍在字幕卡片的可见矩形里（且仍水平居中）。
+  const pinned = await ev(`(() => {
+    const list = document.querySelector('.call-cc-list'); const face = document.querySelector('.call-cc-face');
+    const inner = document.querySelector('.call-cc-inner'), cc = document.querySelector('.call-cc'); if (!list || !face || !inner) return null;
+    for (let i = 0; i < 14; i++) { const d = document.createElement('div'); d.className = 'msg agent';
+      d.innerHTML = '<div class="bubble">scroll fixture ' + i + '</div>'; inner.appendChild(d); }
+    list.scrollTop = list.scrollHeight;
+    const fr = face.getBoundingClientRect(), cr = cc.getBoundingClientRect();
+    return { scrollTop: Math.round(list.scrollTop), visible: fr.bottom > cr.top && fr.top < cr.bottom,
+      dx: Math.round((fr.x + fr.width / 2) - (cr.x + cr.width / 2)), faceY: Math.round(fr.y), ccY: Math.round(cr.y) };
+  })()`);
+  check("the small face stays visible after the transcript scrolls to the latest line",
+    !!pinned && pinned.scrollTop > 0 && pinned.visible && Math.abs(pinned.dx) <= 2, JSON.stringify(pinned));
   fs.mkdirSync(SHOTS, { recursive: true });
   fs.writeFileSync(`${SHOTS}/call-caption-face-on.png`, Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64"));
   await ev(`document.querySelector('button[aria-label="通话设置"]')?.click(), 1`);
