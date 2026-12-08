@@ -1,7 +1,7 @@
-// 字幕小脸契约（真浏览器 red/green）：
-//  1. 字幕视图默认显示 36px 居中脸，舞台视图不挂载；关掉开关节点消失；
-//  2. 选择存服务端、刷新/恢复默认仍正确，非布尔值 400；
-//  3. 字幕自动滚到最新一条后小脸仍在字幕卡片可见区内（它必须在滚动区外）。
+// 字幕键左边的小脸契约（真浏览器 red/green，手机 390×844）：
+//  1. 小脸与字幕键同一行、垂直中线偏差 ≤2px、尺寸差 ≤4px、点击区不重叠；
+//  2. 关掉设置后节点消失且字幕键 x 坐标不变，服务端持久化、恢复默认、非布尔 400 仍成立；
+//  3. 舞台视图不挂小脸，canvas 像素完整（球 + 两眼）。
 //   node scripts/qa/call-caption-face.mjs
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -55,6 +55,7 @@ try {
   };
   const waitFor = async (expr, ms = 15000) => { const until = Date.now() + ms; while (Date.now() < until) { if (await ev(expr).catch(() => 0)) return true; await sleep(180); } return false; };
   await send("Page.enable"); await send("Runtime.enable");
+  await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   await sleep(2200);
 
   const login = await ev(`fetch('/api/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:'admin',password:'123456'})}).then(r=>r.status)`);
@@ -106,7 +107,7 @@ try {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t, ${JSON.stringify(text)});
     t.dispatchEvent(new Event('input',{bubbles:true})); return t.value})()`);
 
-  // 字幕里的小脸：默认开、居中、够小、可关、关掉能存到服务端并跨刷新保留。
+  // 字幕键左边的小脸：默认开、同排同尺寸、可关、关掉能存到服务端并跨刷新保留。
   await ev(`(document.querySelector('button[aria-label="开始语音通话"]').click(), 1)`);
   if (!(await waitFor(`document.querySelector('.call-mode') ? 1 : 0`, 12000))) throw new Error("call overlay never opened");
   // 字幕偏好可能跨刷新保留：先把视图切到舞台，确认那里没有小脸，再切回字幕。
@@ -116,9 +117,11 @@ try {
   await ev(`(()=>{if(document.querySelector('.call-cc')) return 1; const b=document.querySelector('.call-cc-btn'); if(b) b.click(); return 1})()`);
   if (!(await waitFor(`document.querySelector('.call-cc') ? 1 : 0`, 8000))) throw new Error("caption view never opened");
   const shape = () => ev(`(() => {
-    const f = document.querySelector('.call-cc-face'); const c = document.querySelector('.call-cc');
-    if (!f || !c) return null; const a=f.getBoundingClientRect(), b=c.getBoundingClientRect();
-    const cv=f.querySelector('canvas'); let px=null;
+    const f = document.querySelector('.call-cc-face');
+    const b = document.querySelector('.call-cc-btn');
+    if (!f || !b) return null;
+    const a = f.getBoundingClientRect(), br = b.getBoundingClientRect();
+    const cv = f.querySelector('canvas'); let px = null;
     if (cv && cv.width) { const w=cv.width,h=cv.height,d=cv.getContext('2d').getImageData(0,0,w,h).data;
       let x0=1e9,y0=1e9,x1=-1,y1=-1; const cols=new Array(w).fill(0);
       for(let y=0;y<h;y++) for(let x=0;x<w;x++){const i=(y*w+x)*4,alpha=d[i+3],lum=(d[i]+d[i+1]+d[i+2])/3;
@@ -127,29 +130,34 @@ try {
       const need=Math.max(2,Math.round(h*0.04)); const runs=[]; let st=-1;
       for(let x=0;x<=w;x++){const on=x<w&&cols[x]>=need;if(on&&st<0)st=x;else if(!on&&st>=0){if(x-st>=2)runs.push(x-st);st=-1;}}
       px={bmpW:w,bmpH:h,ballW:x1-x0+1,ballH:y1-y0+1,eyeRuns:runs.length}; }
-    return { w:Math.round(a.width), h:Math.round(a.height), dx:Math.round((a.x+a.width/2)-(b.x+b.width/2)),
-      canvas: !!cv, mood: f.getAttribute('data-mood'), px }; })()`);
+    const overlapX = Math.max(0, Math.min(a.right, br.right) - Math.max(a.left, br.left));
+    const overlapY = Math.max(0, Math.min(a.bottom, br.bottom) - Math.max(a.top, br.top));
+    return { faceW:Math.round(a.width), faceH:Math.round(a.height),
+      btnW:Math.round(br.width), btnH:Math.round(br.height),
+      dy:Math.round((a.top + a.height/2) - (br.top + br.height/2)),
+      gap:Math.round(br.left - a.right), overlap:Math.round(overlapX * overlapY),
+      btnX:Math.round(br.x), btnY:Math.round(br.y),
+      gearX: Math.round(document.querySelector('.call-gear').getBoundingClientRect().x),
+      canvas:!!cv, mood:f.getAttribute('data-mood'), px }; })()`);
   let s0 = null;
   for (let i=0;i<8;i++) { const s=await shape(); if (s?.px?.ballW>8 && s.px.eyeRuns>=2) { s0=s; break; } await sleep(150); }
   s0 = s0 ?? await shape();
-  check("caption view shows a small centred face by default", !!s0 && s0.w <= 48 && s0.h <= 48 && Math.abs(s0.dx) <= 2 && s0.canvas, JSON.stringify(s0));
-  check("the small face is NOT cropped: whole ball and two eyes are drawn", !!s0?.px
+  check("face and caption button share one row, size and vertical centre",
+    !!s0 && Math.abs(s0.faceH - s0.btnH) <= 4 && Math.abs(s0.dy) <= 2 && s0.gap >= 4 && s0.overlap === 0 && s0.canvas, JSON.stringify(s0));
+  check("the face sits immediately left of the caption button",
+    !!s0 && s0.gap >= 4 && s0.gap <= 16 && s0.btnX > 0, JSON.stringify({gap:s0?.gap, btnX:s0?.btnX}));
+  check("the face is NOT cropped: whole ball and two eyes are drawn", !!s0?.px
     && s0.px.ballW < s0.px.bmpW - 2 && s0.px.ballH < s0.px.bmpH - 2 && s0.px.eyeRuns === 2, JSON.stringify(s0?.px));
   check("caption face carries the current mood hook", !!s0 && typeof s0.mood === 'string', JSON.stringify(s0));
-  // 回归：字幕列表会自动滚到最新一条，小脸如果在滚动区里当第一行就会被滚出可视区。
-  // 这里造出足够长的记录再滚到底，断言小脸仍在字幕卡片的可见矩形里（且仍水平居中）。
-  const pinned = await ev(`(() => {
-    const list = document.querySelector('.call-cc-list'); const face = document.querySelector('.call-cc-face');
-    const inner = document.querySelector('.call-cc-inner'), cc = document.querySelector('.call-cc'); if (!list || !face || !inner) return null;
-    for (let i = 0; i < 14; i++) { const d = document.createElement('div'); d.className = 'msg agent';
-      d.innerHTML = '<div class="bubble">scroll fixture ' + i + '</div>'; inner.appendChild(d); }
-    list.scrollTop = list.scrollHeight;
-    const fr = face.getBoundingClientRect(), cr = cc.getBoundingClientRect();
-    return { scrollTop: Math.round(list.scrollTop), visible: fr.bottom > cr.top && fr.top < cr.bottom,
-      dx: Math.round((fr.x + fr.width / 2) - (cr.x + cr.width / 2)), faceY: Math.round(fr.y), ccY: Math.round(cr.y) };
-  })()`);
-  check("the small face stays visible after the transcript scrolls to the latest line",
-    !!pinned && pinned.scrollTop > 0 && pinned.visible && Math.abs(pinned.dx) <= 2, JSON.stringify(pinned));
+  // 断点回归：同一份 CSS 变量在 >720px 的桌面尺寸也必须给出同排、同尺寸、8px 间距。
+  await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  await sleep(400);
+  const desk = await shape();
+  check("desktop breakpoint keeps the same row, size and gap",
+    !!desk && desk.faceH === desk.btnH && desk.faceH === 38 && desk.dy === 0 && desk.gap === 8 && desk.overlap === 0,
+    JSON.stringify(desk));
+  await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await sleep(400);
   fs.mkdirSync(SHOTS, { recursive: true });
   fs.writeFileSync(`${SHOTS}/call-caption-face-on.png`, Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64"));
   await ev(`document.querySelector('button[aria-label="通话设置"]')?.click(), 1`);
@@ -158,7 +166,13 @@ try {
   check("switch is ON by default", await ev(`document.querySelector('input[aria-label="字幕里显示表情"]')?.checked === true`));
   await ev(`(document.querySelector('input[aria-label="字幕里显示表情"]').click(), 1)`);
   await sleep(400);
-  check("turning the switch off removes the face", await ev(`!document.querySelector('.call-cc-face')`));
+  const btnXOff = await ev(`(() => { const b=document.querySelector('.call-cc-btn'), g=document.querySelector('.call-gear'); return b && g ? [Math.round(b.getBoundingClientRect().x), Math.round(g.getBoundingClientRect().x)] : null })()`);
+  check("turning the switch off removes the face without moving either button",
+    await ev(`!document.querySelector('.call-cc-face')`) && !!btnXOff
+      && Math.abs(btnXOff[0] - s0.btnX) <= 1 && Math.abs(btnXOff[1] - s0.gearX) <= 1,
+    JSON.stringify({btnBefore:s0.btnX, btnAfter:btnXOff?.[0], gearBefore:s0.gearX, gearAfter:btnXOff?.[1]}));
+  await ev(`document.querySelector('.call-sheet-x')?.click(), 1`);
+  await sleep(300);
   fs.writeFileSync(`${SHOTS}/call-caption-face-off.png`, Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64"));
   const saved = await ev(`(async()=>{const r=await fetch('/api/settings');const j=await r.json();return Boolean(j.call?.captionFace)})()`);
   check("the OFF choice is persisted on the server", saved === false, String(saved));
@@ -172,7 +186,11 @@ try {
   await waitFor(`document.querySelector('.call-sheet') ? 1 : 0`, 6000);
   await ev(`(document.querySelector('input[aria-label="字幕里显示表情"]').click(), 1)`);
   await sleep(400);
-  check("turning it back on restores the face", !!await shape());
+  const s2 = await shape();
+  const btnXOn = await ev(`(() => { const b=document.querySelector('.call-cc-btn'), g=document.querySelector('.call-gear'); return b && g ? [Math.round(b.getBoundingClientRect().x), Math.round(g.getBoundingClientRect().x)] : null })()`);
+  check("turning it back on restores the face without moving either button", !!s2 && !!btnXOn
+    && Math.abs(btnXOn[0] - s0.btnX) <= 1 && Math.abs(btnXOn[1] - s0.gearX) <= 1,
+    JSON.stringify({btnBefore:s0.btnX, btnAfter:btnXOn?.[0], gearBefore:s0.gearX, gearAfter:btnXOn?.[1]}));
   const saved2 = await ev(`(async()=>{const r=await fetch('/api/settings');const j=await r.json();return Boolean(j.call?.captionFace)})()`);
   check("the ON choice is persisted too", saved2 === true, String(saved2));
   await ev(`([...document.querySelectorAll('.call-sheet-btn')].find(b=>b.textContent.trim()==='恢复默认')?.click(), 1)`);

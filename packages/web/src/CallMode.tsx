@@ -2246,6 +2246,23 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
         <IconSettings size={18} />
       </button>
 
+      {/* 字幕键左边的小脸：只有字幕视图、开关开着、非 Tus 时挂载。尺寸/top 直接复用字幕键
+          的 CSS 变量，绝对定位不占流——关掉时整个节点消失，字幕键一像素都不动。 */}
+      {cfg.captionFace && caption && !tus ? (
+        <div className="call-cc-face" data-mood={faceMood ?? faceEmotion ?? "neutral"}>
+          <TusFace
+            phase={phase}
+            activity={faceActivity}
+            substate={faceSubstate}
+            emotion={faceEmotion}
+            ticks={toolTicks}
+            toolStatus={lastTool?.status ?? ""}
+            getLevel={faceLevel}
+            onMood={setFaceMood}
+          />
+        </div>
+      ) : null}
+
       {/* 字幕 — the transcript toggle. Top-right, next to the gear: Gemini Live puts its captions
           button in the same corner, and this one has to be reachable without opening a sheet
           (turning the words on is a reaction to "what did it just say?", not a preference). */}
@@ -2358,25 +2375,6 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
             {modesSwitch}
             <span className="call-cc-n">{msgs.length} 条</span>
           </div>
-          {/* 字幕里的小脸：只有字幕视图、只有开关开着时挂载。跟舞台视图那张是同一套表情，
-              只是缩到 36px 居中。它放在滚动区外面：聊天记录会自动滚到最新一条，放在列表里
-              第一行就会被滚出屏幕（这正是 live 上看不到它的原因）。 */}
-          {cfg.captionFace && !tus ? (
-            <div className="call-cc-facebar">
-              <div className="call-cc-face" data-mood={faceMood ?? faceEmotion ?? "neutral"}>
-                <TusFace
-                  phase={phase}
-                  activity={faceActivity}
-                  substate={faceSubstate}
-                  emotion={faceEmotion}
-                  ticks={toolTicks}
-                  toolStatus={lastTool?.status ?? ""}
-                  getLevel={faceLevel}
-                  onMood={setFaceMood}
-                />
-              </div>
-            </div>
-          ) : null}
           <div className="call-cc-list" ref={ccRef} onScroll={onCcScroll} role="log" aria-live="polite">
             {/* THE CHAT PAGE'S ROWS, not a summary of them. The operator's instruction was
                 「就用我们现在的这个聊天页面……UI 不要变」: same agent mark and name, same YOU,
@@ -2619,7 +2617,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
               <span>
                 <span className="call-check-name">字幕里显示表情</span>
                 <span className="call-check-hint">
-                  字幕聊天记录上方放一张 36px 的小脸，跟舞台视图那张同步。默认开：字幕视图里球被毛玻璃挡住，
+                  字幕按钮左边放一张跟按钮同大的小脸，跟舞台视图那张同步。默认开：字幕视图里球被毛玻璃挡住，
                   它是唯一还活着的「它在听、它在想」信号；嫌占地方可以关掉，纯看文字。
                 </span>
               </span>
