@@ -17,7 +17,7 @@ const check = (name: string, ok: boolean, detail = ""): void => {
 // --- 1. shipped defaults -----------------------------------------------------------------------
 check("default mode is button", CALL_DEFAULT.interruptMode === "button", CALL_DEFAULT.interruptMode);
 check("default wake phrase is 摇摇", CALL_DEFAULT.wakePhrase === "摇摇", CALL_DEFAULT.wakePhrase);
-check("captions default off", CALL_DEFAULT.caption === false, String(CALL_DEFAULT.caption));
+check("captions default on", CALL_DEFAULT.caption === true, String(CALL_DEFAULT.caption));
 check("only two modes are offered", INTERRUPT_MODES.length === 2
   && INTERRUPT_MODES.every((m) => m.id !== "voice"), JSON.stringify(INTERRUPT_MODES.map((m) => m.id)));
 check("button is the leftmost mode", INTERRUPT_MODES[0].id === "button",
@@ -34,7 +34,8 @@ check("button is the leftmost mode", INTERRUPT_MODES[0].id === "button",
 }
 {
   const none = normalizeCall(null);
-  check("no stored settings -> button/摇摇", none.interruptMode === "button" && none.wakePhrase === "摇摇",
+  check("no stored settings -> button/摇摇/captions on",
+    none.interruptMode === "button" && none.wakePhrase === "摇摇" && none.caption === true,
     JSON.stringify(none));
 }
 
@@ -44,10 +45,10 @@ check("button is the leftmost mode", INTERRUPT_MODES[0].id === "button",
   check("an explicit button choice survives", button.interruptMode === "button", button.interruptMode);
   const custom = normalizeCall({ interruptMode: "keyword", wakePhrase: "小灵" });
   check("a custom phrase survives", custom.wakePhrase === "小灵", custom.wakePhrase);
-  const cc = normalizeCall({ caption: true });
-  check("an explicit captions choice survives", cc.caption === true, String(cc.caption));
+  const cc = normalizeCall({ caption: false });
+  check("an explicit captions choice survives", cc.caption === false, String(cc.caption));
   const junk = normalizeCall({ caption: "yes" });
-  check("a non-boolean captions value falls back to the default", junk.caption === false, String(junk.caption));
+  check("a non-boolean captions value falls back to the default", junk.caption === true, String(junk.caption));
 }
 
 // --- 4. 摇摇 matches the way ASR writes it ------------------------------------------------------

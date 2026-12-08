@@ -74,6 +74,13 @@ try {
     return 1; })()`);
   await ev(`(document.querySelector('button[aria-label="开始语音通话"]').click(), 1)`);
   if (!(await waitFor(`document.querySelector('.call-mode') ? 1 : 0`, 12000))) throw new Error("call overlay never opened");
+  const opened = await ev(`(() => { const m = document.querySelector('.call-mode');
+    return { caption: m?.dataset.caption, panel: !!document.querySelector('.call-cc'),
+      glow: m ? getComputedStyle(m, '::before').backgroundImage : '' }; })()`);
+  check("a call opens in the caption view by default",
+    opened.caption === "true" && opened.panel === true, JSON.stringify(opened));
+  check("the caption glow starts at the screen edge and fades inward",
+    typeof opened.glow === "string" && opened.glow.includes("farthest-side"), String(opened.glow).slice(0, 140));
   await ev(`(()=>{if(document.querySelector('.call-cc')) return 1; const b=document.querySelector('.call-cc-btn'); if(b) b.click(); return 1})()`);
   await waitFor(`document.querySelector('.call-cc') ? 1 : 0`, 8000);
 

@@ -3291,7 +3291,7 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
 .call-gear:hover { color: var(--text); background: var(--bg-raised); }
 
 /* ---- 字幕（聊天记录）视图 ---------------------------------------------------------------
-   默认仍是球 —— 电话打进来先看见「它在听」。右上角的字幕键把页面翻成记录：球退到磨砂玻璃后面
+   默认就是字幕 —— 电话打进来先看记录，右上角的字幕键把页面翻回球。球退到磨砂玻璃后面
    当背景光（同一个 canvas、同一套阶段色，只是挪到页面底下并模糊），文字占满布局。参考的是
    Gemini Live（右上角字幕键、开了就一直开着）与 ChatGPT 2025-11 把语音并入聊天那一路。 */
 .call-cc-btn {
@@ -3365,10 +3365,23 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
 }
 .call-mode[data-caption="true"] .call-orb-canvas {
   width: 100%; height: 100%;
+  opacity: 0.16;                    /* the ball is only a faint colour source here: no centre bloom */
   filter: blur(34px) saturate(1.3) brightness(1.35);
   transform: scale(1.08);           /* let the blur eat the edge instead of showing a seam */
 }
-.call-mode[data-caption="true"]::before { z-index: 1; }
+/* 字幕视图的光晕从屏幕边缘向内收：中间留干净给字，颜色只沿四边浮起来。 */
+.call-mode[data-caption="true"]::before {
+  z-index: 1;
+  background:
+    radial-gradient(farthest-side at 50% 50%,
+      transparent 24%,
+      color-mix(in srgb, var(--call-tone, #38bdf8) 24%, transparent) 62%,
+      color-mix(in srgb, var(--call-tone, #38bdf8) 62%, transparent) 100%);
+}
+/* Inside the sheet the same direction: the edge is lit and the reading area fades to clean. */
+.call-mode[data-caption="true"] .call-cc {
+  box-shadow: inset 0 0 72px color-mix(in srgb, var(--call-tone, #38bdf8) 22%, transparent);
+}
 /* no stage header here: the panel's own toolbar carries the phase and the interrupt switch */
 /* The mic waveform stays visible in the transcript view: the operator reads the captions while
    listening for their own level / ambient noise (a barge word has to land in it). It is a normal

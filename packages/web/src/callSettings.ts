@@ -56,7 +56,7 @@ export const CALL_DEFAULT: CallSettings = {
   interruptMode: "button", bargeSensitivity: 60, bargeMs: 300, silenceMs: 1500, minChars: 3,
   // 扶摇的摇. Matching strips spaces/punctuation/case, so 「摇 摇」 and 「摇摇，」 both fire.
   wakePhrase: "摇摇",
-  caption: false,
+  caption: true,
   captionFace: true,
   captionFaceScale: 100,
 };

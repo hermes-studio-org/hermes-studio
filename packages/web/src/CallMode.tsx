@@ -222,9 +222,9 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
   const [histOpen, setHistOpen] = useState(false);
   const [histAtBottom, setHistAtBottom] = useState(true);
   const histRef = useRef<HTMLDivElement | null>(null);
-  // 字幕 (captions) — the transcript view. Visually the orb is the default face of a call (that is
-  // what the eye expects when it rings), and this is the ONE toggle that turns the page into a
-  // readable conversation: the ball drops behind a frosted panel and the transcript takes the layout. Modelled on Gemini Live's
+  // 字幕 (captions) — the transcript view. A call now opens here by default: the ball drops behind a
+  // frosted panel and the transcript takes the layout, and the corner toggle flips back to the orb.
+  // Modelled on Gemini Live's
   // captions button (top-right corner, sticky setting) and on ChatGPT's move to voice-inside-the-chat
   // — both keep the immersive shape as an option and let the words take over on request.
   // 2026-11-29: the choice lives in callSettings (server + first-frame mirror), not in a separate

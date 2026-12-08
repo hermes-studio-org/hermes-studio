@@ -73,7 +73,8 @@ try {
     return 1; })()`);
   await ev(`(document.querySelector('button[aria-label="开始语音通话"]').click(), 1)`);
   if (!(await waitFor(`document.querySelector('.call-mode') ? 1 : 0`, 12000))) throw new Error("call overlay never opened");
-  await ev(`(()=>{const b=document.querySelector('.call-cc-btn'); if(b) b.click(); return 1})()`);
+  // 通话默认已进字幕视图；只有不在字幕里时才点那个开关，别把它关掉。
+  await ev(`(()=>{if(document.querySelector('.call-cc')) return 1; const b=document.querySelector('.call-cc-btn'); if(b) b.click(); return 1})()`);
   await waitFor(`document.querySelector('.call-cc') ? 1 : 0`, 8000);
 
   // 桩：headless 无麦克风。cancel 计数证明「改一改再发」先收了麦克风。
