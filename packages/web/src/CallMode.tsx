@@ -24,7 +24,7 @@
 //     are OPERATOR settings, not constants — a phone on a table and a headset in a quiet
 //     room need different numbers, and only the person in the room knows which. The panel
 //     is on the call (the ⚙ in the corner); callSettings.ts holds the values.
-import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { busyNow, cockpit, type MsgView } from "./state";
 import { flushTail, freshTailCursor, tailFrame, type TailCursor } from "./call-tail";
@@ -2246,10 +2246,14 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
         <IconSettings size={18} />
       </button>
 
-      {/* 字幕键左边的小脸：只有字幕视图、开关开着、非 Tus 时挂载。尺寸/top 直接复用字幕键
+      {/* 字幕视图的小脸：只有字幕视图、开关开着、非 Tus 时挂载。尺寸/top 复用字幕键
           的 CSS 变量，绝对定位不占流——关掉时整个节点消失，字幕键一像素都不动。 */}
       {cfg.captionFace && caption && !tus ? (
-        <div className="call-cc-face" data-mood={faceMood ?? faceEmotion ?? "neutral"}>
+        <div
+          className="call-cc-face"
+          data-mood={faceMood ?? faceEmotion ?? "neutral"}
+          style={{ "--call-cc-face-scale": (cfg.captionFaceScale ?? 100) / 100 } as CSSProperties}
+        >
           <TusFace
             phase={phase}
             activity={faceActivity}
@@ -2622,6 +2626,26 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
                 </span>
               </span>
             </label>
+            {cfg.captionFace ? (
+              <label className="call-knob">
+                <span className="call-knob-top">
+                  <span className="call-knob-name">表情大小</span>
+                  <span className="call-knob-val">{cfg.captionFaceScale}%</span>
+                </span>
+                <input
+                  type="range"
+                  min={100}
+                  max={200}
+                  step={10}
+                  value={cfg.captionFaceScale}
+                  onChange={(e) => applyCfg({ captionFaceScale: Number(e.target.value) })}
+                  aria-label="字幕表情大小"
+                />
+                <span className="call-knob-hint">
+                  100% 就是跟字幕按钮同大（最小）；调大只放大字幕视图这张小脸，舞台大表情不变。
+                </span>
+              </label>
+            ) : null}
             {/* 干活期间的进度播报（#58）。默认开：盲操时沉默和掉线是同一件事；但它也可能吵，所以给
                 这台设备一个开关（和字幕、语音打断同一个理由——手机和桌面不需要共享一个偏好）。 */}
             <label className="call-check">

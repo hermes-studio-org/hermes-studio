@@ -114,8 +114,10 @@ export interface CallSettings {
   /** 字幕视图：通话页切成可读的聊天记录。以前只在浏览器 localStorage 里，换入口/换设备就丢，
    *  读起来像「点过又没记住」。跟其它通话偏好一样归服务端；浏览器只留首帧镜像。 */
   caption: boolean;
-  /** 字幕区里的小表情（默认开）：36px 居中，是字幕视图里唯一持续活着的"它在回应"信号。 */
+  /** 字幕区里的小表情（默认开）：画面上方水平居中，跟字幕键同尺寸，是字幕视图里唯一持续活着的"它在回应"信号。 */
   captionFace: boolean;
+  /** 小表情相对字幕键的百分比。100 = 跟字幕键同大（最小），舞台大表情不跟这个值走。 */
+  captionFaceScale: number;
 }
 
 /** How the operator wants to TALK to the agent. These were browser-local (localStorage) and
@@ -214,6 +216,7 @@ export const CALL_DEFAULT: CallSettings = {
   wakePhrase: "摇摇",
   caption: false,
   captionFace: true,
+  captionFaceScale: 100,
 };
 
 export const INTERRUPT_MODES: InterruptMode[] = ["voice", "button", "keyword"];
@@ -447,7 +450,7 @@ export const SUMMARY_DEFAULT: SummarySettings = {
 
 /** The NUMERIC knobs. `interruptMode` is a two-way choice, not a slider, so it is deliberately
  *  outside both the range table and the loops that validate numbers. */
-export const CALL_NUMERIC = ["bargeSensitivity", "bargeMs", "silenceMs", "minChars"] as const;
+export const CALL_NUMERIC = ["bargeSensitivity", "bargeMs", "silenceMs", "minChars", "captionFaceScale"] as const;
 export type CallNumeric = (typeof CALL_NUMERIC)[number];
 
 /** What this section shipped with before the sensitivity rename. A stored section that is still
@@ -474,13 +477,14 @@ function callAtShippedDefaults(r: Record<string, unknown>): boolean {
   // 字幕是一个真选择：一整段其它旋钮都在出厂值、只有 caption=true 的行不能被当成"没人碰过"重置掉。
   const captionShipped = r.caption === undefined || typeof r.caption !== "boolean" || r.caption === false;
   const captionFaceShipped = r.captionFace === undefined || typeof r.captionFace !== "boolean" || r.captionFace === true;
+  const captionFaceScaleShipped = r.captionFaceScale === undefined || Number(r.captionFaceScale) === CALL_DEFAULT.captionFaceScale;
   // Two generations of numbers count as untouched: the pre-rename row (bargeLevel 0.2 / 1200 / 1)
   // and the row that already holds what ships today (60 / 300 / 1500 / 3). Without the second one
   // a new default can never reach an existing install — its row is already at the current numbers,
   // so it fails the fossil test and keeps the old value (that is how 「hi, Tus」 stayed inert).
   const silenceShipped = Number(r.silenceMs) === 1200 || Number(r.silenceMs) === CALL_DEFAULT.silenceMs;
   const minCharsShipped = Number(r.minChars) === 1 || Number(r.minChars) === CALL_DEFAULT.minChars;
-  return sens && modeShipped && wakeShipped && captionShipped && captionFaceShipped
+  return sens && modeShipped && wakeShipped && captionShipped && captionFaceShipped && captionFaceScaleShipped
     && Number(r.bargeMs) === 300 && silenceShipped && minCharsShipped;
 }
 
@@ -491,6 +495,7 @@ export const CALL_RANGE: Record<CallNumeric, [number, number]> = {
   bargeMs: [100, 1000],
   silenceMs: [400, 4000],
   minChars: [1, 20],
+  captionFaceScale: [100, 200],
 };
 
 export interface Settings {
