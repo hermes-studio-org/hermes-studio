@@ -3075,6 +3075,12 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
   --text-dim: rgba(238,242,247,0.60);
   --err: #f2555a;
   --on-accent: #0b1220;
+  /* The top-right icon buttons (settings + captions) own one measured size. The small caption
+     face reuses it instead of hard-coding another number, so button and face stay the same size
+     and vertically centred at every breakpoint. */
+  --call-top-btn-size: 38px;
+  --call-top-btn-top: max(14px, env(safe-area-inset-top));
+  --call-cc-btn-right: 60px;
   /* The rows in this sheet are the chat page's OWN components (renderTranscript), so they reach for
      surfaces this block did not override: `--bg` behind an expanded tool body, `--chip-bg` behind
      inline code, the semantic tints on tool borders. Left at the light palette's values, a light chip
@@ -3273,8 +3279,8 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
    call that is misbehaving, so the panel belongs here, not in a settings page reached later. */
 .call-gear {
   position: absolute; z-index: 2;
-  top: max(14px, env(safe-area-inset-top)); right: 14px;
-  width: 38px; height: 38px; border-radius: 50%;
+  top: var(--call-top-btn-top); right: 14px;
+  width: var(--call-top-btn-size); height: var(--call-top-btn-size); border-radius: 50%;
   display: inline-flex; align-items: center; justify-content: center;
   border: 1px solid var(--line); background: var(--bg-panel); color: var(--text-dim); cursor: pointer;
 }
@@ -3286,8 +3292,8 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
    Gemini Live（右上角字幕键、开了就一直开着）与 ChatGPT 2025-11 把语音并入聊天那一路。 */
 .call-cc-btn {
   position: absolute; z-index: 3;
-  top: max(14px, env(safe-area-inset-top)); right: 60px;
-  width: 38px; height: 38px; border-radius: 50%;
+  top: var(--call-top-btn-top); right: var(--call-cc-btn-right);
+  width: var(--call-top-btn-size); height: var(--call-top-btn-size); border-radius: 50%;
   display: inline-flex; align-items: center; justify-content: center;
   border: 1px solid var(--line); background: var(--bg-panel); color: var(--text-dim); cursor: pointer;
 }
@@ -3414,16 +3420,14 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
    surfaces it was drawn on are the app's paper panels: over the frosted ball those read as
    blocks of the wrong colour. Only colour and spacing change here — never the structure, never
    a second renderer. */
-.call-cc-facebar {
-  flex: 0 0 auto; display: flex; justify-content: center;
-  padding: 6px 0 4px;
-}
-/* 字幕区的小脸：36px、居中、不抢聊天记录的位置。它不是第二套表情，只是把 TusFace
-   的同一块 canvas 缩到邮票大小；开关关掉时整个节点不挂载。
-   注意：它必须留在 .call-cc-list 外面。聊天记录会自动滚到最新一条，放在列表里当第一行
-   的节点会被滚出屏幕（live 上"看不到头像"就是这个原因）。 */
+/* 字幕键左边的小脸：跟字幕键同一行、同一尺寸、垂直中线对齐。绝对定位，不占流，
+   关掉时整个节点不挂载，字幕键的位置一像素都不动。尺寸和 top 直接复用字幕键的 CSS 变量，
+   不是在 JS 里再拍一个数字。 */
 .call-cc-face {
-  flex: 0 0 auto; width: 36px; height: 36px;
+  position: absolute; z-index: 3;
+  top: var(--call-top-btn-top);
+  right: calc(var(--call-cc-btn-right) + var(--call-top-btn-size) + 8px);
+  width: var(--call-top-btn-size); height: var(--call-top-btn-size);
   border-radius: 50%; overflow: hidden;
   opacity: 0.92; pointer-events: none;
 }
@@ -3575,7 +3579,7 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
 .call-sheet-btn.primary { background: var(--call-tone, #38bdf8); border-color: transparent; color: #0b1220; font-weight: 600; }
 
 @media (max-width: 720px) {
-  .call-mode { gap: 8px; }
+  .call-mode { gap: 8px; --call-top-btn-size: 42px; --call-cc-btn-right: 64px; }
   /* a phone gets a bottom sheet: it is the shape a thumb already knows, and four sliders
      never fit in the middle of a call screen */
   .call-sheet { align-items: flex-end; padding: 0; }
@@ -3583,10 +3587,10 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
     width: 100%; max-height: 84%; border-radius: 20px 20px 0 0;
     padding-bottom: calc(16px + env(safe-area-inset-bottom));
   }
-  .call-gear { width: 42px; height: 42px; }
-  /* the captions button keeps the same thumb size and sits left of the gear; the transcript view's
-     header row reserves their width so the two never overlap on a 360px screen */
-  .call-cc-btn { width: 42px; height: 42px; right: 64px; }
+  /* the captions button keeps the same thumb size and sits left of the gear via the shared
+     variables above; the transcript view's header row reserves their width so the two never
+     overlap on a 360px screen */
+  .call-cc-btn { right: var(--call-cc-btn-right); }
   .call-mode[data-caption="true"] { padding-top: calc(max(14px, env(safe-area-inset-top)) + 48px); }
   .call-mode[data-caption="true"][data-unsent="true"] { padding-top: calc(max(14px, env(safe-area-inset-top)) + 48px + 52px); }
   .call-cc-head .call-mode-btn { min-height: 26px; padding: 0 9px; font-size: 11.5px; }
