@@ -309,7 +309,31 @@ try {
   await pressSel(callBtn, 620);
   await sleep(1500);
   const tus = await ev(SHAPE);
-  check("长按 480ms 打开 Tus 模式（data-tus=true）", tus.open === true && tus.tus === true, JSON.stringify({ phase: tus.phase, err: tus.err }));
+  check("长按 480ms 打开 Tus 模式（data-tus=true）", tus.open === true && tus.tus === true, JSON.stringify({ phase: tus.phase, err: tus.err }));  // 「很扁」判据：脸本身是 canvas（无 viewBox），量真实像素包围盒而不是看代码。
+  const FACE_RATIO = `(() => { const cv = document.querySelector('.tus-face-canvas'); if (!cv) return null;
+    const w=cv.width,h=cv.height,d=cv.getContext('2d').getImageData(0,0,w,h).data;
+    let x0=1e9,y0=1e9,x1=-1,y1=-1; const cols=new Array(w).fill(0), rows=new Array(h).fill(0);
+    for (let y=0;y<h;y++) for (let x=0;x<w;x++) { const i=(y*w+x)*4, a=d[i+3], lum=(d[i]+d[i+1]+d[i+2])/3;
+      if (a>180 && lum<120) { if(x<x0)x0=x; if(x>x1)x1=x; if(y<y0)y0=y; if(y>y1)y1=y; }
+      if (a>200 && d[i]>150 && d[i+1]>150 && d[i+2]>150 && y>h*0.22 && y<h*0.78) { cols[x]++; rows[y]++; } }
+    const need=Math.max(3,Math.round(h*0.56*0.03)); const runs=[]; let st=-1;
+    for(let x=0;x<=w;x++){const on=x<w&&cols[x]>=need; if(on&&st<0)st=x; else if(!on&&st>=0){if(x-st>=w*0.015)runs.push({start:st,end:x-1,width:x-st});st=-1;}}
+    const eyes=runs.map(r=>{let a=1e9,b=-1;for(let y=0;y<h;y++){if(rows[y]<2)continue;let n=0;for(let x=r.start;x<=r.end;x++){const i=(y*w+x)*4;if(d[i+3]>200&&d[i]>150&&d[i+1]>150&&d[i+2]>150)n++;}if(n>=2){if(y<a)a=y;if(y>b)b=y;}}return {w:r.width,h:b-a+1,ratio:r.width/(b-a+1)};});
+    return { cssRatio:cv.getBoundingClientRect().width/cv.getBoundingClientRect().height,
+      ballRatio:(x1-x0+1)/(y1-y0+1), eyes }; })()`;
+  // 情绪每 6s 会自己换一次，眨眼会让眼睛瞬间消失；采 8 帧看中位数，别被单帧相位带偏。
+  const frs = [];
+  for (let i=0;i<8;i++) { frs.push(await ev(FACE_RATIO)); await sleep(140); }
+  const fr = frs.find((f) => f && f.eyes.length === 2) ?? frs[0];
+  check("the big face is not stretched by its container", !!fr && fr.cssRatio > 0.9 && fr.cssRatio < 1.1, JSON.stringify(fr));
+  check("the drawn ball is round (design ratio 1:1)", !!fr && fr.ballRatio > 0.96 && fr.ballRatio < 1.05, JSON.stringify(fr));
+  const goodFrames = frs.filter((f) => f && f.eyes.length === 2);
+  const ratios = goodFrames.flatMap((f) => f.eyes.map((e) => e.ratio)).sort((a,b)=>a-b);
+  const medianRatio = ratios[Math.floor(ratios.length/2)];
+  check("the eyes are capsules, not flat slits", goodFrames.length >= 3
+    && medianRatio > 1.5 && medianRatio < 2.1,
+    JSON.stringify({ frames: goodFrames.length, medianRatio, samples: ratios.slice(0, 6) }));
+
   check("Tus 模式里没有 orb（脸取代了它）", tus.orbVisible === false);
   check("三态打断开关在这个页面里不可见（固定关键词）", tus.modesVisible === false);
   // 从这一刻起记录 data-substate / data-clip / data-face 的每一次变化（见 WATCH）。

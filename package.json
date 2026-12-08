@@ -154,7 +154,8 @@
     "hotwords-learn-page": "node scripts/qa/hotwords-learn-page.mjs",
     "asr-stop-early": "node scripts/qa/asr-stop-early.mjs",
     "memory-units": "tsx scripts/qa/memory-units.mts",
-    "memory-board-dom": "node scripts/qa/memory-board-dom.mjs"
+    "memory-board-dom": "node scripts/qa/memory-board-dom.mjs",
+    "call-caption-face": "node scripts/qa/call-caption-face.mjs"
   },
   "engines": {
     "node": ">=22.5"
