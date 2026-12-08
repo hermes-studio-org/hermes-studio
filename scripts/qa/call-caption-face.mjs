@@ -107,7 +107,7 @@ try {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t, ${JSON.stringify(text)});
     t.dispatchEvent(new Event('input',{bubbles:true})); return t.value})()`);
 
-  // 字幕键左边的小脸：默认开、同排同尺寸、可关、关掉能存到服务端并跨刷新保留。
+  // 字幕视图里的小脸：默认开、画面上方水平居中、跟字幕键同尺寸、可关、关掉能存到服务端并跨刷新保留。
   await ev(`(document.querySelector('button[aria-label="开始语音通话"]').click(), 1)`);
   if (!(await waitFor(`document.querySelector('.call-mode') ? 1 : 0`, 12000))) throw new Error("call overlay never opened");
   // 字幕偏好可能跨刷新保留：先把视图切到舞台，确认那里没有小脸，再切回字幕。
@@ -136,6 +136,7 @@ try {
       btnW:Math.round(br.width), btnH:Math.round(br.height),
       dy:Math.round((a.top + a.height/2) - (br.top + br.height/2)),
       gap:Math.round(br.left - a.right), overlap:Math.round(overlapX * overlapY),
+      faceCenterX:Math.round(a.left + a.width/2), viewCenterX:Math.round(window.innerWidth/2),
       btnX:Math.round(br.x), btnY:Math.round(br.y),
       gearX: Math.round(document.querySelector('.call-gear').getBoundingClientRect().x),
       canvas:!!cv, mood:f.getAttribute('data-mood'), px }; })()`);
@@ -143,9 +144,10 @@ try {
   for (let i=0;i<8;i++) { const s=await shape(); if (s?.px?.ballW>8 && s.px.eyeRuns>=2) { s0=s; break; } await sleep(150); }
   s0 = s0 ?? await shape();
   check("face and caption button share one row, size and vertical centre",
-    !!s0 && Math.abs(s0.faceH - s0.btnH) <= 4 && Math.abs(s0.dy) <= 2 && s0.gap >= 4 && s0.overlap === 0 && s0.canvas, JSON.stringify(s0));
-  check("the face sits immediately left of the caption button",
-    !!s0 && s0.gap >= 4 && s0.gap <= 16 && s0.btnX > 0, JSON.stringify({gap:s0?.gap, btnX:s0?.btnX}));
+    !!s0 && Math.abs(s0.faceH - s0.btnH) <= 4 && Math.abs(s0.dy) <= 2 && s0.overlap === 0 && s0.canvas, JSON.stringify(s0));
+  check("the face is horizontally centred in the caption view",
+    !!s0 && Math.abs(s0.faceCenterX - s0.viewCenterX) <= 2,
+    JSON.stringify({faceCenterX:s0?.faceCenterX, viewCenterX:s0?.viewCenterX}));
   check("the face is NOT cropped: whole ball and two eyes are drawn", !!s0?.px
     && s0.px.ballW < s0.px.bmpW - 2 && s0.px.ballH < s0.px.bmpH - 2 && s0.px.eyeRuns === 2, JSON.stringify(s0?.px));
   check("caption face carries the current mood hook", !!s0 && typeof s0.mood === 'string', JSON.stringify(s0));
@@ -153,8 +155,9 @@ try {
   await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   await sleep(400);
   const desk = await shape();
-  check("desktop breakpoint keeps the same row, size and gap",
-    !!desk && desk.faceH === desk.btnH && desk.faceH === 38 && desk.dy === 0 && desk.gap === 8 && desk.overlap === 0,
+  check("desktop breakpoint keeps the size, row and horizontal centre",
+    !!desk && desk.faceH === desk.btnH && desk.faceH === 38 && desk.dy === 0
+      && desk.overlap === 0 && Math.abs(desk.faceCenterX - desk.viewCenterX) <= 2,
     JSON.stringify(desk));
   await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   await sleep(400);
