@@ -148,7 +148,8 @@
     "asr-preroll": "node scripts/qa/asr-preroll.mjs",
     "asr-client-connect": "node --import tsx scripts/qa/asr-client-connect.mts",
     "hotwords-learn-page": "node scripts/qa/hotwords-learn-page.mjs",
-    "asr-stop-early": "node scripts/qa/asr-stop-early.mjs"
+    "asr-stop-early": "node scripts/qa/asr-stop-early.mjs",
+    "call-caption-face": "node scripts/qa/call-caption-face.mjs"
   },
   "engines": {
     "node": ">=22.5"

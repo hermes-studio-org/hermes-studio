@@ -1,0 +1,182 @@
+// 通话页两项契约（真浏览器 red/green）：
+//  1. 五处发送点必须把定稿+interim 尾巴一起发出（点结束时尾巴不能丢）；
+//  2. 按键打断模式、收音中右格从「按住说话」变「改一改再发」：点它停麦、摊开可编辑区，
+//     改完点发送才发，取消不发；未收音时右格仍是「按住说话」，别的模式不受影响。
+// headless 无麦克风，识别文本用 window.__asDictation 桩注入（唯一诚实注入点）。
+//   node scripts/qa/call-tail-edit.mjs
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+
+const ROOT = path.resolve(import.meta.dirname, "../..");
+const SHOTS = process.env.SHOTS ?? path.resolve(ROOT, "../../tasks/20261001-agentus/screens");
+const CDP = process.env.CDP ?? "http://127.0.0.1:9223";
+const PORT = Number(process.env.PORT ?? 8949);
+const BASE = `http://127.0.0.1:${PORT}`;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const killGroup = (t) => { const pid = typeof t === "number" ? t : t?.pid; if (!pid) return; try { process.kill(-pid, "SIGKILL"); } catch { try { killGroup(pid); } catch {} } };
+
+let pass = 0, fail = 0;
+const check = (name, ok, detail = "") => { ok ? pass++ : fail++; console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  — ${detail}` : ""}`); };
+
+const dataDir = mkdtempSync(path.join(tmpdir(), "calltail-data-"));
+const emptyHome = mkdtempSync(path.join(tmpdir(), "calltail-home-"));
+const proc = spawn(path.join(ROOT, "node_modules/.bin/tsx"), ["packages/server/src/index.ts"], {
+  cwd: ROOT, detached: true,
+  env: { ...process.env, NODE_ENV: "development", HOME: emptyHome, HERMES_STUDIO_PORT: String(PORT), HERMES_STUDIO_DATA: dataDir },
+  stdio: ["ignore", "pipe", "pipe"],
+});
+let log = "";
+proc.stdout.on("data", (d) => { log += String(d); });
+proc.stderr.on("data", (d) => { log += String(d); });
+process.on("exit", () => killGroup(proc.pid));
+
+let tab = null, ws = null;
+try {
+  let up = false;
+  for (let i = 0; i < 120; i++) { try { if ((await fetch(`${BASE}/healthz`)).ok) { up = true; break; } } catch {} await sleep(150); }
+  if (!up) throw new Error(`server never came up:\n${log.slice(-1200)}`);
+
+  tab = await (await fetch(`${CDP}/json/new?${encodeURIComponent(BASE)}`, { method: "PUT" })).json();
+  ws = new WebSocket(tab.webSocketDebuggerUrl);
+  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
+  let id = 0; const waiting = new Map();
+  ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.id && waiting.has(m.id)) { const x = waiting.get(m.id); waiting.delete(m.id); m.error ? x.rej(new Error(JSON.stringify(m.error))) : x.res(m.result); } };
+  const send = (method, params = {}, to = 30000) => new Promise((res, rej) => {
+    const mid = ++id; const timer = setTimeout(() => { waiting.delete(mid); rej(new Error("TIMEOUT " + method)); }, to);
+    waiting.set(mid, { res: (v) => { clearTimeout(timer); res(v); }, rej: (e) => { clearTimeout(timer); rej(e); } });
+    ws.send(JSON.stringify({ id: mid, method, params }));
+  });
+  const ev = async (expr, to = 30000) => {
+    const r = await send("Runtime.evaluate", { expression: expr, returnByValue: true, awaitPromise: true }, to);
+    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? "eval failed");
+    return r.result.value;
+  };
+  const waitFor = async (expr, ms = 15000) => { const until = Date.now() + ms; while (Date.now() < until) { if (await ev(expr).catch(() => 0)) return true; await sleep(180); } return false; };
+  await send("Page.enable"); await send("Runtime.enable");
+  await sleep(2200);
+
+  const login = await ev(`fetch('/api/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:'admin',password:'123456'})}).then(r=>r.status)`);
+  if (login !== 200) throw new Error(`QA login ${login}`);
+  const api = async (p, init = {}) => ev(`(async()=>{const r=await fetch(${JSON.stringify(p)},${JSON.stringify({ headers: { "content-type": "application/json" }, ...init })});const t=await r.text();try{return{status:r.status,body:JSON.parse(t)}}catch{return{status:r.status,body:t}}})()`);
+  const created = await api("/api/sessions", { method: "POST", body: JSON.stringify({ backend: "mock", cwd: "/tmp", title: "call tail edit probe" }) });
+  const sid = created.body?.id;
+  if (!sid) throw new Error(`session create failed: ${JSON.stringify(created).slice(0, 300)}`);
+  await api(`/api/sessions/${sid}/resume`, { method: "POST" }).catch(() => {});
+  await ev(`location.href = ${JSON.stringify(BASE)} + '/?session=' + ${JSON.stringify(sid)}`);
+  if (!(await waitFor(`document.querySelector('button[aria-label="开始语音通话"]') ? 1 : 0`, 25000))) throw new Error("chat page never booted");
+
+  // 记录真正写进 socket 的 prompt 帧（不吞，让 ack 正常回来）
+  await ev(`(() => { window.__sent = []; window.__origSend = WebSocket.prototype.send;
+    WebSocket.prototype.send = function (data) { try { const m = JSON.parse(data); if (m && m.t === 'prompt') window.__sent.push({ text: String(m.text), interrupt: m.interrupt === true }); } catch (e) {} return window.__origSend.call(this, data); };
+    return 1; })()`);
+  await ev(`(document.querySelector('button[aria-label="开始语音通话"]').click(), 1)`);
+  if (!(await waitFor(`document.querySelector('.call-mode') ? 1 : 0`, 12000))) throw new Error("call overlay never opened");
+  await ev(`(()=>{if(document.querySelector('.call-cc')) return 1; const b=document.querySelector('.call-cc-btn'); if(b) b.click(); return 1})()`);
+  await waitFor(`document.querySelector('.call-cc') ? 1 : 0`, 8000);
+
+  // 桩：headless 无麦克风。cancel 计数证明「改一改再发」先收了麦克风。
+  await ev(`(() => { const d = window.__asDictation; if (!d) return 'NO_HOOK';
+    d.start = async () => { window.__fakeDict.text='第一句已经定稿。'; window.__fakeDict.interim='最后一句还没出标点'; return true; };
+    d.stop = () => {}; d.setRelay = () => {};
+    d.resetText = () => { window.__fakeDict.text=''; window.__fakeDict.interim=''; };
+    window.__cancelCount = 0;
+    d.cancel = () => { window.__cancelCount++; window.__fakeDict.text=''; window.__fakeDict.interim=''; };
+    window.__fakeDict = { status: 'listening', text: '第一句已经定稿。', interim: '最后一句还没出标点', error: '', engine: 'stream', seconds: 0, owner: 'call' };
+    d.getSnapshot = () => window.__fakeDict; return 1; })()`);
+  const labels = () => ev(`JSON.stringify([...document.querySelectorAll('.call-floor')].map(b=>b.getAttribute('aria-label')))`);
+  const sent = async () => JSON.parse((await ev(`JSON.stringify(window.__sent)`)) || "[]");
+  const clickFloor = (label) => ev(`(()=>{const b=[...document.querySelectorAll('.call-floor')].find(x=>x.getAttribute('aria-label')===${JSON.stringify(label)}); if(!b) return false; b.click(); return true})()`);
+  const mouseAt = async (label, type) => {
+    const box = await ev(`(()=>{const b=[...document.querySelectorAll('.call-floor')].find(x=>x.getAttribute('aria-label')===${JSON.stringify(label)}); if(!b) return null; const r=b.getBoundingClientRect(); return JSON.stringify({x:r.x+r.width/2,y:r.y+r.height/2})})()`);
+    if (!box) return false;
+    const { x, y } = JSON.parse(box);
+    await send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+    return true;
+  };
+  const startAgain = async () => {
+    // 按键模式里 phase=speaking/thinking 时左格也写着「打断」，但它走的是 manualStart，
+    // 点一下就开始收音了 —— 别再傻等「开始说话」出现。
+    const left = await ev(`[...document.querySelectorAll('.call-floor')].map(b=>b.getAttribute('aria-label'))[0]`);
+    if (left === '开始说话' || left === '打断') return clickFloor(left);
+    return false;
+  };
+  const setEditorText = (text) => ev(`(()=>{const t=document.querySelector('.call-edit-panel textarea');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t, ${JSON.stringify(text)});
+    t.dispatchEvent(new Event('input',{bubbles:true})); return t.value})()`);
+
+  // 字幕里的小脸：默认开、居中、够小、可关、关掉能存到服务端并跨刷新保留。
+  await ev(`(document.querySelector('button[aria-label="开始语音通话"]').click(), 1)`);
+  if (!(await waitFor(`document.querySelector('.call-mode') ? 1 : 0`, 12000))) throw new Error("call overlay never opened");
+  // 字幕偏好可能跨刷新保留：先把视图切到舞台，确认那里没有小脸，再切回字幕。
+  await ev(`(()=>{if(!document.querySelector('.call-cc')) return 1; const b=document.querySelector('.call-cc-btn'); if(b) b.click(); return 1})()`);
+  await sleep(250);
+  check("stage view has no caption face", await ev(`!document.querySelector('.call-cc-face')`));
+  await ev(`(()=>{if(document.querySelector('.call-cc')) return 1; const b=document.querySelector('.call-cc-btn'); if(b) b.click(); return 1})()`);
+  if (!(await waitFor(`document.querySelector('.call-cc') ? 1 : 0`, 8000))) throw new Error("caption view never opened");
+  const shape = () => ev(`(() => {
+    const f = document.querySelector('.call-cc-face'); const c = document.querySelector('.call-cc');
+    if (!f || !c) return null; const a=f.getBoundingClientRect(), b=c.getBoundingClientRect();
+    const cv=f.querySelector('canvas'); let px=null;
+    if (cv && cv.width) { const w=cv.width,h=cv.height,d=cv.getContext('2d').getImageData(0,0,w,h).data;
+      let x0=1e9,y0=1e9,x1=-1,y1=-1; const cols=new Array(w).fill(0);
+      for(let y=0;y<h;y++) for(let x=0;x<w;x++){const i=(y*w+x)*4,alpha=d[i+3],lum=(d[i]+d[i+1]+d[i+2])/3;
+        if(alpha>180&&lum<120){if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;}
+        if(alpha>200&&d[i]>150&&d[i+1]>150&&d[i+2]>150) cols[x]++; }
+      const need=Math.max(2,Math.round(h*0.04)); const runs=[]; let st=-1;
+      for(let x=0;x<=w;x++){const on=x<w&&cols[x]>=need;if(on&&st<0)st=x;else if(!on&&st>=0){if(x-st>=2)runs.push(x-st);st=-1;}}
+      px={bmpW:w,bmpH:h,ballW:x1-x0+1,ballH:y1-y0+1,eyeRuns:runs.length}; }
+    return { w:Math.round(a.width), h:Math.round(a.height), dx:Math.round((a.x+a.width/2)-(b.x+b.width/2)),
+      canvas: !!cv, mood: f.getAttribute('data-mood'), px }; })()`);
+  let s0 = null;
+  for (let i=0;i<8;i++) { const s=await shape(); if (s?.px?.ballW>8 && s.px.eyeRuns>=2) { s0=s; break; } await sleep(150); }
+  s0 = s0 ?? await shape();
+  check("caption view shows a small centred face by default", !!s0 && s0.w <= 48 && s0.h <= 48 && Math.abs(s0.dx) <= 2 && s0.canvas, JSON.stringify(s0));
+  check("the small face is NOT cropped: whole ball and two eyes are drawn", !!s0?.px
+    && s0.px.ballW < s0.px.bmpW - 2 && s0.px.ballH < s0.px.bmpH - 2 && s0.px.eyeRuns === 2, JSON.stringify(s0?.px));
+  check("caption face carries the current mood hook", !!s0 && typeof s0.mood === 'string', JSON.stringify(s0));
+  fs.mkdirSync(SHOTS, { recursive: true });
+  fs.writeFileSync(`${SHOTS}/call-caption-face-on.png`, Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64"));
+  await ev(`document.querySelector('button[aria-label="通话设置"]')?.click(), 1`);
+  if (!(await waitFor(`document.querySelector('.call-sheet') ? 1 : 0`, 6000))) throw new Error("call settings sheet never opened");
+  check("settings sheet has the caption-face switch", await ev(`!!document.querySelector('input[aria-label="字幕里显示表情"]')`));
+  check("switch is ON by default", await ev(`document.querySelector('input[aria-label="字幕里显示表情"]')?.checked === true`));
+  await ev(`(document.querySelector('input[aria-label="字幕里显示表情"]').click(), 1)`);
+  await sleep(400);
+  check("turning the switch off removes the face", await ev(`!document.querySelector('.call-cc-face')`));
+  fs.writeFileSync(`${SHOTS}/call-caption-face-off.png`, Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64"));
+  const saved = await ev(`(async()=>{const r=await fetch('/api/settings');const j=await r.json();return Boolean(j.call?.captionFace)})()`);
+  check("the OFF choice is persisted on the server", saved === false, String(saved));
+  await send("Page.reload", { ignoreCache: true });
+  if (!(await waitFor(`document.querySelector('button[aria-label="开始语音通话"]') ? 1 : 0`, 25000))) throw new Error("page never reloaded");
+  await ev(`(document.querySelector('button[aria-label="开始语音通话"]').click(), 1)`);
+  await ev(`(()=>{if(document.querySelector('.call-cc')) return 1; const b=document.querySelector('.call-cc-btn'); if(b) b.click(); return 1})()`);
+  await waitFor(`document.querySelector('.call-cc') ? 1 : 0`, 8000);
+  check("the OFF choice survives a reload", await ev(`!document.querySelector('.call-cc-face')`));
+  await ev(`document.querySelector('button[aria-label="通话设置"]')?.click(), 1`);
+  await waitFor(`document.querySelector('.call-sheet') ? 1 : 0`, 6000);
+  await ev(`(document.querySelector('input[aria-label="字幕里显示表情"]').click(), 1)`);
+  await sleep(400);
+  check("turning it back on restores the face", !!await shape());
+  const saved2 = await ev(`(async()=>{const r=await fetch('/api/settings');const j=await r.json();return Boolean(j.call?.captionFace)})()`);
+  check("the ON choice is persisted too", saved2 === true, String(saved2));
+  await ev(`([...document.querySelectorAll('.call-sheet-btn')].find(b=>b.textContent.trim()==='恢复默认')?.click(), 1)`);
+  await sleep(400);
+  check("恢复默认 puts the caption face back on", await ev(`Boolean(document.querySelector('.call-cc-face'))`));
+  const bad = await ev(`(async()=>{const r=await fetch('/api/settings',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({call:{captionFace:'yes'}})});return r.status})()`);
+  check("the server rejects a non-boolean captionFace", bad === 400, String(bad));
+} catch (e) {
+  fail++;
+  console.log(`FAIL  harness error: ${e?.message ?? e}`);
+  console.log(`SERVER_LOG_TAIL ${log.slice(-800)}`);
+} finally {
+  if (tab) await fetch(`${CDP}/json/close/${tab.id}`).catch(() => {});
+  if (ws) ws.close();
+  killGroup(proc.pid);
+  fs.rmSync(dataDir, { recursive: true, force: true });
+  fs.rmSync(emptyHome, { recursive: true, force: true });
+  console.log(`\n${pass} passed, ${fail} failed`);
+  process.exitCode = fail ? 1 : 0;
+}

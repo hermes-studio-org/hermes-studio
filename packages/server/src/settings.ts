@@ -114,6 +114,8 @@ export interface CallSettings {
   /** 字幕视图：通话页切成可读的聊天记录。以前只在浏览器 localStorage 里，换入口/换设备就丢，
    *  读起来像「点过又没记住」。跟其它通话偏好一样归服务端；浏览器只留首帧镜像。 */
   caption: boolean;
+  /** 字幕区里的小表情（默认开）：36px 居中，是字幕视图里唯一持续活着的"它在回应"信号。 */
+  captionFace: boolean;
 }
 
 /** How the operator wants to TALK to the agent. These were browser-local (localStorage) and
@@ -211,6 +213,7 @@ export const CALL_DEFAULT: CallSettings = {
      only survives as a legacy value to migrate (both here and in the web normalizeCall). */
   wakePhrase: "摇摇",
   caption: false,
+  captionFace: true,
 };
 
 export const INTERRUPT_MODES: InterruptMode[] = ["voice", "button", "keyword"];
@@ -470,13 +473,14 @@ function callAtShippedDefaults(r: Record<string, unknown>): boolean {
     || r.wakePhrase === "hi, Tus" || r.wakePhrase === "";
   // 字幕是一个真选择：一整段其它旋钮都在出厂值、只有 caption=true 的行不能被当成"没人碰过"重置掉。
   const captionShipped = r.caption === undefined || typeof r.caption !== "boolean" || r.caption === false;
+  const captionFaceShipped = r.captionFace === undefined || typeof r.captionFace !== "boolean" || r.captionFace === true;
   // Two generations of numbers count as untouched: the pre-rename row (bargeLevel 0.2 / 1200 / 1)
   // and the row that already holds what ships today (60 / 300 / 1500 / 3). Without the second one
   // a new default can never reach an existing install — its row is already at the current numbers,
   // so it fails the fossil test and keeps the old value (that is how 「hi, Tus」 stayed inert).
   const silenceShipped = Number(r.silenceMs) === 1200 || Number(r.silenceMs) === CALL_DEFAULT.silenceMs;
   const minCharsShipped = Number(r.minChars) === 1 || Number(r.minChars) === CALL_DEFAULT.minChars;
-  return sens && modeShipped && wakeShipped && captionShipped
+  return sens && modeShipped && wakeShipped && captionShipped && captionFaceShipped
     && Number(r.bargeMs) === 300 && silenceShipped && minCharsShipped;
 }
 
@@ -661,6 +665,9 @@ function pickCall(raw: unknown): CallSettings {
     }
     if (typeof (raw as Record<string, unknown>).caption === "boolean") {
       out.caption = (raw as Record<string, unknown>).caption as boolean;
+    }
+    if (typeof (raw as Record<string, unknown>).captionFace === "boolean") {
+      out.captionFace = (raw as Record<string, unknown>).captionFace as boolean;
     }
     for (const k of CALL_NUMERIC) {
       const v = Number((raw as Record<string, unknown>)[k]);
@@ -951,6 +958,10 @@ export function saveCall(patch: Record<string, unknown>): Settings {
   if ("caption" in patch) {
     if (typeof patch.caption !== "boolean") throw new Error("invalid caption: expected true/false");
     c.caption = patch.caption;
+  }
+  if ("captionFace" in patch) {
+    if (typeof patch.captionFace !== "boolean") throw new Error("invalid captionFace: expected true/false");
+    c.captionFace = patch.captionFace;
   }
   for (const key of CALL_NUMERIC) {
     if (!(key in patch)) continue;

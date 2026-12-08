@@ -40,6 +40,9 @@ export interface CallSettings {
    *  （2026-11-29：以前只写 localStorage，换入口/换设备就丢，读起来像"没记住"）。浏览器只留
    *  首帧镜像，旧键在 loadServerCallSettings 里一次性上迁。 */
   caption: boolean;
+  /** 字幕区里的小表情：默认开。字幕视图把球藏到玻璃后面，这张小脸是「它还在、它在回应」的
+   *  唯一活信号；36px 居中不抢聊天记录的位置。关掉就纯文字，跟其它通话偏好一样存服务端。 */
+  captionFace: boolean;
 }
 
 export const CALL_DEFAULT: CallSettings = {
@@ -51,6 +54,7 @@ export const CALL_DEFAULT: CallSettings = {
   // 扶摇的摇. Matching strips spaces/punctuation/case, so 「摇 摇」 and 「摇摇，」 both fire.
   wakePhrase: "摇摇",
   caption: false,
+  captionFace: true,
 };
 
 /** The switch's ends, in the operator's words, LEFT → RIGHT. 按键打断 comes first because it is
@@ -69,7 +73,7 @@ const LEGACY_WAKE_PHRASE = "hi, Tus";
 
 /** The NUMERIC knobs (slider ends live here). `interruptMode` is a three-way choice and
  *  `wakePhrase` is text, so neither is a slider. */
-export type CallKnobKey = Exclude<keyof CallSettings, "interruptMode" | "wakePhrase" | "caption">;
+export type CallKnobKey = Exclude<keyof CallSettings, "interruptMode" | "wakePhrase" | "caption" | "captionFace">;
 
 /** The slider ends. The server validates against the same ranges (settings.ts CALL_RANGE). */
 export const CALL_RANGE: Record<CallKnobKey, [number, number]> = {
@@ -214,6 +218,7 @@ export function normalizeCall(raw: unknown): CallSettings {
   else if (INTERRUPT_MODES.some((m) => m.id === mode)) out.interruptMode = mode as InterruptMode;
   for (const k of NUMERIC) if (k in r) out[k] = clamp(k, r[k]);
   if (typeof r.caption === "boolean") out.caption = r.caption;
+  if (typeof r.captionFace === "boolean") out.captionFace = r.captionFace;
   if ("wakePhrase" in r) {
     // Only the OLD shipped phrase is migrated; a phrase the operator actually typed survives.
     out.wakePhrase = r.wakePhrase === LEGACY_WAKE_PHRASE ? CALL_DEFAULT.wakePhrase : normalizeWakePhrase(r.wakePhrase);

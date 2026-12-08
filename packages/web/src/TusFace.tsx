@@ -315,7 +315,10 @@ export function TusFace({ phase, activity, substate = "idle", emotion = null, ti
       // ── 球（本体）────────────────────────────────────────────────────────────────
       // 比例尺：球半径 ≈ 98 逻辑单位（和 tusMood.ballFrame 的基准一致），整块高度装得下球
       // 加上一圈留白；眼睛按同一个比例尺缩放，所以球变大时眼睛跟着变，不会「球大眼小」。
-      const k = Math.max(0.5, Math.min(3.2, Math.min(w / 260, h / 260)));
+      // 下限 0.5 是给正常舞台尺寸兜底的，但字幕里那张 36px 小脸会撞上它：球半径
+      // 98×0.5=49 > 半画布 18，整个人脸被裁成一块没眼睛的黑饼。真正的比例尺就该跟着
+      // 画布走，小脸用 36/260≈0.138，球约 27px，眼睛才露得出来。
+      const k = Math.max(0.05, Math.min(3.2, Math.min(w / 260, h / 260)));
       let target = ballFrame(mood, {
         level: st.level,
         breath: ["idle", "drowsy", "sleep", "curious", "asking", "working"].includes(mood)
@@ -427,11 +430,18 @@ export function TusFace({ phase, activity, substate = "idle", emotion = null, ti
         g.translate(ex, ey);
         g.rotate((eye.rot * Math.PI) / 180);
         g.globalAlpha = Math.max(0, Math.min(1, eye.alpha)) * (1 - st.dots);
+        // 「很扁」只发生在那种横向胶囊眼上（listening/calm 实测 114×48=2.36:1）。
+        // 竖向眼（idle/neutral 0.46:1）本来就窄，再收窄只会更像细线 —— 所以按设计比例
+        // 分流：宽眼收 8% / 加高 18%，窄眼一动不动。x / arc 形状走各自的分支，也不受影响。
+        const baseEh = Math.max(1, eye.h * k * eye.yScale);
+        const wideEye = se.w / baseEh > 1.5;
+        const ew = wideEye ? se.w * 0.92 : se.w;
+        const eh = wideEye ? baseEh * 1.18 : baseEh;
         const tone = mood === "error" ? "248,113,113" : mood === "sad" ? "190,190,200" : "255,255,255";
         g.shadowColor = `rgba(${tone},${Math.min(0.5, 0.16 + st.level * 0.2 + warmth * 0.14)})`;
         // 光晕不能盖过形状：模糊半径收到眼睛短边的 45% 以内，否则放大之后只剩两团发白的光
         // （实测：77px 的眼睛配 34px 模糊，读起来是两颗蛋，不是一双眼睛）。
-        g.shadowBlur = Math.min(eye.w * k * 0.45, eye.glow * k);
+        g.shadowBlur = Math.min(Math.min(ew, eh) * 0.45, eye.glow * k);
         g.fillStyle = `rgba(${tone},1)`;
         g.strokeStyle = `rgba(${tone},1)`;
 
@@ -452,8 +462,6 @@ export function TusFace({ phase, activity, substate = "idle", emotion = null, ti
           else g.arc(0, -r, r, 0, Math.PI);
           g.stroke();
         } else {
-          const ew = se.w;
-          const eh = Math.max(1, eye.h * k * eye.yScale);
           const rad = Math.min(ew, eh) / 2;
           const jx = eye.jitter ? Math.sin(t * 24) * eye.jitter * k : 0;
           const jy = eye.jitter ? Math.cos(t * 19) * eye.jitter * k : 0;
