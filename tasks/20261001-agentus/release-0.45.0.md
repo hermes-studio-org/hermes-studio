@@ -17,6 +17,6 @@
 
 - Install: `npx hermes-studio@0.45.0` or `npm i -g hermes-studio@0.45.0`.
 - Fork build: unchanged from v0.44.6 (`studio/v0.23.0/merge-20261206-1338`). This release changes the web bundle and the server-side call-settings schema; no fork or gateway rebuild is needed.
-- Applying this release to a running instance requires restarting `:8788` because `packages/server/src/settings.ts` changed. In-flight call slots will be interrupted and resume afterwards. No restart has been performed as part of publishing this release.
+- Applying this release to a running instance requires restarting `:8788` because `packages/server/src/settings.ts` changed. In-flight call slots will be interrupted and resume afterwards. Publishing this release does not itself restart a running instance.
 - Validation: typecheck and full build clean; voice-smoke clean; caption-face 13/13 (including real canvas pixels, persistence, restore-default and a rejected non-boolean setting); call-tail-edit 38/38; stage-face ratio checks green and turn red when the eye fix is reverted. A real browser on an isolated dev instance clicked the caption-face switch on, off and back on, and read the persisted server value back as `true`. Two independent adversarial reviews were run; the incremental recheck after the blocker fixes returned `approve-with-nits` with no remaining blocker or major.
 - Full changelog: https://github.com/hermes-studio-org/hermes-studio/compare/v0.44.6...v0.45.0
