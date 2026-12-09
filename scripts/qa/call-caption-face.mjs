@@ -115,6 +115,8 @@ try {
   check("the call hides the scrollbar so the right edge has no black gutter",
     opened.htmlOverflow === "hidden" && opened.modeWidth >= opened.vw,
     JSON.stringify({ htmlOverflow: opened.htmlOverflow, vw: opened.vw, modeWidth: opened.modeWidth }));
+  const idleGlow = await ev(`(() => { const e = document.querySelector('.call-cc-glow');
+    return e ? getComputedStyle(e, '::before').backgroundImage : ''; })()`);
   await ev(`(() => { const d = window.__asDictation; if (!d) return 0;
     window.__origLevel = d.level; window.__origStart = d.start;
     d.start = async () => true; d.level = () => 0.9; return 1; })()`);
@@ -127,6 +129,12 @@ try {
     started === true && loudEdge.level > idleEdge.level + 0.3 && loudEdge.opacity > idleEdge.opacity
       && loudEdge.size !== idleEdge.size,
     JSON.stringify({ started, idleEdge, loudEdge }));
+  const loudGlow = await ev(`(() => { const e = document.querySelector('.call-cc-glow');
+    return e ? getComputedStyle(e, '::before').backgroundImage : ''; })()`);
+  check("the stage glow is pure white and does not follow the phase tone",
+    !!idleGlow && String(idleGlow).includes("255, 255, 255")
+      && !String(idleGlow).includes("0.509804") && loudGlow === idleGlow,
+    JSON.stringify({ idle: idleGlow, loud: loudGlow }));
   await ev(`(() => { const b = [...document.querySelectorAll('.call-floor')]
     .find((x) => ['结束', '说完了'].includes(x.getAttribute('aria-label') || '')); if (b) b.click();
     const d = window.__asDictation; if (d) { if (window.__origLevel) d.level = window.__origLevel;

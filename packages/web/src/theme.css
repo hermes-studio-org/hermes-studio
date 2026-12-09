@@ -3491,9 +3491,9 @@ html:has(.call-mode)::-webkit-scrollbar { display: none; }
   clip-path: polygon(25% 100%, 75% 100%, 100% 0%, 0% 0%);
   background:
     linear-gradient(to top,
-      color-mix(in srgb, var(--call-tone, #38bdf8) 24%, transparent) 0%,
-      color-mix(in srgb, var(--call-tone, #38bdf8) 12%, transparent) 30%,
-      color-mix(in srgb, var(--call-tone, #38bdf8) 5%, transparent) 65%,
+      rgba(255, 255, 255, 0.24) 0%,
+      rgba(255, 255, 255, 0.12) 30%,
+      rgba(255, 255, 255, 0.05) 65%,
       transparent 100%);
   opacity: 0.9;
 }
