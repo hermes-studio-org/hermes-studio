@@ -214,6 +214,9 @@ try {
       gearX: Math.round(document.querySelector('.call-gear').getBoundingClientRect().x),
       canvas:!!cv, mood:f.getAttribute('data-mood'), px,
       glow: (() => { const g = getComputedStyle(f, '::before');
+        return { bg:g.backgroundImage, mask:g.maskImage, filter:g.filter, width:g.width, height:g.height,
+          bottom:g.bottom, opacity:g.opacity }; })(),
+      bar: (() => { const g = getComputedStyle(f, '::after');
         return { bg:g.backgroundImage, filter:g.filter, width:g.width, height:g.height,
           bottom:g.bottom, opacity:g.opacity }; })() }; })()`);
   let s0 = null;
@@ -229,12 +232,20 @@ try {
     JSON.stringify({faceTop:s0?.faceTop, faceBottom:s0?.faceBottom, ccTop:s0?.ccTop}));
   check("the face is NOT cropped: whole ball and two eyes are drawn", !!s0?.px
     && s0.px.ballW < s0.px.bmpW - 2 && s0.px.ballH < s0.px.bmpH - 2 && s0.px.eyeRuns === 2, JSON.stringify(s0?.px));
-  check("a soft stage glow sits behind the face, larger than the face itself",
-    !!s0 && String(s0.glow?.bg).split("radial-gradient").length === 3
+  check("a horizontal stage light rises from the face bottom, wider than tall",
+    !!s0
+      && String(s0.glow?.bg).includes("linear-gradient")
+      && String(s0.glow?.mask).includes("linear-gradient")
       && String(s0.glow?.filter).includes("blur")
-      && parseFloat(s0.glow?.width) > s0.faceW * 2
-      && parseFloat(s0.glow?.height) > s0.faceH * 2,
-    JSON.stringify(s0?.glow));
+      && parseFloat(s0.glow?.width) > s0.faceW * 1.5
+      && parseFloat(s0.glow?.height) > s0.faceH * 0.5
+      && parseFloat(s0.glow?.width) > parseFloat(s0.glow?.height)
+      && String(s0.bar?.bg).includes("linear-gradient")
+      && String(s0.bar?.filter).includes("blur")
+      && parseFloat(s0.bar?.width) > s0.faceW * 3
+      && parseFloat(s0.bar?.height) <= 20
+      && parseFloat(s0.bar?.width) > parseFloat(s0.bar?.height) * 10,
+    JSON.stringify({wash:s0?.glow, bar:s0?.bar}));
   check("caption face carries the current mood hook", !!s0 && typeof s0.mood === 'string', JSON.stringify(s0));
   // 断点回归：同一份 CSS 变量在 >720px 的桌面尺寸也必须给出同排、同尺寸、8px 间距。
   await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });

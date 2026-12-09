@@ -3474,24 +3474,37 @@ html:has(.call-mode)::-webkit-scrollbar { display: none; }
   border-radius: 50%; overflow: visible;
   opacity: 0.92; pointer-events: none;
 }
-/* 黑脸贴在近黑背景上会糊成一团：在脸后面垫一层从下往上散开的舞台光。
-   光晕用当前相位的 --call-tone，idle 冷灰、说话偏暖，宽度跟着脸一起放大。 */
+/* 黑脸贴在近黑背景上会糊成一团：脸后面垫一条水平的舞台脚灯。
+   ::before 是往上淡出的宽雾，::after 是贴着脸下沿的亮横线——
+   整体横向展开，不是圆形光晕。颜色跟当前相位的 --call-tone 走。 */
 .call-cc-face::before {
   content: "";
   position: absolute; z-index: -1;
-  left: 50%; bottom: -18%;
-  width: 280%; height: 260%;
+  left: 50%; bottom: 8%;
+  width: min(max(380%, 200px), 820px); height: min(max(100%, 80px), 220px);
   transform: translateX(-50%);
-  border-radius: 50%;
   background:
-    radial-gradient(ellipse 48% 38% at 50% 92%,
-      color-mix(in srgb, var(--call-tone, #38bdf8) 42%, transparent) 0%,
-      color-mix(in srgb, var(--call-tone, #38bdf8) 18%, transparent) 42%,
-      transparent 74%),
-    radial-gradient(ellipse 74% 60% at 50% 100%,
-      color-mix(in srgb, var(--call-tone, #38bdf8) 16%, transparent) 0%,
-      transparent 70%);
-  filter: blur(12px);
+    linear-gradient(to top,
+      color-mix(in srgb, var(--call-tone, #38bdf8) 18%, transparent) 0%,
+      color-mix(in srgb, var(--call-tone, #38bdf8) 8%, transparent) 40%,
+      transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0%, #000 20%, #000 80%, transparent 100%);
+  filter: blur(18px);
+  opacity: 0.95;
+  pointer-events: none;
+}
+.call-cc-face::after {
+  content: "";
+  position: absolute; z-index: -1;
+  left: 50%; bottom: 8%;
+  width: min(max(520%, 220px), 920px); height: 10px;
+  transform: translateX(-50%);
+  background:
+    linear-gradient(to right, transparent 0%,
+      color-mix(in srgb, var(--call-tone, #38bdf8) 75%, transparent) 18%,
+      color-mix(in srgb, var(--call-tone, #38bdf8) 75%, transparent) 82%,
+      transparent 100%);
+  filter: blur(7px);
   opacity: 0.95;
   pointer-events: none;
 }
