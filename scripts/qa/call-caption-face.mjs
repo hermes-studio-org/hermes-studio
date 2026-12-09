@@ -76,6 +76,9 @@ try {
   if (!(await waitFor(`document.querySelector('.call-mode') ? 1 : 0`, 12000))) throw new Error("call overlay never opened");
   const opened = await ev(`(() => { const m = document.querySelector('.call-mode');
     return { phase: m?.dataset.phase, caption: m?.dataset.caption, panel: !!document.querySelector('.call-cc'),
+      htmlOverflow: getComputedStyle(document.documentElement).overflow,
+      clientWidth: document.documentElement.clientWidth, vw: innerWidth,
+      modeWidth: m ? Math.round(m.getBoundingClientRect().width) : 0,
       glow: m ? getComputedStyle(m, '::before').backgroundImage : '',
       base: m ? getComputedStyle(m).backgroundImage : '',
       haloLevel: m ? Number(getComputedStyle(m).getPropertyValue('--call-halo-level')) || 0 : 0,
@@ -87,23 +90,31 @@ try {
   const EDGE = () => ev(`(() => { const m = document.querySelector('.call-mode');
     const cs = getComputedStyle(m, '::before');
     return { level: Number(getComputedStyle(m).getPropertyValue('--call-halo-level')) || 0,
-      opacity: Number(cs.opacity) || 0, size: cs.backgroundSize, shadow: cs.boxShadow }; })()`);
+      opacity: Number(cs.opacity) || 0, size: cs.backgroundSize, shadow: cs.boxShadow,
+      blend: cs.backgroundBlendMode, mask: cs.maskImage, maskComposite: cs.maskComposite }; })()`);
   await sleep(350);                 // let the first rAF frame publish the level
   const idleEdge = await EDGE();
-  check("the glow is four straight edges, not an ellipse",
+  check("the glow is four edge gradients blended lighten, not an ellipse",
     opened.base === "none" && String(opened.glow).split("linear-gradient").length === 5
-      && !String(opened.glow).includes("radial-gradient"), String(opened.glow).slice(0, 120));
+      && !String(opened.glow).includes("radial-gradient")
+      && String(idleEdge.blend).split(",").every((x) => x.trim() === "lighten"),
+    String(opened.glow).slice(0, 120));
   check("no ball is painted behind the transcript",
     Number(opened.canvasOpacity) === 0, String(opened.canvasOpacity));
   check("idle edge band is wide and breathing",
     idleEdge.level > 0 && idleEdge.level < 0.25 && idleEdge.opacity > 0.7 && idleEdge.opacity < 0.85, JSON.stringify(idleEdge));
   const haloSizes = String(idleEdge.size).split(", ");
-  check("corners get one band only, and the band is twice as wide",
-    haloSizes.length === 4
-      && haloSizes[0].startsWith("calc(100% - ") && haloSizes[1].startsWith("calc(100% - ")
+  check("corners take the max of the edges, not a darker overlap or a stitched seam",
+    haloSizes.length === 4 && haloSizes[0].startsWith("100% ") && haloSizes[1].startsWith("100% ")
       && haloSizes[2].endsWith(" 100%") && haloSizes[3].endsWith(" 100%")
       && parseFloat(haloSizes[0].split(" ").pop()) >= 36
       && parseFloat(haloSizes[2]) >= 28, idleEdge.size);
+  check("four corners are masked back to the ordinary edge brightness",
+    String(idleEdge.mask).split("radial-gradient").length === 5
+      && String(idleEdge.maskComposite).split(",").every((x) => x.trim() === "intersect"), JSON.stringify({ maskComposite: idleEdge.maskComposite, mask: String(idleEdge.mask).slice(0, 120) }));
+  check("the call hides the scrollbar so the right edge has no black gutter",
+    opened.htmlOverflow === "hidden" && opened.modeWidth >= opened.vw,
+    JSON.stringify({ htmlOverflow: opened.htmlOverflow, vw: opened.vw, modeWidth: opened.modeWidth }));
   await ev(`(() => { const d = window.__asDictation; if (!d) return 0;
     window.__origLevel = d.level; window.__origStart = d.start;
     d.start = async () => true; d.level = () => 0.9; return 1; })()`);
