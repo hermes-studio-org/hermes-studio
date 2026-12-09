@@ -102,6 +102,42 @@ check("…with a short 再显示 5 条 label (not 展开其余 N 条)", /再显�
 check("…and the count badge reports the whole group", collapsed.count.startsWith(String(N)), JSON.stringify(collapsed.count));
 check("…newest-first", collapsed.rows.join(",") === expected(5).join(","), JSON.stringify(collapsed.rows));
 
+// --- a folded group must not keep the incremental affordance ----------------------------------
+// The group head and the 再显示 row live in the same .rail-group. Folding the head hid the body
+// but left the button behind (operator report), so assert BOTH the empty body and no affordance.
+const folded = await ev(`(async () => {
+  const pick = () => {
+    const root = document.querySelector('#rail-workspaces');
+    return [...(root?.querySelectorAll('.rail-group') ?? [])].find((x) =>
+      x.querySelector('.rail-group-head')?.dataset.workspace === ${JSON.stringify(DIR)});
+  };
+  const g = pick(); if (!g) return { missing: true };
+  g.querySelector('.rail-group-head').click();
+  await new Promise((r) => setTimeout(r, 500));
+  const f = pick();
+  return {
+    expanded: f?.querySelector('.rail-group-head')?.getAttribute('aria-expanded') ?? '',
+    body: !!f?.querySelector('.rail-group-body'),
+    more: !!f?.querySelector('.rail-more'),
+    moreRow: !!f?.querySelector('.rail-more-row'),
+    moreText: f?.querySelector('.rail-more')?.textContent?.trim() ?? '',
+  };
+})()`);
+check("a folded group shows no 再显示 affordance (not even an empty slot)",
+  folded.expanded === "false" && !folded.body && !folded.more && !folded.moreRow, JSON.stringify(folded));
+// reopen so every later assertion measures the expanded progression
+await ev(`(async () => {
+  const root = document.querySelector('#rail-workspaces');
+  const g = [...(root?.querySelectorAll('.rail-group') ?? [])].find((x) =>
+    x.querySelector('.rail-group-head')?.dataset.workspace === ${JSON.stringify(DIR)});
+  g?.querySelector('.rail-group-head')?.click();
+  await new Promise((r) => setTimeout(r, 500));
+  return true;
+})()`);
+const reopened = await readGroup(DIR);
+check("…reopening restores the five-row window and its affordance",
+  reopened.rows.length === 5 && /再显示\s*5\s*条/.test(reopened.more), JSON.stringify(reopened));
+
 // --- four clicks: 5 → 10 → 20 → 40 → 45 -------------------------------------------------------
 const steps = [];
 for (let i = 0; i < 4; i++) steps.push(await clickMore(DIR));
