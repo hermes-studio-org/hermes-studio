@@ -1,5 +1,5 @@
 // 字幕视图小脸契约（真浏览器 red/green，手机 390×844）：
-//  1. 小脸在画面上方水平居中，尺寸默认跟字幕键一致（最小 100%），设置里可放大到 200%；
+//  1. 小脸在画面上方水平居中，尺寸默认跟字幕键一致（最小 100%），设置里可放大到 500%；
 //  2. 关掉设置后节点消失且字幕键/设置键 x 坐标不变，服务端持久化、恢复默认、非法值 400 仍成立；
 //  3. 舞台视图不挂小脸，canvas 像素完整（球 + 两眼）。
 //   node scripts/qa/call-caption-face.mjs
@@ -193,16 +193,29 @@ try {
       px={bmpW:w,bmpH:h,ballW:x1-x0+1,ballH:y1-y0+1,eyeRuns:runs.length}; }
     const overlapX = Math.max(0, Math.min(a.right, br.right) - Math.max(a.left, br.left));
     const overlapY = Math.max(0, Math.min(a.bottom, br.bottom) - Math.max(a.top, br.top));
+    const gr = document.querySelector('.call-gear')?.getBoundingClientRect();
+    const circleClear = (() => {
+      const cx = a.left + a.width / 2, cy = a.top + a.height / 2, r = a.width / 2;
+      return [br, gr].every((q) => {
+        if (!q) return true;
+        const nx = Math.max(q.left, Math.min(cx, q.right));
+        const ny = Math.max(q.top, Math.min(cy, q.bottom));
+        return Math.hypot(cx - nx, cy - ny) >= r - 1;
+      });
+    })();
     return { faceW:Math.round(a.width), faceH:Math.round(a.height),
       btnW:Math.round(br.width), btnH:Math.round(br.height),
       dy:Math.round((a.top + a.height/2) - (br.top + br.height/2)),
-      gap:Math.round(br.left - a.right), overlap:Math.round(overlapX * overlapY),
+      gap:Math.round(br.left - a.right), overlap:Math.round(overlapX * overlapY), circleClear,
       faceCenterX:Math.round(a.left + a.width/2), viewCenterX:Math.round(window.innerWidth/2),
       faceTop:Math.round(a.top), faceBottom:Math.round(a.bottom),
       ccTop:cc ? Math.round(cc.top) : null,
       btnX:Math.round(br.x), btnY:Math.round(br.y),
       gearX: Math.round(document.querySelector('.call-gear').getBoundingClientRect().x),
-      canvas:!!cv, mood:f.getAttribute('data-mood'), px }; })()`);
+      canvas:!!cv, mood:f.getAttribute('data-mood'), px,
+      glow: (() => { const g = getComputedStyle(f, '::before');
+        return { bg:g.backgroundImage, filter:g.filter, width:g.width, height:g.height,
+          bottom:g.bottom, opacity:g.opacity }; })() }; })()`);
   let s0 = null;
   for (let i=0;i<8;i++) { const s=await shape(); if (s?.px?.ballW>8 && s.px.eyeRuns>=2) { s0=s; break; } await sleep(150); }
   s0 = s0 ?? await shape();
@@ -216,6 +229,12 @@ try {
     JSON.stringify({faceTop:s0?.faceTop, faceBottom:s0?.faceBottom, ccTop:s0?.ccTop}));
   check("the face is NOT cropped: whole ball and two eyes are drawn", !!s0?.px
     && s0.px.ballW < s0.px.bmpW - 2 && s0.px.ballH < s0.px.bmpH - 2 && s0.px.eyeRuns === 2, JSON.stringify(s0?.px));
+  check("a soft stage glow sits behind the face, larger than the face itself",
+    !!s0 && String(s0.glow?.bg).split("radial-gradient").length === 3
+      && String(s0.glow?.filter).includes("blur")
+      && parseFloat(s0.glow?.width) > s0.faceW * 2
+      && parseFloat(s0.glow?.height) > s0.faceH * 2,
+    JSON.stringify(s0?.glow));
   check("caption face carries the current mood hook", !!s0 && typeof s0.mood === 'string', JSON.stringify(s0));
   // 断点回归：同一份 CSS 变量在 >720px 的桌面尺寸也必须给出同排、同尺寸、8px 间距。
   await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -248,16 +267,21 @@ try {
     (await ev(`(async()=>{const r=await fetch('/api/settings');const j=await r.json();return Number(j.call?.captionFaceScale)})()`)) === 150);
   fs.mkdirSync(SHOTS, { recursive: true });
   fs.writeFileSync(`${SHOTS}/call-caption-face-size-150.png`, Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64"));
-  await setRange('input[aria-label="字幕表情大小"]', 200);
-  await sleep(500);
-  const sized200 = await shape();
-  check("200% caps the face at 2x the button and keeps it centred", !!sized200
-    && Math.abs(sized200.faceH - Math.round(sized200.btnH * 2)) <= 2
-    && Math.abs(sized200.faceCenterX - sized200.viewCenterX) <= 2
-    && sized200.overlap === 0
-    && sized200.faceTop === 14 && typeof sized200.ccTop === 'number' && sized200.ccTop >= sized200.faceBottom + 4,
-    JSON.stringify({faceH:sized200?.faceH, btnH:sized200?.btnH, faceTop:sized200?.faceTop, faceBottom:sized200?.faceBottom, ccTop:sized200?.ccTop}));
-  fs.writeFileSync(`${SHOTS}/call-caption-face-size-200.png`, Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64"));
+  await setRange('input[aria-label="字幕表情大小"]', 500);
+  await sleep(600);
+  const sized500 = await shape();
+  check("500% caps the face at 5x the button and keeps it centred",
+    !!sized500
+    && Math.abs(sized500.faceH - Math.round(sized500.btnH * 5)) <= 2
+    && Math.abs(sized500.faceCenterX - sized500.viewCenterX) <= 2
+    && sized500.circleClear === true
+    && sized500.faceTop === 14 && typeof sized500.ccTop === 'number' && sized500.ccTop >= sized500.faceBottom + 4,
+    JSON.stringify({faceH:sized500?.faceH, btnH:sized500?.btnH, faceTop:sized500?.faceTop, faceBottom:sized500?.faceBottom, ccTop:sized500?.ccTop, circleClear:sized500?.circleClear}));
+  await ev(`document.querySelector('.call-sheet-x')?.click(), 1`);
+  await sleep(350);
+  fs.writeFileSync(`${SHOTS}/call-caption-face-size-500.png`, Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64"));
+  await ev(`document.querySelector('button[aria-label="通话设置"]')?.click(), 1`);
+  await waitFor(`document.querySelector('.call-sheet') ? 1 : 0`, 6000);
   await setRange('input[aria-label="字幕表情大小"]', 100);
   await sleep(400);
   await ev(`(document.querySelector('input[aria-label="字幕里显示表情"]').click(), 1)`);
@@ -294,8 +318,8 @@ try {
   check("恢复默认 puts the caption face back on", await ev(`Boolean(document.querySelector('.call-cc-face'))`));
   const bad = await ev(`(async()=>{const r=await fetch('/api/settings',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({call:{captionFace:'yes'}})});return r.status})()`);
   check("the server rejects a non-boolean captionFace", bad === 400, String(bad));
-  const badScale = await ev(`(async()=>{const r=await fetch('/api/settings',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({call:{captionFaceScale:250}})});return r.status})()`);
-  check("the server rejects a caption-face size outside 100–200", badScale === 400, String(badScale));
+  const badScale = await ev(`(async()=>{const r=await fetch('/api/settings',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({call:{captionFaceScale:550}})});return r.status})()`);
+  check("the server rejects a caption-face size outside 100–500", badScale === 400, String(badScale));
 } catch (e) {
   fail++;
   console.log(`FAIL  harness error: ${e?.message ?? e}`);

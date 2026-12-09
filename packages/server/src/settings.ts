@@ -495,7 +495,7 @@ export const CALL_RANGE: Record<CallNumeric, [number, number]> = {
   bargeMs: [100, 1000],
   silenceMs: [400, 4000],
   minChars: [1, 20],
-  captionFaceScale: [100, 200],
+  captionFaceScale: [100, 500],
 };
 
 export interface Settings {

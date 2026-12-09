@@ -3463,7 +3463,7 @@ html:has(.call-mode)::-webkit-scrollbar { display: none; }
    surfaces it was drawn on are the app's paper panels: over the frosted ball those read as
    blocks of the wrong colour. Only colour and spacing change here — never the structure, never
    a second renderer. */
-/* 字幕视图的小脸：顶边固定在画面上方，尺寸以右上角字幕键为基准，可在设置里 100%–200% 放大。
+/* 字幕视图的小脸：顶边固定在画面上方，尺寸以右上角字幕键为基准，可在设置里 100%–500% 放大。
    缩放变量住在 .call-mode 上，下面的字幕面板按多出来的高度一起下移；绝对定位不占流。 */
 .call-cc-face {
   position: absolute; z-index: 3;
@@ -3471,8 +3471,29 @@ html:has(.call-mode)::-webkit-scrollbar { display: none; }
   left: 50%; transform: translateX(-50%);
   width: calc(var(--call-top-btn-size) * var(--call-cc-face-scale));
   height: calc(var(--call-top-btn-size) * var(--call-cc-face-scale));
-  border-radius: 50%; overflow: hidden;
+  border-radius: 50%; overflow: visible;
   opacity: 0.92; pointer-events: none;
+}
+/* 黑脸贴在近黑背景上会糊成一团：在脸后面垫一层从下往上散开的舞台光。
+   光晕用当前相位的 --call-tone，idle 冷灰、说话偏暖，宽度跟着脸一起放大。 */
+.call-cc-face::before {
+  content: "";
+  position: absolute; z-index: -1;
+  left: 50%; bottom: -18%;
+  width: 280%; height: 260%;
+  transform: translateX(-50%);
+  border-radius: 50%;
+  background:
+    radial-gradient(ellipse 48% 38% at 50% 92%,
+      color-mix(in srgb, var(--call-tone, #38bdf8) 42%, transparent) 0%,
+      color-mix(in srgb, var(--call-tone, #38bdf8) 18%, transparent) 42%,
+      transparent 74%),
+    radial-gradient(ellipse 74% 60% at 50% 100%,
+      color-mix(in srgb, var(--call-tone, #38bdf8) 16%, transparent) 0%,
+      transparent 70%);
+  filter: blur(12px);
+  opacity: 0.95;
+  pointer-events: none;
 }
 .call-cc-face .tus-face-canvas { width: 100%; height: 100%; flex: 0 0 auto; }
 .call-cc-inner { display: flex; flex-direction: column; }
