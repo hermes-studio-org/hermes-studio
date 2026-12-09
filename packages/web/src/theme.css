@@ -3491,7 +3491,7 @@ html:has(.call-mode)::-webkit-scrollbar { display: none; }
   clip-path: polygon(35% 100%, 65% 100%, 100% 0%, 0% 0%);
   background:
     linear-gradient(to top,
-      rgba(255, 255, 255, 0.24) 0%,
+      rgba(255, 255, 255, 0.14) 0%,
       rgba(255, 255, 255, 0.12) 30%,
       rgba(255, 255, 255, 0.05) 65%,
       transparent 100%);

@@ -133,6 +133,8 @@ try {
     return e ? getComputedStyle(e, '::before').backgroundImage : ''; })()`);
   check("the stage glow is pure white and does not follow the phase tone",
     !!idleGlow && String(idleGlow).includes("255, 255, 255")
+      && String(idleGlow).includes("rgba(255, 255, 255, 0.14) 0%")
+      && String(idleGlow).includes("rgba(255, 255, 255, 0.12) 30%")
       && !String(idleGlow).includes("0.509804") && loudGlow === idleGlow,
     JSON.stringify({ idle: idleGlow, loud: loudGlow }));
   await ev(`(() => { const b = [...document.querySelectorAll('.call-floor')]
