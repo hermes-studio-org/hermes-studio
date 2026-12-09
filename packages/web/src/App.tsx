@@ -1531,7 +1531,7 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
             {(() => {
               const open = moreLimit !== 0;
               const canGrow = hidden > 0 && moreLimit >= 0 && moreLimit < RAIL_LIMIT_MAX;
-              if (needle || (!canGrow && !open)) return null;
+              if (!isOpen || needle || (!canGrow && !open)) return null;
               return (
                 <div className="rail-more-row">
                   <button
