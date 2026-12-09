@@ -85,7 +85,7 @@ export const CALL_RANGE: Record<CallKnobKey, [number, number]> = {
   bargeMs: [100, 1000],
   silenceMs: [400, 4000],
   minChars: [1, 20],
-  captionFaceScale: [100, 200],
+  captionFaceScale: [100, 500],
 };
 
 /** One row per knob: the panel renders straight off this, so a new knob is one entry. */

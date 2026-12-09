@@ -2278,6 +2278,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
           className="call-cc-face"
           data-mood={faceMood ?? faceEmotion ?? "neutral"}
         >
+          <span className="call-cc-glow" aria-hidden="true" />
           <TusFace
             phase={phase}
             activity={faceActivity}
@@ -2658,15 +2659,15 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
                 </span>
                 <input
                   type="range"
-                  min={100}
-                  max={200}
+                  min={CALL_RANGE.captionFaceScale[0]}
+                  max={CALL_RANGE.captionFaceScale[1]}
                   step={10}
                   value={cfg.captionFaceScale}
                   onChange={(e) => applyCfg({ captionFaceScale: Number(e.target.value) })}
                   aria-label="字幕表情大小"
                 />
                 <span className="call-knob-hint">
-                  100% 就是跟字幕按钮同大（最小）；调大只放大字幕视图这张小脸，舞台大表情不变。
+                  100% 就是跟字幕按钮同大（最小），最高 500%；调大只放大字幕视图这张小脸，舞台大表情不变。
                 </span>
               </label>
             ) : null}
