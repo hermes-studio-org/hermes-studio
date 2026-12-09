@@ -95,8 +95,15 @@ try {
       && !String(opened.glow).includes("radial-gradient"), String(opened.glow).slice(0, 120));
   check("no ball is painted behind the transcript",
     Number(opened.canvasOpacity) === 0, String(opened.canvasOpacity));
-  check("idle edge band is thin and breathing",
+  check("idle edge band is wide and breathing",
     idleEdge.level > 0 && idleEdge.level < 0.25 && idleEdge.opacity > 0.7 && idleEdge.opacity < 0.85, JSON.stringify(idleEdge));
+  const haloSizes = String(idleEdge.size).split(", ");
+  check("corners get one band only, and the band is twice as wide",
+    haloSizes.length === 4
+      && haloSizes[0].startsWith("calc(100% - ") && haloSizes[1].startsWith("calc(100% - ")
+      && haloSizes[2].endsWith(" 100%") && haloSizes[3].endsWith(" 100%")
+      && parseFloat(haloSizes[0].split(" ").pop()) >= 36
+      && parseFloat(haloSizes[2]) >= 28, idleEdge.size);
   await ev(`(() => { const d = window.__asDictation; if (!d) return 0;
     window.__origLevel = d.level; window.__origStart = d.start;
     d.start = async () => true; d.level = () => 0.9; return 1; })()`);

@@ -3375,23 +3375,23 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
 /* 字幕视图的光晕是屏幕这个长方形的四条边，不是椭圆。电平上来时变宽、往里散射。 */
 .call-mode[data-caption="true"]::before {
   z-index: 1;
+  --halo-side: calc(28px + var(--call-halo-level, 0) * 56px);
+  --halo-band: calc(36px + var(--call-halo-level, 0) * 60px);
   opacity: calc(0.72 + var(--call-halo-level, 0) * 0.28);
+  /* 上下两条只在左右两条之间铺，四个角只归左右管 —— 不会叠成深角。 */
   background:
     linear-gradient(to bottom,
       color-mix(in srgb, var(--call-tone, #38bdf8) 68%, transparent) 0%, transparent 100%)
-      top / 100% calc(18px + var(--call-halo-level, 0) * 30px) no-repeat,
+      left var(--halo-side) top / calc(100% - var(--halo-side) - var(--halo-side)) var(--halo-band) no-repeat,
     linear-gradient(to top,
       color-mix(in srgb, var(--call-tone, #38bdf8) 68%, transparent) 0%, transparent 100%)
-      bottom / 100% calc(18px + var(--call-halo-level, 0) * 30px) no-repeat,
+      left var(--halo-side) bottom / calc(100% - var(--halo-side) - var(--halo-side)) var(--halo-band) no-repeat,
     linear-gradient(to right,
-      color-mix(in srgb, var(--call-tone, #38bdf8) 62%, transparent) 0%, transparent 100%)
-      left / calc(14px + var(--call-halo-level, 0) * 28px) 100% no-repeat,
+      color-mix(in srgb, var(--call-tone, #38bdf8) 68%, transparent) 0%, transparent 100%)
+      left top / var(--halo-side) 100% no-repeat,
     linear-gradient(to left,
-      color-mix(in srgb, var(--call-tone, #38bdf8) 62%, transparent) 0%, transparent 100%)
-      right / calc(14px + var(--call-halo-level, 0) * 28px) 100% no-repeat;
-  box-shadow: inset 0 0 calc(18px + var(--call-halo-level, 0) * 46px)
-    color-mix(in srgb, var(--call-tone, #38bdf8) 24%, transparent);
-  transition: background 120ms linear, box-shadow 120ms linear, opacity 120ms linear;
+      color-mix(in srgb, var(--call-tone, #38bdf8) 68%, transparent) 0%, transparent 100%)
+      right top / var(--halo-side) 100% no-repeat;
 }
 /* no stage header here: the panel's own toolbar carries the phase and the interrupt switch */
 /* The mic waveform stays visible in the transcript view: the operator reads the captions while
