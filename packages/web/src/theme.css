@@ -3375,22 +3375,22 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
 /* 字幕视图的光晕是屏幕这个长方形的四条边，不是椭圆。电平上来时变宽、往里散射。 */
 .call-mode[data-caption="true"]::before {
   z-index: 1;
-  opacity: calc(0.55 + var(--call-halo-level, 0) * 0.45);
+  opacity: calc(0.72 + var(--call-halo-level, 0) * 0.28);
   background:
     linear-gradient(to bottom,
-      color-mix(in srgb, var(--call-tone, #38bdf8) 34%, transparent) 0%, transparent 100%)
-      top / 100% calc(20px + var(--call-halo-level) * 30px) no-repeat,
+      color-mix(in srgb, var(--call-tone, #38bdf8) 68%, transparent) 0%, transparent 100%)
+      top / 100% calc(18px + var(--call-halo-level, 0) * 30px) no-repeat,
     linear-gradient(to top,
-      color-mix(in srgb, var(--call-tone, #38bdf8) 34%, transparent) 0%, transparent 100%)
-      bottom / 100% calc(20px + var(--call-halo-level) * 30px) no-repeat,
+      color-mix(in srgb, var(--call-tone, #38bdf8) 68%, transparent) 0%, transparent 100%)
+      bottom / 100% calc(18px + var(--call-halo-level, 0) * 30px) no-repeat,
     linear-gradient(to right,
-      color-mix(in srgb, var(--call-tone, #38bdf8) 30%, transparent) 0%, transparent 100%)
-      left / calc(16px + var(--call-halo-level) * 26px) 100% no-repeat,
+      color-mix(in srgb, var(--call-tone, #38bdf8) 62%, transparent) 0%, transparent 100%)
+      left / calc(14px + var(--call-halo-level, 0) * 28px) 100% no-repeat,
     linear-gradient(to left,
-      color-mix(in srgb, var(--call-tone, #38bdf8) 30%, transparent) 0%, transparent 100%)
-      right / calc(16px + var(--call-halo-level) * 26px) 100% no-repeat;
-  box-shadow: inset 0 0 calc(18px + var(--call-halo-level) * 46px)
-    color-mix(in srgb, var(--call-tone, #38bdf8) 16%, transparent);
+      color-mix(in srgb, var(--call-tone, #38bdf8) 62%, transparent) 0%, transparent 100%)
+      right / calc(14px + var(--call-halo-level, 0) * 28px) 100% no-repeat;
+  box-shadow: inset 0 0 calc(18px + var(--call-halo-level, 0) * 46px)
+    color-mix(in srgb, var(--call-tone, #38bdf8) 24%, transparent);
   transition: background 120ms linear, box-shadow 120ms linear, opacity 120ms linear;
 }
 /* no stage header here: the panel's own toolbar carries the phase and the interrupt switch */

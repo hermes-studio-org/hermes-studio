@@ -96,7 +96,7 @@ try {
   check("no ball is painted behind the transcript",
     Number(opened.canvasOpacity) === 0, String(opened.canvasOpacity));
   check("idle edge band is thin and breathing",
-    idleEdge.level > 0 && idleEdge.level < 0.25 && idleEdge.opacity < 0.7, JSON.stringify(idleEdge));
+    idleEdge.level > 0 && idleEdge.level < 0.25 && idleEdge.opacity > 0.7 && idleEdge.opacity < 0.85, JSON.stringify(idleEdge));
   await ev(`(() => { const d = window.__asDictation; if (!d) return 0;
     window.__origLevel = d.level; window.__origStart = d.start;
     d.start = async () => true; d.level = () => 0.9; return 1; })()`);
