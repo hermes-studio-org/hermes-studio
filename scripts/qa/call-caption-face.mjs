@@ -213,12 +213,11 @@ try {
       btnX:Math.round(br.x), btnY:Math.round(br.y),
       gearX: Math.round(document.querySelector('.call-gear').getBoundingClientRect().x),
       canvas:!!cv, mood:f.getAttribute('data-mood'), px,
-      glow: (() => { const g = getComputedStyle(f, '::before');
-        return { bg:g.backgroundImage, mask:g.maskImage, filter:g.filter, width:g.width, height:g.height,
-          bottom:g.bottom, opacity:g.opacity }; })(),
-      bar: (() => { const g = getComputedStyle(f, '::after');
-        return { bg:g.backgroundImage, filter:g.filter, width:g.width, height:g.height,
-          bottom:g.bottom, opacity:g.opacity }; })() }; })()`);
+      glow: (() => { const e = document.querySelector('.call-cc-glow');
+        if (!e) return null;
+        const g = getComputedStyle(e), p = getComputedStyle(e, '::before');
+        return { bg:p.backgroundImage, clip:p.clipPath, filter:g.filter, width:g.width, height:g.height,
+          bottom:g.bottom, opacity:p.opacity }; })() }; })()`);
   let s0 = null;
   for (let i=0;i<8;i++) { const s=await shape(); if (s?.px?.ballW>8 && s.px.eyeRuns>=2) { s0=s; break; } await sleep(150); }
   s0 = s0 ?? await shape();
@@ -232,20 +231,16 @@ try {
     JSON.stringify({faceTop:s0?.faceTop, faceBottom:s0?.faceBottom, ccTop:s0?.ccTop}));
   check("the face is NOT cropped: whole ball and two eyes are drawn", !!s0?.px
     && s0.px.ballW < s0.px.bmpW - 2 && s0.px.ballH < s0.px.bmpH - 2 && s0.px.eyeRuns === 2, JSON.stringify(s0?.px));
-  check("a horizontal stage light rises from the face bottom, wider than tall",
+  check("a dim inverted-trapezoid stage light covers the face, narrow at the bottom",
     !!s0
       && String(s0.glow?.bg).includes("linear-gradient")
-      && String(s0.glow?.mask).includes("linear-gradient")
+      && String(s0.glow?.clip).includes("polygon")
       && String(s0.glow?.filter).includes("blur")
-      && parseFloat(s0.glow?.width) > s0.faceW * 1.5
-      && parseFloat(s0.glow?.height) > s0.faceH * 0.5
-      && parseFloat(s0.glow?.width) > parseFloat(s0.glow?.height)
-      && String(s0.bar?.bg).includes("linear-gradient")
-      && String(s0.bar?.filter).includes("blur")
-      && parseFloat(s0.bar?.width) > s0.faceW * 3
-      && parseFloat(s0.bar?.height) <= 20
-      && parseFloat(s0.bar?.width) > parseFloat(s0.bar?.height) * 10,
-    JSON.stringify({wash:s0?.glow, bar:s0?.bar}));
+      && parseFloat(s0.glow?.width) > s0.faceW * 1.9
+      && parseFloat(s0.glow?.width) < s0.faceW * 2.1
+      && parseFloat(s0.glow?.height) > s0.faceH * 1.3
+      && parseFloat(s0.glow?.width) > parseFloat(s0.glow?.height),
+    JSON.stringify(s0?.glow));
   check("caption face carries the current mood hook", !!s0 && typeof s0.mood === 'string', JSON.stringify(s0));
   // 断点回归：同一份 CSS 变量在 >720px 的桌面尺寸也必须给出同排、同尺寸、8px 间距。
   await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });

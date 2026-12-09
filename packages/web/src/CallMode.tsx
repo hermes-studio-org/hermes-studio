@@ -2278,6 +2278,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
           className="call-cc-face"
           data-mood={faceMood ?? faceEmotion ?? "neutral"}
         >
+          <span className="call-cc-glow" aria-hidden="true" />
           <TusFace
             phase={phase}
             activity={faceActivity}

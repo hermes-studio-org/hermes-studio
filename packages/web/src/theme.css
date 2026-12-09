@@ -3474,39 +3474,28 @@ html:has(.call-mode)::-webkit-scrollbar { display: none; }
   border-radius: 50%; overflow: visible;
   opacity: 0.92; pointer-events: none;
 }
-/* 黑脸贴在近黑背景上会糊成一团：脸后面垫一条水平的舞台脚灯。
-   ::before 是往上淡出的宽雾，::after 是贴着脸下沿的亮横线——
-   整体横向展开，不是圆形光晕。颜色跟当前相位的 --call-tone 走。 */
-.call-cc-face::before {
-  content: "";
+/* 黑脸贴在近黑背景上会糊成一团：脸后面垫一层倒梯形的舞台散射光。
+   底边只有脸宽，向上逐渐变宽、变暗，罩住整张脸；不是长亮条，也不是圆形光晕。
+   模糊放在外层、梯形放在里层，斜边才会散开而不是被 clip 切成硬边。 */
+.call-cc-glow {
   position: absolute; z-index: -1;
-  left: 50%; bottom: 8%;
-  width: min(max(380%, 200px), 820px); height: min(max(100%, 80px), 220px);
+  left: 50%; bottom: 0;
+  width: 200%; height: 145%;
   transform: translateX(-50%);
-  background:
-    linear-gradient(to top,
-      color-mix(in srgb, var(--call-tone, #38bdf8) 18%, transparent) 0%,
-      color-mix(in srgb, var(--call-tone, #38bdf8) 8%, transparent) 40%,
-      transparent 100%);
-  mask-image: linear-gradient(to right, transparent 0%, #000 20%, #000 80%, transparent 100%);
-  filter: blur(18px);
-  opacity: 0.95;
+  filter: blur(16px);
   pointer-events: none;
 }
-.call-cc-face::after {
+.call-cc-glow::before {
   content: "";
-  position: absolute; z-index: -1;
-  left: 50%; bottom: 8%;
-  width: min(max(520%, 220px), 920px); height: 10px;
-  transform: translateX(-50%);
+  position: absolute; inset: 0;
+  clip-path: polygon(25% 100%, 75% 100%, 100% 0%, 0% 0%);
   background:
-    linear-gradient(to right, transparent 0%,
-      color-mix(in srgb, var(--call-tone, #38bdf8) 75%, transparent) 18%,
-      color-mix(in srgb, var(--call-tone, #38bdf8) 75%, transparent) 82%,
+    linear-gradient(to top,
+      color-mix(in srgb, var(--call-tone, #38bdf8) 24%, transparent) 0%,
+      color-mix(in srgb, var(--call-tone, #38bdf8) 12%, transparent) 30%,
+      color-mix(in srgb, var(--call-tone, #38bdf8) 5%, transparent) 65%,
       transparent 100%);
-  filter: blur(7px);
-  opacity: 0.95;
-  pointer-events: none;
+  opacity: 0.9;
 }
 .call-cc-face .tus-face-canvas { width: 100%; height: 100%; flex: 0 0 auto; }
 .call-cc-inner { display: flex; flex-direction: column; }
