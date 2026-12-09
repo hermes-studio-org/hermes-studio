@@ -214,7 +214,7 @@ export const CALL_DEFAULT: CallSettings = {
      「摇摇」 is the word the operator actually said; "hi, Tus" is the retired shipped phrase and
      only survives as a legacy value to migrate (both here and in the web normalizeCall). */
   wakePhrase: "摇摇",
-  caption: false,
+  caption: true,
   captionFace: true,
   captionFaceScale: 100,
 };
@@ -474,8 +474,8 @@ function callAtShippedDefaults(r: Record<string, unknown>): boolean {
   // by hand after the new default is indistinguishable — it gets the default back once.)
   const wakeShipped = r.wakePhrase === undefined || r.wakePhrase === CALL_DEFAULT.wakePhrase
     || r.wakePhrase === "hi, Tus" || r.wakePhrase === "";
-  // 字幕是一个真选择：一整段其它旋钮都在出厂值、只有 caption=true 的行不能被当成"没人碰过"重置掉。
-  const captionShipped = r.caption === undefined || typeof r.caption !== "boolean" || r.caption === false;
+  // 字幕是一个真选择：一整段其它旋钮都在出厂值、只有 caption=false 的行不能被当成"没人碰过"重置掉。
+  const captionShipped = r.caption === undefined || typeof r.caption !== "boolean" || r.caption === CALL_DEFAULT.caption;
   const captionFaceShipped = r.captionFace === undefined || typeof r.captionFace !== "boolean" || r.captionFace === true;
   const captionFaceScaleShipped = r.captionFaceScale === undefined || Number(r.captionFaceScale) === CALL_DEFAULT.captionFaceScale;
   // Two generations of numbers count as untouched: the pre-rename row (bargeLevel 0.2 / 1200 / 1)

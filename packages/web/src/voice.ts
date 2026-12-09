@@ -1914,6 +1914,9 @@ class Dictation {
       this.#set({ text: committed.trim(), interim: interim.trim() });
     };
     rec.onerror = (ev: any) => {
+      // cancel() clears #rec before Chromium delivers the async `aborted` error. Without this
+      // guard the intentional abort overwrites the idle state with a red error bubble.
+      if (this.#rec !== rec) return;
       const code = String(ev?.error ?? "unknown");
       this.#set({
         status: "error",
@@ -1925,6 +1928,9 @@ class Dictation {
       });
     };
     rec.onend = () => {
+      // Same stale-recognition guard: a late `end` from a cancelled recogniser must not null
+      // out a newer one that has already been installed.
+      if (this.#rec !== rec) return;
       // Chromium ends the session on its own after a silence; report idle so the
       // button does not lie about being still on.
       if (this.#state.status === "listening") this.#set({ status: "idle", interim: "" });

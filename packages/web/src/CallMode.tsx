@@ -222,9 +222,9 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
   const [histOpen, setHistOpen] = useState(false);
   const [histAtBottom, setHistAtBottom] = useState(true);
   const histRef = useRef<HTMLDivElement | null>(null);
-  // 字幕 (captions) — the transcript view. Visually the orb is the default face of a call (that is
-  // what the eye expects when it rings), and this is the ONE toggle that turns the page into a
-  // readable conversation: the ball drops behind a frosted panel and the transcript takes the layout. Modelled on Gemini Live's
+  // 字幕 (captions) — the transcript view. A call now opens here by default: the ball drops behind a
+  // frosted panel and the transcript takes the layout, and the corner toggle flips back to the orb.
+  // Modelled on Gemini Live's
   // captions button (top-right corner, sticky setting) and on ChatGPT's move to voice-inside-the-chat
   // — both keep the immersive shape as an option and let the words take over on request.
   // 2026-11-29: the choice lives in callSettings (server + first-frame mirror), not in a separate
@@ -1803,6 +1803,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
     const canvas = canvasRef.current;
     const wave = waveRef.current;
     if (!canvas || !wave) return;
+    const mode = canvas.closest(".call-mode") as HTMLElement | null;
     const ctx = canvas.getContext("2d");
     const wctx = wave.getContext("2d");
     if (!ctx || !wctx) return;
@@ -1889,6 +1890,12 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
         if (rings.length > 6) rings.shift();
       }
 
+      if (captionRef.current) {
+        // 字幕视图里没有球：光晕是屏幕四条边的窄带，电平驱动它往里散射/呼吸。
+        // canvas 在这里只清空（球不画），电平交给 CSS 变量，别每帧重画整屏。
+        const halo = raw < 0 ? 0.12 + 0.06 * Math.sin(t / 1150) : Math.min(1, lv);
+        mode?.style.setProperty("--call-halo-level", halo.toFixed(3));
+      } else {
       ctx.globalCompositeOperation = "lighter";
 
       // 1. ambient haze: three slow blobs around the core (the wide, very soft light)
@@ -1990,6 +1997,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
         }
       }
       ctx.globalCompositeOperation = "source-over";
+      }
 
       // ---- input / output waveform (two colours, one strip: whose voice is this) ---------
       const WW = wave.width / s, WH = wave.height / s;

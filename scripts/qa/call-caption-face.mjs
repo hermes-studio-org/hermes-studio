@@ -74,6 +74,63 @@ try {
     return 1; })()`);
   await ev(`(document.querySelector('button[aria-label="开始语音通话"]').click(), 1)`);
   if (!(await waitFor(`document.querySelector('.call-mode') ? 1 : 0`, 12000))) throw new Error("call overlay never opened");
+  const opened = await ev(`(() => { const m = document.querySelector('.call-mode');
+    return { phase: m?.dataset.phase, caption: m?.dataset.caption, panel: !!document.querySelector('.call-cc'),
+      htmlOverflow: getComputedStyle(document.documentElement).overflow,
+      clientWidth: document.documentElement.clientWidth, vw: innerWidth,
+      modeWidth: m ? Math.round(m.getBoundingClientRect().width) : 0,
+      glow: m ? getComputedStyle(m, '::before').backgroundImage : '',
+      base: m ? getComputedStyle(m).backgroundImage : '',
+      haloLevel: m ? Number(getComputedStyle(m).getPropertyValue('--call-halo-level')) || 0 : 0,
+      pseudoOpacity: m ? Number(getComputedStyle(m, '::before').opacity) || 0 : 0,
+      canvasOpacity: document.querySelector('.call-orb-canvas')
+        ? getComputedStyle(document.querySelector('.call-orb-canvas')).opacity : '' }; })()`);
+  check("a call opens in the caption view by default",
+    opened.caption === "true" && opened.panel === true, JSON.stringify(opened));
+  const EDGE = () => ev(`(() => { const m = document.querySelector('.call-mode');
+    const cs = getComputedStyle(m, '::before');
+    return { level: Number(getComputedStyle(m).getPropertyValue('--call-halo-level')) || 0,
+      opacity: Number(cs.opacity) || 0, size: cs.backgroundSize, shadow: cs.boxShadow,
+      blend: cs.backgroundBlendMode, mask: cs.maskImage, maskComposite: cs.maskComposite }; })()`);
+  await sleep(350);                 // let the first rAF frame publish the level
+  const idleEdge = await EDGE();
+  check("the glow is four edge gradients blended lighten, not an ellipse",
+    opened.base === "none" && String(opened.glow).split("linear-gradient").length === 5
+      && !String(opened.glow).includes("radial-gradient")
+      && String(idleEdge.blend).split(",").every((x) => x.trim() === "lighten"),
+    String(opened.glow).slice(0, 120));
+  check("no ball is painted behind the transcript",
+    Number(opened.canvasOpacity) === 0, String(opened.canvasOpacity));
+  check("idle edge band is wide and breathing",
+    idleEdge.level > 0 && idleEdge.level < 0.25 && idleEdge.opacity > 0.7 && idleEdge.opacity < 0.85, JSON.stringify(idleEdge));
+  const haloSizes = String(idleEdge.size).split(", ");
+  check("corners take the max of the edges, not a darker overlap or a stitched seam",
+    haloSizes.length === 4 && haloSizes[0].startsWith("100% ") && haloSizes[1].startsWith("100% ")
+      && haloSizes[2].endsWith(" 100%") && haloSizes[3].endsWith(" 100%")
+      && parseFloat(haloSizes[0].split(" ").pop()) >= 36
+      && parseFloat(haloSizes[2]) >= 28, idleEdge.size);
+  check("four corners are masked back to the ordinary edge brightness",
+    String(idleEdge.mask).split("radial-gradient").length === 5
+      && String(idleEdge.maskComposite).split(",").every((x) => x.trim() === "intersect"), JSON.stringify({ maskComposite: idleEdge.maskComposite, mask: String(idleEdge.mask).slice(0, 120) }));
+  check("the call hides the scrollbar so the right edge has no black gutter",
+    opened.htmlOverflow === "hidden" && opened.modeWidth >= opened.vw,
+    JSON.stringify({ htmlOverflow: opened.htmlOverflow, vw: opened.vw, modeWidth: opened.modeWidth }));
+  await ev(`(() => { const d = window.__asDictation; if (!d) return 0;
+    window.__origLevel = d.level; window.__origStart = d.start;
+    d.start = async () => true; d.level = () => 0.9; return 1; })()`);
+  const started = await ev(`(() => { const b = [...document.querySelectorAll('.call-floor')]
+    .find((x) => x.getAttribute('aria-label') === '开始说话'); if (!b) return false; b.click(); return true; })()`);
+  await waitFor(`document.querySelector('.call-mode')?.dataset.phase === 'listening'`, 6000);
+  await sleep(700);
+  const loudEdge = await EDGE();
+  check("speaking spreads the edge band inward and brightens it",
+    started === true && loudEdge.level > idleEdge.level + 0.3 && loudEdge.opacity > idleEdge.opacity
+      && loudEdge.size !== idleEdge.size,
+    JSON.stringify({ started, idleEdge, loudEdge }));
+  await ev(`(() => { const b = [...document.querySelectorAll('.call-floor')]
+    .find((x) => ['结束', '说完了'].includes(x.getAttribute('aria-label') || '')); if (b) b.click();
+    const d = window.__asDictation; if (d) { if (window.__origLevel) d.level = window.__origLevel;
+      if (window.__origStart) d.start = window.__origStart; } return 1; })()`);
   await ev(`(()=>{if(document.querySelector('.call-cc')) return 1; const b=document.querySelector('.call-cc-btn'); if(b) b.click(); return 1})()`);
   await waitFor(`document.querySelector('.call-cc') ? 1 : 0`, 8000);
 

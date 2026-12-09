@@ -217,7 +217,7 @@ try {
   // the store now, not in the browser. autoRead is deliberately ON: with a call open the CALL
   // owns the voice, and the checks below would catch it if the auto-read grabbed it back.
   const prefsBody = { autoRead: true, serverTts: true, stt: "auto", rate: 1, voiceURI: "", lang: "zh-CN" };
-  const settingsBody = JSON.stringify({ voice: stubVoice, prefs: prefsBody });
+  const settingsBody = JSON.stringify({ voice: stubVoice, prefs: prefsBody, call: { caption: false } });
   const setup = await ev(`(async () => {
     localStorage.setItem('agentus.voice', JSON.stringify({ autoRead: false, voiceURI: '', rate: 1, lang: 'zh-CN', serverTts: true, stt: 'auto' }));
     await fetch('/api/settings', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: ${JSON.stringify(settingsBody)} });
@@ -632,19 +632,20 @@ try {
   await sleep(500);
   const sheet = await ev2(`(() => { const el = document.querySelector('.call-sheet'); if (!el) return null;
     const card = el.querySelector('.call-sheet-card').getBoundingClientRect();
-    // 唤醒词 is a .call-knob too (in keyword mode, now the default) but holds a TEXT input, not a
-    // range — skip it here; this check is about the four draggable thresholds.
+    // 唤醒词 is a .call-knob too (in keyword mode) but holds a TEXT input, not a range —
+    // skip it here; this check is about the draggable thresholds plus the caption-face size.
     const knobs = [...el.querySelectorAll('.call-knob')].filter((k) => k.querySelector('input[type=range]')).map((k) => {
       const i = k.querySelector('input[type=range]'); const r = i.getBoundingClientRect();
       return { label: i.getAttribute('aria-label'), value: Number(i.value), h: Math.round(r.height), w: Math.round(r.width) };
     });
     return { knobs, card: { l: Math.round(card.left), t: Math.round(card.top), r: Math.round(card.right), b: Math.round(card.bottom) },
       inside: card.left >= -1 && card.right <= innerWidth + 1 && card.top >= -1 && card.bottom <= innerHeight + 1 }; })()`);
-  const LABELS = ["抢话灵敏度", "抢话持续时间", "说完停顿", "最少字数"];
-  check("the panel offers exactly the four thresholds, at their defaults (灵敏度 60% / 说完停顿 1.5s / 最少字数 3)",
-    Boolean(sheet) && sheet.knobs.length === 4
+  const LABELS = ["字幕表情大小", "抢话灵敏度", "抢话持续时间", "说完停顿", "最少字数"];
+  check("the panel offers the caption-face size and the four thresholds, at their defaults",
+    Boolean(sheet) && sheet.knobs.length === 5
     && sheet.knobs.every((k, i) => k.label === LABELS[i])
-    && sheet.knobs[0].value === 60 && sheet.knobs[1].value === 300 && sheet.knobs[2].value === 1500 && sheet.knobs[3].value === 3,
+    && sheet.knobs[0].value === 100 && sheet.knobs[1].value === 60 && sheet.knobs[2].value === 300
+    && sheet.knobs[3].value === 1500 && sheet.knobs[4].value === 3,
     JSON.stringify(sheet?.knobs));
   check("the default 最少字数 (3) is readable in the panel, and it is the default the server holds",
     (await knobsNow()).find((k) => k.label === "最少字数")?.shown === "3 字"
@@ -1246,6 +1247,7 @@ try {
       floor: takeBtn, ptt: pttBtn, done: doneBtn, floorLabels: floorBtns,
       orbPosition: os.position, orbPointer: os.pointerEvents,
       canvasFilter: cs.filter, backdrop: ps.backdropFilter || ps.webkitBackdropFilter || "",
+      glow: getComputedStyle(mode, "::before").backgroundImage,
       overflowY: ls.overflowY, overscroll: ls.overscrollBehaviorY,
       atBottom: list.scrollHeight - list.scrollTop - list.clientHeight < 28,
       stageLines: !!document.querySelector('.call-lines'), stageHist: !!document.querySelector('.call-hist'),
@@ -1257,6 +1259,9 @@ try {
   check("the captions view is a full transcript panel, not a toast",
     ccv.panel === true && ccv.caption === "true" && ccv.h >= 380 && ccv.w >= 340,
     JSON.stringify({ h: ccv.h, w: ccv.w, caption: ccv.caption }));
+  check("the caption glow starts at the screen edge and fades inward",
+    typeof ccv.glow === "string" && ccv.glow.includes("farthest-side") && !ccv.glow.includes("at 50% 37%"),
+    String(ccv.glow).slice(0, 160));
   check("…the record IS the page now (both sides of the conversation, newest line in view)",
     ccv.rows >= 6 && ccv.kinds.includes("user") && ccv.kinds.includes("agent") && ccv.atBottom === true,
     JSON.stringify({ rows: ccv.rows, kinds: ccv.kinds, atBottom: ccv.atBottom, head: ccv.text.slice(0, 80) }));

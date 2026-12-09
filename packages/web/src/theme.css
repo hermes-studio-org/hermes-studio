@@ -3063,8 +3063,11 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
 /* ---- voice call mode (full screen, the ChatGPT/豆包 shape) -------------------------- */
 /* portalled to <body> — the off-canvas rail's transform would otherwise become the
    containing block for a fixed overlay (a bug this repo has already paid for). */
+html:has(.call-mode) { overflow: hidden; scrollbar-width: none; }
+html:has(.call-mode)::-webkit-scrollbar { display: none; }
 .call-mode {
-  position: fixed; inset: 0; z-index: 60;
+  position: fixed; top: 0; left: 0; width: 100vw; height: 100dvh; z-index: 60;
+  /* 通话是全屏层，藏掉滚动条，右侧才不会留一条没被光晕覆盖的黑带。 */
   /* A call is its own surface (like a video-call screen): it keeps its own dark palette
      instead of inheriting the app's, or a light-theme switch turns the controls white on a
      near-black background (measured — that is exactly how it looked). */
@@ -3120,6 +3123,9 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
 
 /* the room light: a wide tint in the phase's colour, so the screen does not read as an
    empty box with a small ball in it */
+.call-mode[data-caption="true"] {
+  background: #070a12;              /* flat behind the sheet: the only light is the edge rim */
+}
 .call-mode::before {
   content: ""; position: absolute; inset: 0; pointer-events: none;
   /* the wide light lives here, off-canvas limits: two stops, a tight core glow and a room
@@ -3291,7 +3297,7 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
 .call-gear:hover { color: var(--text); background: var(--bg-raised); }
 
 /* ---- 字幕（聊天记录）视图 ---------------------------------------------------------------
-   默认仍是球 —— 电话打进来先看见「它在听」。右上角的字幕键把页面翻成记录：球退到磨砂玻璃后面
+   默认就是字幕 —— 电话打进来先看记录，右上角的字幕键把页面翻回球。球退到磨砂玻璃后面
    当背景光（同一个 canvas、同一套阶段色，只是挪到页面底下并模糊），文字占满布局。参考的是
    Gemini Live（右上角字幕键、开了就一直开着）与 ChatGPT 2025-11 把语音并入聊天那一路。 */
 .call-cc-btn {
@@ -3365,10 +3371,38 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
 }
 .call-mode[data-caption="true"] .call-orb-canvas {
   width: 100%; height: 100%;
-  filter: blur(34px) saturate(1.3) brightness(1.35);
-  transform: scale(1.08);           /* let the blur eat the edge instead of showing a seam */
+  opacity: 0;                       /* no ball in the transcript view: light lives on the edges */
+  filter: none;
+  transform: none;
 }
-.call-mode[data-caption="true"]::before { z-index: 1; }
+/* 字幕视图的光晕是屏幕这个长方形的四条边，不是椭圆。电平上来时变宽、往里散射。 */
+.call-mode[data-caption="true"]::before {
+  z-index: 1;
+  /* 四层渐变用 lighten 取最大值：角上跟普通边缘一样亮，不会叠加变重，也不会拼接出暗缝。 */
+  opacity: calc(0.72 + var(--call-halo-level, 0) * 0.28);
+  background:
+    linear-gradient(to bottom,
+      color-mix(in srgb, var(--call-tone, #38bdf8) 68%, transparent) 0%, transparent 100%)
+      top / 100% calc(36px + var(--call-halo-level, 0) * 60px) no-repeat,
+    linear-gradient(to top,
+      color-mix(in srgb, var(--call-tone, #38bdf8) 68%, transparent) 0%, transparent 100%)
+      bottom / 100% calc(36px + var(--call-halo-level, 0) * 60px) no-repeat,
+    linear-gradient(to right,
+      color-mix(in srgb, var(--call-tone, #38bdf8) 68%, transparent) 0%, transparent 100%)
+      left / calc(28px + var(--call-halo-level, 0) * 56px) 100% no-repeat,
+    linear-gradient(to left,
+      color-mix(in srgb, var(--call-tone, #38bdf8) 68%, transparent) 0%, transparent 100%)
+      right / calc(28px + var(--call-halo-level, 0) * 56px) 100% no-repeat;
+  background-blend-mode: lighten;
+  /* lighten 仍会让角多叠一点 alpha，按四个角各压一层，压回普通边缘的亮度。 */
+  mask-image:
+    radial-gradient(circle at top left, rgba(0, 0, 0, 0.72) 0, #000 90px),
+    radial-gradient(circle at top right, rgba(0, 0, 0, 0.72) 0, #000 90px),
+    radial-gradient(circle at bottom left, rgba(0, 0, 0, 0.72) 0, #000 90px),
+    radial-gradient(circle at bottom right, rgba(0, 0, 0, 0.72) 0, #000 90px);
+  mask-composite: intersect;
+  transition: background-size 120ms linear, opacity 120ms linear;
+}
 /* no stage header here: the panel's own toolbar carries the phase and the interrupt switch */
 /* The mic waveform stays visible in the transcript view: the operator reads the captions while
    listening for their own level / ambient noise (a barge word has to land in it). It is a normal
