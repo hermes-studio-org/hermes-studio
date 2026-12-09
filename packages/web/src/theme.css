@@ -3475,7 +3475,7 @@ html:has(.call-mode)::-webkit-scrollbar { display: none; }
   opacity: 0.92; pointer-events: none;
 }
 /* 黑脸贴在近黑背景上会糊成一团：脸后面垫一层倒梯形的舞台散射光。
-   底边只有脸宽，向上逐渐变宽、变暗，罩住整张脸；不是长亮条，也不是圆形光晕。
+   底边比脸窄，向上逐渐变宽、变暗，罩住整张脸；不是长亮条，也不是圆形光晕。
    模糊放在外层、梯形放在里层，斜边才会散开而不是被 clip 切成硬边。 */
 .call-cc-glow {
   position: absolute; z-index: -1;
@@ -3488,7 +3488,7 @@ html:has(.call-mode)::-webkit-scrollbar { display: none; }
 .call-cc-glow::before {
   content: "";
   position: absolute; inset: 0;
-  clip-path: polygon(25% 100%, 75% 100%, 100% 0%, 0% 0%);
+  clip-path: polygon(35% 100%, 65% 100%, 100% 0%, 0% 0%);
   background:
     linear-gradient(to top,
       rgba(255, 255, 255, 0.24) 0%,

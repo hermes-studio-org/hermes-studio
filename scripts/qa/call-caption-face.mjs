@@ -242,11 +242,13 @@ try {
   check("a dim inverted-trapezoid stage light covers the face, narrow at the bottom",
     !!s0
       && String(s0.glow?.bg).includes("linear-gradient")
-      && String(s0.glow?.clip).includes("polygon")
+      && String(s0.glow?.clip).includes("35% 100%, 65% 100%")
+      && String(s0.glow?.clip).includes("100% 0%, 0% 0%")
       && String(s0.glow?.filter).includes("blur")
       && parseFloat(s0.glow?.width) > s0.faceW * 1.9
       && parseFloat(s0.glow?.width) < s0.faceW * 2.1
-      && parseFloat(s0.glow?.height) > s0.faceH * 1.3
+      && parseFloat(s0.glow?.height) > s0.faceH * 1.4
+      && parseFloat(s0.glow?.height) < s0.faceH * 1.5
       && parseFloat(s0.glow?.width) > parseFloat(s0.glow?.height),
     JSON.stringify(s0?.glow));
   check("caption face carries the current mood hook", !!s0 && typeof s0.mood === 'string', JSON.stringify(s0));
