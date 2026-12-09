@@ -78,23 +78,41 @@ try {
     return { phase: m?.dataset.phase, caption: m?.dataset.caption, panel: !!document.querySelector('.call-cc'),
       glow: m ? getComputedStyle(m, '::before').backgroundImage : '',
       base: m ? getComputedStyle(m).backgroundImage : '',
+      haloLevel: m ? Number(getComputedStyle(m).getPropertyValue('--call-halo-level')) || 0 : 0,
+      pseudoOpacity: m ? Number(getComputedStyle(m, '::before').opacity) || 0 : 0,
       canvasOpacity: document.querySelector('.call-orb-canvas')
         ? getComputedStyle(document.querySelector('.call-orb-canvas')).opacity : '' }; })()`);
   check("a call opens in the caption view by default",
     opened.caption === "true" && opened.panel === true, JSON.stringify(opened));
-  check("the caption glow is a thin rim at the screen edge",
-    typeof opened.glow === "string" && opened.glow.includes("farthest-side") && opened.glow.includes(" 74%"),
-    String(opened.glow).slice(0, 160));
-  check("the background behind the rim is flat, not a second wide gradient",
-    opened.base === "none", String(opened.base).slice(0, 120));
-  check("the blurred orb cannot bloom into the reading area",
-    Number(opened.canvasOpacity) <= 0.06, String(opened.canvasOpacity));
-  await ev(`(() => { document.querySelector('.call-mode').dataset.phase = 'speaking'; return 1 })()`);
-  const speakingGlow = await ev(`getComputedStyle(document.querySelector('.call-mode'), '::before').backgroundImage`);
-  check("speaking keeps the same thin geometry, only the colour changes",
-    typeof speakingGlow === "string" && speakingGlow.includes(" 74%") && speakingGlow !== opened.glow,
-    String(speakingGlow).slice(0, 160));
-  await ev(`(() => { document.querySelector('.call-mode').dataset.phase = ${JSON.stringify(opened.phase)}; return 1 })()`);
+  const EDGE = () => ev(`(() => { const m = document.querySelector('.call-mode');
+    const cs = getComputedStyle(m, '::before');
+    return { level: Number(getComputedStyle(m).getPropertyValue('--call-halo-level')) || 0,
+      opacity: Number(cs.opacity) || 0, size: cs.backgroundSize, shadow: cs.boxShadow }; })()`);
+  await sleep(350);                 // let the first rAF frame publish the level
+  const idleEdge = await EDGE();
+  check("the glow is four straight edges, not an ellipse",
+    opened.base === "none" && String(opened.glow).split("linear-gradient").length === 5
+      && !String(opened.glow).includes("radial-gradient"), String(opened.glow).slice(0, 120));
+  check("no ball is painted behind the transcript",
+    Number(opened.canvasOpacity) === 0, String(opened.canvasOpacity));
+  check("idle edge band is thin and breathing",
+    idleEdge.level > 0 && idleEdge.level < 0.25 && idleEdge.opacity < 0.7, JSON.stringify(idleEdge));
+  await ev(`(() => { const d = window.__asDictation; if (!d) return 0;
+    window.__origLevel = d.level; window.__origStart = d.start;
+    d.start = async () => true; d.level = () => 0.9; return 1; })()`);
+  const started = await ev(`(() => { const b = [...document.querySelectorAll('.call-floor')]
+    .find((x) => x.getAttribute('aria-label') === '开始说话'); if (!b) return false; b.click(); return true; })()`);
+  await waitFor(`document.querySelector('.call-mode')?.dataset.phase === 'listening'`, 6000);
+  await sleep(700);
+  const loudEdge = await EDGE();
+  check("speaking spreads the edge band inward and brightens it",
+    started === true && loudEdge.level > idleEdge.level + 0.3 && loudEdge.opacity > idleEdge.opacity
+      && loudEdge.size !== idleEdge.size,
+    JSON.stringify({ started, idleEdge, loudEdge }));
+  await ev(`(() => { const b = [...document.querySelectorAll('.call-floor')]
+    .find((x) => ['结束', '说完了'].includes(x.getAttribute('aria-label') || '')); if (b) b.click();
+    const d = window.__asDictation; if (d) { if (window.__origLevel) d.level = window.__origLevel;
+      if (window.__origStart) d.start = window.__origStart; } return 1; })()`);
   await ev(`(()=>{if(document.querySelector('.call-cc')) return 1; const b=document.querySelector('.call-cc-btn'); if(b) b.click(); return 1})()`);
   await waitFor(`document.querySelector('.call-cc') ? 1 : 0`, 8000);
 
