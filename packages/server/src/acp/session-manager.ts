@@ -24,6 +24,8 @@ import {
   writeContextWindow as writeContextWindowFile,
 } from "../context-win-writeback.js";
 import { forgetAgentOwner, recordAgentOwner, verifyAgentOwner } from "./agent-owner.js";
+import { describeAcpError } from "./errors.js";
+import { withFenceRetry } from "./fence-retry.js";
 import { completionSurface, type StudioSurfaceMeta } from "./surface.js";
 import { thinkingOptionOf, voiceAppliesToPrompt, voiceSurfaceMeta } from "./voice-mode.js";
 import {
@@ -1647,7 +1649,11 @@ export class SessionManager {
       // so the very first turn is already governed by it. A later `resume()` never passes through
       // this method — that is exactly what keeps a per-session pick from being silently undone.
       await this.#applyDefaultMode(live);
-      this.#updateSession(live);
+      // issue #132: the `ready` frame is what makes the page replay the model it was started with.
+      // Announcing it BEFORE the two fence writes below handed the page a session whose revision was
+      // still about to move under it — the page's replay then read a stale fence and the operator got
+      // a bare `revision_conflict` with the pick silently dropped. Announce only once this sequence
+      // has stopped writing, so the page's replay is the LAST writer instead of a racing one.
       // #62-2：新建会话从 `starting` 起步，握手这 1–3 秒里操作者已经能在 rail 上点它并选模型
       // （那时走冷分支写进 pending）。没有这一句，那个选择要等到几小时后被回收再 resume 才生效。
       await this.#replayPendingModel(live.info.id);
@@ -2614,9 +2620,9 @@ export class SessionManager {
       const wire = preset ? preset.value : String(limit);
       if (info.acpSessionId) {
         try {
-          const res = (await s.conn.setSessionConfigOption({
-            sessionId: info.acpSessionId, configId: o.id, value: wire as never,
-          })) as unknown as { configOptions?: ConfigOptionView[] } | undefined;
+          const res = (await withFenceRetry(() => s.conn!.setSessionConfigOption({
+            sessionId: info.acpSessionId!, configId: o.id, value: wire as never,
+          }))) as unknown as { configOptions?: ConfigOptionView[] } | undefined;
           // Only the agent's own rebuilt option list is the truth (same rule as setConfig()):
           // read currentValue back from it, so a rejected write leaves the real value in place
           // instead of painting a remembered window the agent never accepted.
@@ -3570,8 +3576,10 @@ export class SessionManager {
           return done();
         }
         // Only the not-idle-yet refusals deserve another attempt (`unknown_execution`: the owner lost the
-        // turn's fence and takes no control message until it settles either).
-        if (/idle|busy|unknown_execution|already running/i.test(msg)) continue;
+        // turn's fence and takes no control message until it settles either). #132: a fence refusal
+        // (`revision_conflict` / `stale_generation`) is the same shape — the runtime's revision moved,
+        // so the SAME write is legal on the next try.
+        if (/idle|busy|unknown_execution|already running|revision_conflict|stale_generation/i.test(msg)) continue;
         console.log(`[hermes-studio] session ${live.info.id}: mode "${wanted}" refused: ${msg}`);
         return false;
       }
@@ -3670,11 +3678,11 @@ export class SessionManager {
     let actual = requested;
     let rejected = false;
     try {
-      const res = (await s.conn.setSessionConfigOption({
-        sessionId: s.info.acpSessionId,
+      const res = (await withFenceRetry(() => s.conn!.setSessionConfigOption({
+        sessionId: s.info.acpSessionId!,
         configId,
         value: value as never,
-      })) as unknown as { configOptions?: ConfigOptionView[] } | undefined;
+      }), { onRetry: (n, e) => console.log(`[hermes-studio] session ${sessionId}: config "${configId}" lost a fence race (${describeAcpError(e)}), retrying (${n}/2)`) })) as unknown as { configOptions?: ConfigOptionView[] } | undefined;
       // The agent's OWN answer is the truth: ACP's response carries the rebuilt option list, and a
       // level the route folds away comes back with the old currentValue. Reading our own request
       // back would show a pick that never landed (operator report: "设置了也好像没什么变化").
@@ -5331,7 +5339,14 @@ export class SessionManager {
       }
       throw new Error(`unknown model: ${modelId}`);
     }
-    const reply = await conn.request("session/set_model", { sessionId: s.info.acpSessionId, modelId });
+    // issue #132: a new session has two legitimate writers in its first second (this startup
+    // sequence and the page's start-dialog replay), and the agent fences both with the same
+    // revision. The loser reads `revision_conflict`; re-reading and writing again is the correct
+    // answer — the state simply moved. See acp/fence-retry.ts for why only fence refusals retry.
+    const reply = await withFenceRetry(
+      () => conn.request("session/set_model", { sessionId: s.info.acpSessionId, modelId }),
+      { onRetry: (n, e) => console.log(`[hermes-studio] session ${id}: set_model lost a fence race (${describeAcpError(e)}), retrying (${n}/2)`) },
+    );
     // The agent answers with its model state; a few of them (hermes does) re-render the list and mark
     // the new current there. Ignoring it leaves the slot and the cached handshake on the list from
     // *before* the switch, which the next start dialog then reads (#72 review). Ids we already know
