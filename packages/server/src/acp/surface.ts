@@ -43,15 +43,21 @@ export function dispatchSurface(
   };
 }
 
-/** A completion wake: the notice is model-bound only, so the durable user row stays empty. */
-export function completionSurface(text: string, origin: StudioOrigin): StudioSurfaceMeta {
+/** A completion wake: the notice is model-bound only, so the durable user row stays empty.
+ *
+ *  #133: the note now CARRIES the target's answer, so the clip has to be the fork's admission
+ *  budget (6000 chars for `studio_context`), not the 4000 used by one-line provenance. `summary`
+ *  is the structured receipt WITHOUT the body — the body is already in `text`; sending it twice
+ *  would spend the whole budget on a duplicate and get the note cut mid-sentence. */
+export function completionSurface(text: string, origin: StudioOrigin, summary?: Record<string, unknown>): StudioSurfaceMeta {
   return {
     surface: "studio-completion",
     studio_context: context({
       kind: "completion",
       sourceSessionId: origin.sessionId,
       sourceTitle: origin.title ?? null,
-      text: clip(text),
+      text: clip(text, 5600),
+      ...(summary ? { receipt: summary } : {}),
     }),
   };
 }

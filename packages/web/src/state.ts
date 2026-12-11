@@ -18,6 +18,7 @@ import type {
 } from "../../shared/src/index";
 import { blockKeyOf, foldTextRow, reindexBlocks } from "./transcript";
 import { changesOfTool, type ToolChange } from "./changes";
+import { completionOf, type CompletionReceipt } from "./completion";
 import { webNotify } from "./webNotify";
 
 /** Plan step: ACP's own shape (content/status), plus the cockpit's terminal stamp. */
@@ -53,6 +54,9 @@ export type MsgView =
       /** the message was NOT typed by the operator: another session's agent sent it through the
        *  cockpit channel. Present only for those, so the page can say who is talking. */
       from?: { id: string; title: string };
+      /** #133: a 完成回推 carries the target's answer as data. Present only on rows written by a
+       *  release that has it — every older row keeps rendering as the plain notice it always was. */
+      completion?: CompletionReceipt;
     }
   | { key: string; kind: "agent"; text: string; open: boolean; at?: number }
   | { key: string; kind: "thought"; text: string; open: boolean; at?: number }
@@ -2810,11 +2814,16 @@ export class Cockpit {
         // An agent-to-agent message is stored as a `user` row (it IS a turn boundary), but it must not
         // be drawn as the operator's own words — hence the `from` marker the bubble reads.
         const raw = (p.origin ?? null) as { sessionId?: unknown; title?: unknown } | null;
+        // #133: the structured receipt, if this row has one. Shape-checked, never trusted: a payload
+        // written by a newer server must not blank the bubble, and a body-less card would be worse
+        // than plain text — `completionOf` returns null in every doubtful case.
+        const completion = completionOf(p.completion);
         list.push({
           key: `m${m.seq}`,
           kind: "user",
           text: String(p.text ?? ""),
           at,
+          ...(completion ? { completion } : {}),
           ...(raw && typeof raw.sessionId === "string"
             ? { from: { id: raw.sessionId, title: String(raw.title ?? "").trim() || "另一个会话" } }
             : {}),
