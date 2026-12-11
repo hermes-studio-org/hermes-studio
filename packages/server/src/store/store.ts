@@ -470,6 +470,11 @@ export interface TurnReplyRow {
   neutral_at: number | null;
   delivered_at: number | null;
   cancelled_at: number | null;
+  /** #133: the target's last agent text of this turn, frozen at settle. NULL on old rows. */
+  body?: string | null;
+  body_truncated?: number | null;
+  /** #133: the caller's 完成判据 (≤200 chars), frozen at registration. */
+  done_when?: string | null;
 }
 
 export type TurnReplyPhase = TurnReplyRow["phase"];
@@ -605,7 +610,12 @@ export class Store {
         last_activity_at integer,
         neutral_at integer,
         delivered_at integer,
-        cancelled_at integer
+        cancelled_at integer,
+        -- #133: the target's last words in that turn, plus the caller's 完成判据 and whether the
+        -- body was cut. All nullable — a receipt registered without them behaves as before.
+        body text,
+        body_truncated integer,
+        done_when text
       );
       create index if not exists idx_turn_replies_target on turn_replies (target);
       create index if not exists idx_turn_replies_origin on turn_replies (origin);
@@ -702,6 +712,15 @@ export class Store {
     // folding on "same kind as the row above" alone would merge two genuinely separate replies.
     if (!mcols.has("turn_id")) this.#db.exec("alter table messages add column turn_id integer");
     this.#db.exec("create index if not exists idx_messages_turn on messages (session_id, turn_id)");
+    // #133: the receipt carries the target's answer, so the registration needs somewhere to keep it
+    // (a restart between settle and delivery must not send an empty card). Additive and nullable:
+    // rows written before this release keep NULL and behave exactly as they did.
+    const rcols = new Set(
+      (this.#db.prepare("pragma table_info(turn_replies)").all() as { name: string }[]).map((c) => c.name),
+    );
+    if (!rcols.has("body")) this.#db.exec("alter table turn_replies add column body text");
+    if (!rcols.has("body_truncated")) this.#db.exec("alter table turn_replies add column body_truncated integer");
+    if (!rcols.has("done_when")) this.#db.exec("alter table turn_replies add column done_when text");
     // tool-usage preview: aggregate a session's tool rows by time window (最近一天) without a
     // full scan. The existing idx_messages_ts is (session_id, seq) — seq order and created_at order
     // diverge when a replay carries an older frame, so it cannot serve a created_at range filter.
@@ -2070,31 +2089,58 @@ export class Store {
   saveTurnReply(r: TurnReplyRow): void {
     this.#db.prepare(`insert into turn_replies
       (id, target, origin, origin_title, brief, at, turn_seq, phase, arm_at,
-       duration_ms, stop_reason, last_activity_at, neutral_at, delivered_at, cancelled_at)
-      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       duration_ms, stop_reason, last_activity_at, neutral_at, delivered_at, cancelled_at,
+       body, body_truncated, done_when)
+      values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       on conflict(id) do update set
         phase=excluded.phase, arm_at=excluded.arm_at, duration_ms=excluded.duration_ms,
         stop_reason=excluded.stop_reason, last_activity_at=excluded.last_activity_at,
         neutral_at=excluded.neutral_at, delivered_at=excluded.delivered_at,
-        cancelled_at=excluded.cancelled_at`).run(
+        cancelled_at=excluded.cancelled_at, body=coalesce(excluded.body, turn_replies.body),
+        body_truncated=coalesce(excluded.body_truncated, turn_replies.body_truncated),
+        done_when=coalesce(excluded.done_when, turn_replies.done_when)`).run(
       r.id, r.target, r.origin, r.origin_title, r.brief, r.at, r.turn_seq, r.phase,
       r.arm_at, r.duration_ms, r.stop_reason, r.last_activity_at, r.neutral_at,
       r.delivered_at, r.cancelled_at,
+      r.body ?? null, r.body_truncated ?? null, r.done_when ?? null,
     );
   }
 
   /** Patch just the mutable state of one row. No-op when the id is already gone. */
   patchTurnReply(id: string, fields: Partial<Pick<TurnReplyRow,
     "phase" | "arm_at" | "duration_ms" | "stop_reason" | "last_activity_at" |
-    "neutral_at" | "delivered_at" | "cancelled_at">>): void {
+    "neutral_at" | "delivered_at" | "cancelled_at" | "body" | "body_truncated" | "done_when">>): void {
     const allowed = ["phase", "arm_at", "duration_ms", "stop_reason", "last_activity_at",
-      "neutral_at", "delivered_at", "cancelled_at"] as const;
+      "neutral_at", "delivered_at", "cancelled_at", "body", "body_truncated", "done_when"] as const;
     const keys = allowed.filter((k) => k in fields);
     if (!keys.length) return;
     const set = keys.map((k) => `${k} = ?`).join(", ");
     this.#db.prepare(`update turn_replies set ${set} where id = ?`).run(
       ...keys.map((k) => (fields[k] ?? null)), id,
     );
+  }
+
+  /** #133: the words a session last said to its caller — the body of a 完成回推.
+   *
+   *  Scoped to the TURN when we know it (`turn_id` is the turn number, see #56): a receipt that
+   *  describes turn 7 must not quote what the target said during turn 6, which is what a plain
+   *  "latest agent row" read does whenever the target said nothing at all in the reporting turn.
+   *  Chunks of one turn are folded by `appendTextChunk`, so the newest `agent` row of that turn
+   *  already holds the whole paragraph. Returns the RAW payload (caller extracts text). */
+  lastAgentPayload(sessionId: string, turnId: number | null): Record<string, unknown> | null {
+    const row = turnId == null
+      ? this.#db.prepare(
+        "select payload from messages where session_id = ? and kind = 'agent' order by seq desc limit 1",
+      ).get(sessionId) as { payload?: string } | undefined
+      : this.#db.prepare(
+        "select payload from messages where session_id = ? and kind = 'agent' and turn_id = ? order by seq desc limit 1",
+      ).get(sessionId, turnId) as { payload?: string } | undefined;
+    if (!row?.payload) return null;
+    try {
+      return JSON.parse(row.payload) as Record<string, unknown>;
+    } catch {
+      return null;
+    }
   }
 
   getTurnReply(id: string): TurnReplyRow | null {

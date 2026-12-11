@@ -4596,3 +4596,41 @@ html:has(.call-mode)::-webkit-scrollbar { display: none; }
   .memory-item-when { display: none; }
   .memory-items { max-height: 46vh; }
 }
+
+/* ---- 完成回推 折叠卡片（#133） ------------------------------------------------------------
+   Collapsed it must be ONE readable line on a phone: "来自「X」· 跑完了 · 13 秒". The card reuses
+   the operator bubble's box so a receipt still reads as a turn boundary, but it never claims the
+   right-hand "YOU" alignment: this is another session talking, not the operator. */
+.msg.user.completion-msg { align-items: stretch; }
+.msg.user.completion-msg .role { color: var(--accent, #6ea8fe); align-self: flex-start; }
+.msg.user.completion-msg .bubble { border-style: dashed; border-color: var(--line-strong, var(--line)); }
+
+.completion-head {
+  display: flex; align-items: center; gap: 6px;
+  width: 100%; padding: 0; border: 0; background: none; cursor: pointer;
+  color: inherit; font: inherit; text-align: left; line-height: 1.45;
+}
+.completion-head.sub { margin-top: 2px; }
+.completion-caret { flex: none; width: 1em; opacity: 0.65; font-size: 0.85em; }
+/* Two lines, not one: on a 390px phone a long session title pushes 「跑完了 · 13 秒」 off the row,
+   and the state + duration are half of what the collapsed card exists to say. */
+.completion-line {
+  min-width: 0; overflow: hidden;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
+}
+.completion-msg.open .completion-line { -webkit-line-clamp: 4; line-clamp: 4; }
+
+/* The status is the colour; the words stay in the line, so colour is never the only signal. */
+.completion-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--fg-dim, #9aa0a6); }
+.completion-dot.st-done { background: #3fb950; }
+.completion-dot.st-failed, .completion-dot.st-not_delivered { background: #f85149; }
+.completion-dot.st-cancelled { background: #d29922; }
+.completion-dot.st-timeout { background: #d29922; }
+.completion-dot.st-neutral { background: #58a6ff; }
+
+.completion-inner { margin-top: 6px; }
+.completion-row { border-top: 1px dashed var(--line); padding-top: 6px; margin-top: 6px; }
+.completion-when { font-size: 0.86em; opacity: 0.75; margin-bottom: 4px; }
+.completion-body { margin-top: 6px; font-size: 0.95em; }
+.completion-trunc { font-size: 0.82em; opacity: 0.75; margin-top: 4px; }
+.completion-meta { font-size: 0.8em; opacity: 0.6; margin-top: 4px; }

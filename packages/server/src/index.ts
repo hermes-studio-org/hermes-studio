@@ -1618,6 +1618,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         // 不带标志时只是没有那条回推，返回速度一样快——旧版 `await turn` 白等几十秒到几分钟，还
         // 会在超时后让人误以为没送达，已删除（送命令本身保留）。
         const wantReply = body.replyOnDone === true;
+        // #133: the caller may state what "done" means. It rides the prompt's tail (the target is
+        // told what is being measured) and comes back on the receipt; nothing here auto-evaluates
+        // it — the status is still "the turn ended", the 判据 is a human anchor.
+        const doneWhen = typeof body.doneWhen === "string" ? body.doneWhen.trim().slice(0, 200) : "";
         if (wantReply && !caller) {
           return send(res, 400, {
             error: COCKPIT_ERRORS.badRequest,
@@ -1645,7 +1649,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           // `origin` is not decoration: without it the target's page shows this as a message the
           // OPERATOR typed. With it the bubble says which session it came from.
           const origin = caller ? { sessionId: caller, title: scopeRows().find((s: SessionInfo) => s.id === caller)?.title ?? null } : undefined;
-          const turn = mgr.prompt(to, message, [], {
+          const turn = mgr.prompt(to, doneWhen ? `${message}\n\n完成判据：${doneWhen}` : message, [], {
             interrupt: wantInterrupt,
             origin,
             // #123: a cross-session / CLI send that hits a lost turn settles automatically (discard +
@@ -1683,6 +1687,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
               turnSeq: turnStartedSeq,
               // #93-2：**登记时刻**固化「派的是哪一笔活」。投递时刻再取任何会话级元数据都会漂。
               brief: briefOf(message),
+              doneWhen: doneWhen || null,
             });
             // 回合结束会由 #settleTurnReplies 投递。这里兜的是「回合开过之后 prompt 才抛错」——
             // 那条路径的 settle 可能早于本次登记（登记是微任务之后才落地的），所以不能靠它：

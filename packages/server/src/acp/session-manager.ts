@@ -24,6 +24,7 @@ import {
   writeContextWindow as writeContextWindowFile,
 } from "../context-win-writeback.js";
 import { forgetAgentOwner, recordAgentOwner, verifyAgentOwner } from "./agent-owner.js";
+import { clipBody, payloadText, replyBodyMax, truncationTail } from "./reply-body.js";
 import { completionSurface, type StudioSurfaceMeta } from "./surface.js";
 import { thinkingOptionOf, voiceAppliesToPrompt, voiceSurfaceMeta } from "./voice-mode.js";
 import {
@@ -376,6 +377,11 @@ export interface TurnReply {
   /** 重启恢复的行专用（不持久化）：必须先在重启后观察到「目标 live 且真闲」才能投「跑完了」。
    *  冷目标 / 从未观察到空闲 → 不许凭旧时间戳假完成；硬超时仍会给「停止等待」终态交代。 */
   needsLiveIdle?: boolean;
+  /** #133: caller's 完成判据, frozen at registration. Shown on the card; never auto-evaluated. */
+  doneWhen?: string | null;
+  /** #133: the target's last agent text of this turn, frozen when the turn settles. */
+  body?: string | null;
+  bodyTruncated?: boolean;
 }
 
 /** 把内存索引写回持久表所需的完整行（id 由调用方带上）。 */
@@ -385,6 +391,7 @@ function turnReplyRow(id: string, target: string, r: TurnReply): TurnReplyRow {
     turn_seq: r.turnSeq, phase: r.phase, arm_at: r.armAt, duration_ms: r.durationMs,
     stop_reason: r.stopReason, last_activity_at: r.lastActivityAt, neutral_at: r.neutralAt,
     delivered_at: r.deliveredAt, cancelled_at: r.cancelledAt,
+    body: r.body ?? null, body_truncated: r.bodyTruncated ? 1 : null, done_when: r.doneWhen ?? null,
   };
 }
 
@@ -428,6 +435,29 @@ interface PendingCompletion {
   line?: string;
   /** The session this completion is about — appended to `line` in a batch. */
   target?: string;
+  /** #133: the structured receipt the page renders as a folding card. Absent on background
+   *  notices (they have no turn to report on) and on rows written before this release. */
+  completion?: CompletionBlock;
+}
+
+/**
+ * #133 — the receipt as data, not as a sentence a page has to parse.
+ *
+ * `body` is what the target actually said in the turn being reported; `status` says how it ended
+ * so the card can colour itself honestly (a cancelled turn is not a failure, and a neutral
+ * "still running at 30 min" is not a completion). Everything here is frozen at delivery time.
+ */
+export interface CompletionBlock {
+  source: string;
+  sourceTitle: string | null;
+  status: "done" | "failed" | "cancelled" | "timeout" | "neutral" | "not_delivered";
+  durationMs: number | null;
+  doneWhen: string | null;
+  body: string;
+  bodyChars: number;
+  truncated: boolean;
+  /** A merged batch (>1 receipt in one wake): one entry per job, each with its own body. */
+  items?: CompletionBlock[];
 }
 
 /** What the 主 agent reads about itself, written once into `<data>/main-bot/AGENTS.md` (issue #84).
@@ -908,7 +938,7 @@ export class SessionManager {
    *  Returns the registration id; `dropTurnReply` cancels it. */
   expectTurnReply(
     target: string,
-    r: { origin: string; originTitle?: string | null; turnSeq?: number | null; brief?: string },
+    r: { origin: string; originTitle?: string | null; turnSeq?: number | null; brief?: string; doneWhen?: string | null },
   ): string {
     const id = `reply-${++this.#replySeq}`;
     const now = Date.now();
@@ -918,6 +948,8 @@ export class SessionManager {
       at: now, turnSeq: r.turnSeq ?? null,
       phase: "waiting-turn", armAt: null, durationMs: null, stopReason: null,
       lastActivityAt: now, neutralAt: null, deliveredAt: null, cancelledAt: null,
+      // #133: frozen here, not read at delivery — the caller's 完成判据 belongs to THIS dispatch.
+      doneWhen: r.doneWhen?.trim() || null,
     };
     const settled = this.#lastSettledTurn.get(target);
     if (r.turnSeq != null && settled != null && r.turnSeq <= settled) {
@@ -2705,6 +2737,9 @@ export class SessionManager {
       surface?: StudioSurfaceMeta;
       /** Text to keep in Studio's own transcript when the ACP text is intentionally empty. */
       localText?: string;
+      /** #133: the structured receipt this prompt IS (a 完成回推). Stored on the user row's payload so
+       *  the page renders a folding card instead of a wall of text; absent on ordinary prompts. */
+      completion?: CompletionBlock;
       /**
        * #123: on a lost turn (the previous turn was lost in a restart), recover automatically instead
        * of asking the operator to click Discard. Editor / REST prompts use `mode:"resend"`
@@ -2834,6 +2869,7 @@ export class SessionManager {
           text: opts.localText ?? text,
           attachments: summarize(attachments),
           ...(opts.origin ? { origin: { sessionId: opts.origin.sessionId, title: opts.origin.title ?? null } } : {}),
+          ...(opts.completion ? { completion: opts.completion } : {}),
         },
         createdAt: Date.now(),
       });
@@ -3048,7 +3084,16 @@ export class SessionManager {
       await this.prompt(s.info.id, "", [], {
         origin,
         localText: item.text,
-        surface: completionSurface(item.text, origin),
+        surface: completionSurface(item.text, origin, item.completion ? {
+          source: item.completion.source,
+          sourceTitle: item.completion.sourceTitle,
+          status: item.completion.status,
+          durationMs: item.completion.durationMs,
+          doneWhen: item.completion.doneWhen,
+          bodyChars: item.completion.bodyChars,
+          truncated: item.completion.truncated,
+        } : undefined),
+        ...(item.completion ? { completion: item.completion } : {}),
       });
     } catch (err) {
       // Lost a race for the floor (an operator prompt landed first): keep it for the next turn end
@@ -3088,10 +3133,46 @@ export class SessionManager {
         : outcome.stopReason === "cancelled"
           ? `『${e.brief}』被取消了（${secs ?? "?"} 秒）`
           : `『${e.brief}』跑完了${secs != null ? `（${secs} 秒）` : ""}`;
-      const text = `【完成回推】${line}。要看内容用 session messages ${target}；这条只是通知，正文不在这里。`;
-      const item: PendingCompletion = {
-        text, kind: "reply", origin: { sessionId: target, title: e.brief }, line, target,
+      // #133: what the target actually SAID in this turn — the reason the receipt exists. Read from
+      // the turn it describes (not "the newest agent row", which quotes an older answer when the
+      // turn ended silently). A dispatch that never reached the target has nothing to quote.
+      const quoted = outcome.failed && outcome.failureKind === "send"
+        ? ""
+        : payloadText(this.#store.lastAgentPayload(target, e.turnSeq));
+      const { body, bodyChars, truncated } = clipBody(quoted, replyBodyMax());
+      // Status is about the WAIT, not about whether the work was good — same discipline as
+      // `session replies list` (0.39.0). "done" here means "the turn ended and this is what it said".
+      const status: CompletionBlock["status"] =
+        outcome.failed
+          ? outcome.failureKind === "turn" ? "failed" : "not_delivered"
+          : outcome.stopReason === "cancelled" ? "cancelled"
+          : outcome.note
+            ? (/停止等待|超过/.test(outcome.note) ? "timeout" : "neutral")
+            : "done";
+      const completion: CompletionBlock = {
+        source: target,
+        sourceTitle: e.originTitle ?? null,
+        status,
+        durationMs: outcome.durationMs ?? null,
+        doneWhen: e.doneWhen ?? null,
+        body, bodyChars, truncated,
       };
+      // The sentence keeps its old shape on purpose: an agent that only reads prose must still be
+      // able to tell "which job, over or not, how long". The body is appended, not substituted.
+      const tail = body
+        ? truncated ? truncationTail(target, bodyChars) : ""
+        : `要看内容用 session messages ${target}；这条只是通知，正文不在这里。`;
+      const text = `【完成回推】${line}。${body ? `\n\n${body}${tail}` : tail}`;
+      const item: PendingCompletion = {
+        text, kind: "reply", origin: { sessionId: target, title: e.brief }, line, target, completion,
+      };
+      // The body is frozen on the row as well: a restart between settle and delivery must not
+      // deliver a card that lost its text (the registration outlives the process).
+      if (e.id) {
+        try {
+          this.#store.patchTurnReply(e.id, { body, body_truncated: truncated ? 1 : null });
+        } catch { /* best effort: the in-memory entry already carries it */ }
+      }
       const live = this.#sessions.get(e.origin);
       if (live) {
         this.#queueOrWakeCompletion(live, item);
@@ -3298,6 +3379,9 @@ export class SessionManager {
         stopReason: row.stop_reason, lastActivityAt: now,
         neutralAt: row.neutral_at, deliveredAt: row.delivered_at, cancelledAt: row.cancelled_at,
         needsLiveIdle: true,
+        doneWhen: row.done_when ?? null,
+        body: row.body ?? null,
+        bodyTruncated: row.body_truncated === 1,
       };
       // 把归一化后的 phase/armAt 写回 DB，保持真相源与内存一致。
       this.#store.patchTurnReply(row.id, { phase, arm_at: armAt, last_activity_at: now });
@@ -3349,10 +3433,26 @@ export class SessionManager {
     ].filter(Boolean).join("\n");
     const first = batch[0].origin;
     const sameOrigin = batch.every((b) => b.origin?.sessionId === first?.sessionId);
+    // #133: one card, N rows — the batch keeps every receipt's own body instead of flattening them
+    // into one blob (the page makes each row fold independently).
+    const items = batch.map((b) => b.completion).filter((c): c is CompletionBlock => Boolean(c));
     return {
       text,
       kind: batch[0].kind,
       origin: sameOrigin && first ? first : { sessionId: "multiple", title: `${batch.length} 条完成回推` },
+      ...(items.length ? {
+        completion: {
+          source: sameOrigin && first ? first.sessionId : "multiple",
+          sourceTitle: items.length === 1 ? items[0].sourceTitle : `${items.length} 条完成回推`,
+          status: items.every((c) => c.status === "done") ? "done"
+            : items.some((c) => c.status === "cancelled") ? "cancelled" : "failed",
+          durationMs: items.reduce((n, c) => n + (c.durationMs ?? 0), 0) || null,
+          doneWhen: items.length === 1 ? items[0].doneWhen : null,
+          body: "", bodyChars: items.reduce((n, c) => n + c.bodyChars, 0),
+          truncated: items.some((c) => c.truncated),
+          items,
+        } satisfies CompletionBlock,
+      } : {}),
     };
   }
 

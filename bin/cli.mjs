@@ -777,10 +777,22 @@ if (cmd === "capabilities") {
     // 回合跑完）；带这个标志时额外让服务端在目标回合结束时往本会话投一条【完成回推】。
     // 派活给一个要跑十分钟的会话时，用这个标志才拿得到"跑完了"的信号。
     const wantReply = args.includes("--reply-on-done");
-    const FLAGS = new Set(["--wake", "--interrupt", "--reply-on-done"]);
+    // #133: `--done-when "<完成判据>"` — what the caller will judge the job by. It takes a VALUE, so
+    // it is consumed as a pair; leaving it in the text would inject the flag into the target's prompt.
+    const FLAGS = new Set(["--wake", "--interrupt", "--reply-on-done", "--done-when"]);
     const straySend = args.slice(1).filter((a) => a.startsWith("--") && !FLAGS.has(a));
-    if (straySend.length) fail("bad_request", `unknown flag ${straySend[0]} (usage: hermes-studio session send <id> <text…> [--wake] [--interrupt] [--reply-on-done])`);
-    let message = args.slice(1).filter((a) => !FLAGS.has(a)).join(" ").trim();
+    if (straySend.length) fail("bad_request", `unknown flag ${straySend[0]} (usage: hermes-studio session send <id> <text…> [--wake] [--interrupt] [--reply-on-done] [--done-when "<判据>"])`);
+    let doneWhen = "";
+    const words = [];
+    for (let i = 1; i < args.length; i += 1) {
+      const a = args[i];
+      if (a === "--done-when") { doneWhen = String(args[i + 1] ?? "").trim(); i += 1; continue; }
+      if (FLAGS.has(a)) continue;
+      words.push(a);
+    }
+    if (doneWhen.length > 200) fail("bad_request", "--done-when is capped at 200 characters: it is a human判据, not a spec");
+    if (args.includes("--done-when") && !doneWhen) fail("bad_request", "--done-when needs a value, e.g. --done-when \"三个 sweep 全绿且 lint 干净\"");
+    let message = words.join(" ").trim();
     if (!message) {
       const raw = await readStdin();
       if (raw) {
@@ -798,7 +810,7 @@ if (cmd === "capabilities") {
       res = await fetch(`${EP}/api/cockpit/send`, {
         method: "POST",
         headers: headers(true),
-        body: JSON.stringify({ to: id, message, ...(wantWake ? { wake: true } : {}), ...(wantInterrupt ? { interrupt: true } : {}), ...(wantReply ? { replyOnDone: true } : {}) }),
+        body: JSON.stringify({ to: id, message, ...(wantWake ? { wake: true } : {}), ...(wantInterrupt ? { interrupt: true } : {}), ...(wantReply ? { replyOnDone: true } : {}), ...(doneWhen ? { doneWhen } : {}) }),
       });
     } catch (e) {
       fail("unreachable", `the cockpit did not answer: ${e?.message ?? e}`);

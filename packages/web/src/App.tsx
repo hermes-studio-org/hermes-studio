@@ -30,6 +30,7 @@ const PANEL_MAX_KEY = "hermes-studio.panel-maximized";
 import { MIN_CHAT, usePaneWidth } from "./paneWidth";
 import { onOpenLocalFile, openLocalFile } from "./fileBus";
 import { diffLines, mergeChanges, type DiffLine, type FileChange, type ToolChange } from "./changes";
+import { completionHeadline, completionSeconds, completionStatusText, type CompletionReceipt } from "./completion";
 import { delegationColor, groupByStage, MAIN_BOT_GROUP, nextRailLimit, RAIL_ALL, RAIL_LIMIT_MAX, RAIL_RECENT, railRows, splitRecent } from "./rail";
 import {
   backspaceToken, caretInsideToken, insertToken, mentionChoices, mentionWorkspaces, stripToken,
@@ -3351,9 +3352,86 @@ function NoticeBlock({ text, base }: { text: string; base?: string }): JSX.Eleme
   return <BgNoticeBlock text={text} />;
 }
 
+/**
+ * #133 — the 完成回推 card.
+ *
+ * Collapsed, it is ONE line: who answered, how it ended, how long it took. That is the whole
+ * question a receipt exists to answer, and it costs one row instead of a wall of someone else's
+ * prose. Expanding shows the answer the target actually gave (already carried by the notice, no
+ * second `session messages` read) plus the 判据 the operator dispatched with.
+ *
+ * A batch (`c.items`) is one card with N rows, each folding on its own: three jobs that finished
+ * together must not open three unrelated bodies at once.
+ */
+function CompletionCard({ c, at }: { c: CompletionReceipt; at?: number }): JSX.Element {
+  const [open, setOpen] = useState(false);
+  const rows = c.items ?? null;
+  return (
+    <div className={`msg user completion-msg${open ? " open" : ""}`}>
+      <div className="role">完成回推</div>
+      <div className="bubble completion-card">
+        <button
+          type="button"
+          className="completion-head"
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+        >
+          <span className="completion-caret" aria-hidden="true">{open ? "\u25be" : "\u25b8"}</span>
+          <span className={`completion-dot st-${c.status}`} aria-hidden="true" />
+          <span className="completion-line">{completionHeadline(c)}</span>
+        </button>
+        {open ? (
+          <div className="completion-inner">
+            {c.doneWhen ? <div className="completion-when">判据：{c.doneWhen}</div> : null}
+            {rows
+              ? rows.map((r, i) => <CompletionRow key={`${r.source}-${i}`} r={r} />)
+              : <CompletionBody c={c} />}
+          </div>
+        ) : null}
+        <div className="bubble-actions">
+          {at ? <span className="msg-at" title={stamp(at)}>{messageTime(at)}</span> : null}
+          <CopyButton text={rows ? rows.map((r) => r.body).filter(Boolean).join("\n\n") : c.body} what="这段正文" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** One job inside a batch: its own head + its own body, independent of its siblings. */
+function CompletionRow({ r }: { r: CompletionReceipt }): JSX.Element {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className={`completion-row${open ? " open" : ""}`}>
+      <button type="button" className="completion-head sub" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+        <span className="completion-caret" aria-hidden="true">{open ? "\u25be" : "\u25b8"}</span>
+        <span className={`completion-dot st-${r.status}`} aria-hidden="true" />
+        <span className="completion-line">{completionHeadline(r)}</span>
+      </button>
+      {open ? <CompletionBody c={r} /> : null}
+    </div>
+  );
+}
+
+function CompletionBody({ c }: { c: CompletionReceipt }): JSX.Element {
+  return (
+    <div className="completion-body">
+      <Markdown text={c.body} />
+      {c.truncated ? (
+        <div className="completion-trunc">
+          已截断，共 {c.bodyChars} 字 —— 全文用 <code>session messages {c.source}</code> 看
+        </div>
+      ) : null}
+      <div className="completion-meta">{completionStatusText(c)} · {c.bodyChars} 字{c.durationMs != null ? ` · ${completionSeconds(c)}` : ""}</div>
+    </div>
+  );
+}
+
 function Bubble({ m, sid, backend, last, busy, live, base }: { m: MsgView; sid: string; backend: string; last: boolean; busy: boolean; live?: boolean; base?: string }): JSX.Element | null {
   switch (m.kind) {
     case "user":
+      // #133: a receipt that carries its answer is drawn as a card; everything else — including
+      // every receipt written before this release — keeps the plain bubble below, untouched.
+      if (m.completion) return <CompletionCard c={m.completion} at={m.at} />;
       return (
         <div className={`msg user${m.from ? " from-agent" : ""}`}>
           {/* «YOU» is only true when the operator typed it. A cross-session message is a turn
