@@ -141,6 +141,16 @@ const BOOT_COMMIT = (() => {
     return out || null;
   } catch { return null; } // a published install has no .git — nothing to name
 })();
+// The RELEASE this code belongs to (root package.json). `commit` answers "which tree", this answers
+// "which version", and the settings page needs the second one in words an operator recognises.
+// Read once at boot: the tree can be moved under a running server, and a version that changes
+// mid-flight would describe neither the code that booted nor the code on disk.
+const STUDIO_VERSION = (() => {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(HERE, "../../../package.json"), "utf8")) as { version?: unknown };
+    return typeof pkg.version === "string" && pkg.version.trim() ? pkg.version.trim() : null;
+  } catch { return null; }
+})();
 const WEB_DIST = process.env.HERMES_STUDIO_WEB_DIST ?? path.resolve(HERE, "../../web/dist");
 // The Android companion artifact (/notify links to it, /agentus-companion.apk streams it).
 // First candidate is relative to THIS FILE (src → packages/server → packages → repo root,
@@ -3453,7 +3463,7 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
       const dev = Boolean(process.env.DEV_TREE) || process.env.HERMES_STUDIO_DEV === "1";
       // `commit`: the code THIS process booted from (see BOOT_COMMIT). It is the only honest answer
       // to "did the release actually land", because the tree can be moved under a running server.
-      return send(res, 200, { asset, dev, commit: BOOT_COMMIT });
+      return send(res, 200, { version: STUDIO_VERSION, asset, dev, commit: BOOT_COMMIT });
     }
     if (url.pathname.startsWith("/api/")) return send(res, 404, { error: "not_found" });
     return serveStatic(req, res);
