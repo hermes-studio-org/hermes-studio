@@ -17,7 +17,7 @@ import { createGatewayController } from "./gateway.js";
 import { readIncidents, readJobs, readRuns, isCronVerb, runCronVerb, type CronTarget } from "./cron/jobs.js";
 import { exportFilename, renderJson, renderMarkdown, type ExportSessionHeader } from "./store/export.js";
 import { IMAGE_UNSUPPORTED, SURFACE_UNSUPPORTED, SessionManager, SessionUnavailable, briefOf } from "./acp/session-manager.js";
-import { describeAcpError } from "./acp/errors.js";
+import { describeAcpError, explainAcpError } from "./acp/errors.js";
 import { dispatchSurface } from "./acp/surface.js";
 import { WorkflowEngine } from "./workflow/engine.js";
 import { createJudgeOps } from "./workflow/judge.js";
@@ -3696,7 +3696,13 @@ wss.on("connection", (ws) => {
           break;
       }
     } catch (e) {
-      sendEvt({ t: "error", error: describeAcpError(e) });
+      // #132: this frame used to be the ONLY trace of an agent-side refusal — nothing was logged,
+      // so "the screen showed revision_conflict" was unfalsifiable from the server side. Log the
+      // raw text (what a bug report needs) and send the operator-facing sentence (what a person
+      // needs); the page keeps showing a banner either way.
+      const raw = describeAcpError(e);
+      console.log(`[hermes-studio] ws ${cmd?.t ?? "?"} failed: ${raw}`);
+      sendEvt({ t: "error", error: explainAcpError(e) });
     }
   });
   ws.on("close", () => clients.delete(clientId));
