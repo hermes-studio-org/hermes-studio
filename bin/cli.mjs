@@ -71,7 +71,10 @@ another one
         --grep <text>     title substring        --sort last|created|name
         --limit N         default 20, max 1000    --offset N   page through the rest
         --all include 已归档   --include-self   --by workspace    bucket the page by workspace (groups + sessions)
+        --archived        ONLY the 已归档 ones (the default view never shows them)
         --table           print a HUMAN table instead of JSON (for people, not for pipes)
+                          归档 ≠ 删除: an archived session keeps its transcript and comes back with
+                          "session unarchive <id>". Only "session delete" purges anything.
   hermes-studio session rename <id> <title…> | --auto    name it (attributed to you)
   hermes-studio session show <id>           one session in detail, with any approval it is waiting on
   hermes-studio session model <id> [<provider/model|choiceId>] [--remember]
@@ -100,8 +103,9 @@ another one
                                       so nothing moves by itself — this command is the only way an
                                       agent may set it, and only when the operator asked.
   hermes-studio session delete <id>         OPERATOR ONLY — close it if live, PURGE the transcript if cold
-  hermes-studio session archive <id>        OPERATOR ONLY — hide it from the rail (live: its process stops)
-  hermes-studio session unarchive <id>      OPERATOR ONLY — bring it back
+  hermes-studio session archive <id>        OPERATOR ONLY — hide it from the rail (live: its process stops).
+                                       NOT a delete: the transcript stays and "unarchive" brings it back.
+  hermes-studio session unarchive <id>      OPERATOR ONLY — bring it back into the rail
   hermes-studio session send <id> <text…> [--wake] [--interrupt] [--reply-on-done]
                                        deliver a message into another session (stdin if no text);
                                        --wake also starts the target when it is cold;
@@ -469,7 +473,9 @@ function age(ms) {
 }
 
 function tableRow(s, now) {
-  const dot = s.cold ? "○" : "●";
+  // `▩` outranks cold: an archived session may still have a process-less row, and "archived" is the
+  // fact that decides whether the operator can still see it.
+  const dot = s.archived ? "▩" : s.cold ? "○" : "●";
   const flags = [s.permissions ? `⏸${s.permissions}` : "", s.plan ? `▶${s.plan.done ?? ""}` : "", s.self ? "self" : ""]
     .filter(Boolean)
     .join(" ");
@@ -500,7 +506,7 @@ function renderTable(data) {
     for (const s of data?.sessions ?? []) lines.push(tableRow(s, now));
     lines.push("");
   }
-  lines.push("● live  ○ cold  ⏸ waiting on approval  ▶ plan");
+  lines.push("● live  ○ cold  ▩ archived  ⏸ waiting on approval  ▶ plan");
   return `${lines.join("\n")}\n`;
 }
 
@@ -645,13 +651,21 @@ if (cmd === "capabilities") {
     // `by` and `table` are display choices: `by` changes the JSON shape (the server buckets), `table`
     // only changes what this process prints — it never travels as a query the server could act on.
     const VALUE_FLAGS = ["workspace", "status", "since", "created-since", "grep", "sort", "limit", "offset", "by"];
-    const BOOL_FLAGS = ["here", "waiting", "all", "include-self", "table"];
+    const BOOL_FLAGS = ["here", "waiting", "all", "archived", "include-self", "table"];
     // flags start at 0 here: `session list` takes no positional id (unlike show/messages/plan)
     for (let i = 0; i < args.length; i++) {
       const a = args[i];
       if (!a.startsWith("--")) fail("bad_request", `unexpected argument "${a}" (session list takes flags only)`);
       const name = a.slice(2);
       if (BOOL_FLAGS.includes(name)) {
+        // `--archived` already means "archived only"; `--all` means "everything, archived included".
+        // Passing both is not a superset, it is two different questions — refuse instead of guessing.
+        if (name === "archived" && params.get("all") === "1") {
+          fail("bad_request", "--archived already means archived ONLY; drop --all");
+        }
+        if (name === "all" && params.get("archived") === "1") {
+          fail("bad_request", "--archived already means archived ONLY; drop --all");
+        }
         params.set(name.replaceAll("-", "_"), "1");
       } else if (VALUE_FLAGS.includes(name)) {
         const v = args[++i];

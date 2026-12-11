@@ -65,12 +65,15 @@ const api = async (p, init = {}) => {
 await api("/api/settings", { method: "PUT", body: JSON.stringify({ agent: { cockpitSend: true } }) });
 
 /** 干净的 operator 环境：本进程自己就是跑在 Hermes Studio 会话里的 agent，继承那三个变量会让
- *  CLI 以为自己是 agent（身份优先），于是 operator 动词全被拒 —— 这一版的第一轮就是这么全红的。 */
+ *  CLI 以为自己是 agent（身份优先），于是 operator 动词全被拒 —— 这一版的第一轮就是这么全红的。
+ *  凡 HERMES_STUDIO_* / HERMES_SESSION_* / HS_* 一律清掉（含 ENDPOINT/PORT/DATA 的继承值：
+ *  从驾驶舱会话里跑时它们指向 live :8788，不清就会把断言打到线上实例上）。之后由 cli() 显式
+ *  灌入本轮的临时数据目录与端口。 */
 const OPERATOR_ENV = (() => {
   const e = { ...process.env };
-  delete e.HERMES_STUDIO_COCKPIT_ENDPOINT;
-  delete e.HERMES_STUDIO_COCKPIT_TOKEN;
-  delete e.HERMES_STUDIO_COCKPIT_SESSION;
+  for (const k of Object.keys(e)) {
+    if (/^(HERMES_STUDIO_|HERMES_SESSION_|HS_)/.test(k)) delete e[k];
+  }
   return e;
 })();
 
@@ -141,8 +144,31 @@ check("an archived session is out of the default scope", !idsNoAll.includes(arch
 check("…but --all still sees it", idsAll.includes(archId));
 const outOfScope = await cli(["session", "stop", archId]);
 check("acting on an archived session is out_of_scope (not not_found)", outOfScope.json?.error?.code === "out_of_scope", JSON.stringify(outOfScope.json?.error));
+
+// `session list --archived` 是 --all 的镜像：只答「我收起了什么」，不是「全都看一眼」。
+// 判据三条：池子里只有它、行上带 archived:true、和 --all 同用要拒（两个不同的问题，不猜）。
+const listArch = await cli(["session", "list", "--archived"]);
+const archRows = listArch.json?.data?.sessions ?? [];
+check("--archived returns the put-away session",
+  archRows.some((r) => r.id === archId), JSON.stringify(archRows.map((r) => r.id)));
+check("…and ONLY archived rows (the live/cold ones stay out)",
+  archRows.every((r) => r.archived === true), JSON.stringify(archRows.filter((r) => !r.archived).map((r) => r.id)));
+check("…meta.scope names the pool it read",
+  listArch.json?.data?.meta?.scope === "archived only (--archived)", JSON.stringify(listArch.json?.data?.meta?.scope));
+check("…the default view still hides it", !idsNoAll.includes(archId));
+const both = await cli(["session", "list", "--archived", "--all"]);
+check("--archived with --all is refused (bad_request, not a silent pick)",
+  both.json?.error?.code === "bad_request", JSON.stringify(both.json?.error));
+const archTable = await cli(["session", "list", "--archived", "--table"]);
+check("--table marks the archived row and keeps the legend honest",
+  archTable.stdout.includes("▩") && /▩ archived/.test(archTable.stdout), archTable.stdout.split("\n").slice(-3).join(" | "));
+
 const unarch = await cli(["session", "unarchive", archId]);
 check("unarchive brings it back", unarch.code === 0 && (await cli(["session", "list"])).json?.data !== undefined);
+const archAfter = await cli(["session", "list", "--archived"]);
+check("…and it leaves the archived-only view",
+  !(archAfter.json?.data?.sessions ?? []).some((r) => r.id === archId),
+  JSON.stringify((archAfter.json?.data?.sessions ?? []).map((r) => r.id)));
 
 // ---------------------------------------------------------------- 5. agent 身份一律拒
 const asAgent = await cli(["session", "delete", archId], {
@@ -163,6 +189,7 @@ check("…nor archive", asAgentArch.json?.error?.code === "agents_may_not_archiv
 const caps = await cli(["capabilities"]);
 const names = JSON.stringify(caps.json?.data ?? {});
 check("capabilities lists delete / archive / unarchive", ["session delete", "session archive", "session unarchive"].every((v) => names.includes(v)), names.slice(0, 120));
+check("capabilities advertises --archived on session list", names.includes("--archived"), names.slice(0, 120));
 
 // ---------------------------------------------------------------- 7. 关闭中回魂（#73 附）
 // 用 MOCK_SPAWN_MS 让握手慢下来：一条 starting 的槽在这期间被 --close，握手落地后不许写回 ready。

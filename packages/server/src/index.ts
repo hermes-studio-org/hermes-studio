@@ -1337,9 +1337,22 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (url.pathname === "/api/cockpit/context" && req.method === "GET") {
         const sp = url.searchParams;
         const self = caller ? rowOf(caller) : null; // operator mode: no session, so no `self`
+        // `--archived` is the MIRROR of `--all`: it answers "what have I put away", so the pool is the
+        // archived set and nothing else. Combined with `--all` the question is ambiguous (everything vs
+        // only the closed work), so it is refused instead of silently picking one.
+        const wantArchived = sp.get("archived") === "1" || sp.get("archived") === "true";
+        const wantAll = sp.get("all") === "1" || sp.get("all") === "true";
+        if (wantArchived && wantAll) {
+          return send(res, 400, {
+            error: COCKPIT_ERRORS.badRequest,
+            message: "--archived already means archived ONLY; drop --all",
+          });
+        }
         // `--all` is the ONE way archived rows enter this channel, and it is opt-in per call: the
         // product rule (an archive is a statement that the work is closed) still holds by default.
-        const pool = sp.get("all") === "1" || sp.get("all") === "true"
+        const pool = wantArchived
+          ? mgr.archived()
+          : wantAll
           ? [...scopeRows(), ...mgr.archived()]
           : scopeRows();
         // `--here`: the CALLER's own workspace, resolved here because only the server knows the
@@ -1382,7 +1395,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           sort: (sp.get("sort") as ListQuery["sort"] | null) ?? undefined,
           limit: rawLimit === null ? undefined : Number(rawLimit),
           offset: rawOffset === null ? undefined : Number(rawOffset),
-          all: sp.get("all") === "1" || sp.get("all") === "true",
+          // `all` here means "do not drop archived rows": with `--archived` the POOL is already the
+          // archived set, so the filter must not empty it.
+          all: wantAll || wantArchived,
           includeSelf: sp.get("include_self") === "1" || sp.get("include_self") === "true",
           by: by as ListQuery["by"],
         };
@@ -1407,7 +1422,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           ...(listed.groups ? { groups: listed.groups } : {}),
           meta: {
             ...listed.meta,
-            scope: query.all ? "live+cold+archived (--all)" : "live+cold, archived excluded",
+            scope: wantArchived ? "archived only (--archived)" : query.all ? "live+cold+archived (--all)" : "live+cold, archived excluded",
           },
         });
       }
