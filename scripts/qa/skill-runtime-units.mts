@@ -110,6 +110,34 @@ check("单个 root 覆盖：发现到 python 时仍以显式 root 为准", () =>
   assert.equal(got.root, "/explicit/root");
 });
 
+// The rename put HERMES_STUDIO_* in front of AGENTUS_* everywhere the cockpit documents it, but
+// this module still read only the old spelling: a server started with HERMES_STUDIO_HERMES_CMD
+// silently asked PATH's `hermes` — a different install — and its dependency check (a 1.0 `pm`
+// install with no committed environment) failed the whole catalog instead of resolving here.
+check("HERMES_STUDIO_HERMES_CMD 单独设置即生效（不回落到 PATH 的 hermes）", () => {
+  const { run, calls } = runner(({ args }) => args[0] === "--print-runtime-command" ? runtimeJson : versionOut);
+  const got = resolveHermesRuntime({ HERMES_STUDIO_HERMES_CMD: wrapper }, run);
+  assert.equal(got.python, "/probe/python");
+  assert.equal(got.root, root);
+  assert.equal(calls[0].file, wrapper);
+});
+
+check("新旧前缀同时存在 → 新前缀优先", () => {
+  const other = path.join(tmp, "legacy-wrapper");
+  const { run, calls } = runner(({ args }) => args[0] === "--print-runtime-command" ? runtimeJson : versionOut);
+  resolveHermesRuntime({ HERMES_STUDIO_HERMES_CMD: wrapper, AGENTUS_HERMES_CMD: other }, run);
+  assert.equal(calls[0].file, wrapper);
+});
+
+check("新前缀的 python/root 覆盖也认", () => {
+  const { run, calls } = runner(() => { throw new Error("should not run"); });
+  const got = resolveHermesRuntime({
+    HERMES_STUDIO_SKILLS_PYTHON: "/new/python", HERMES_STUDIO_SKILLS_HERMES_ROOT: "/new/root",
+  }, run);
+  assert.deepEqual(got, { python: "/new/python", root: "/new/root" });
+  assert.equal(calls.length, 0);
+});
+
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(`\nskill runtime：${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

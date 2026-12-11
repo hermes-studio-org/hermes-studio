@@ -385,20 +385,35 @@ function isDirectory(dir: string): boolean {
 }
 
 /**
+ * Read one Studio knob under its current name, then its pre-rename alias.
+ *
+ * The project renamed `AGENTUS_*` to `HERMES_STUDIO_*`; `shared/src/env-alias.mjs` mirrors the OLD
+ * name onto the NEW one at import time, which only helps modules that import it AND only when the
+ * operator still exports the old spelling. Both directions have to work, because a cockpit started
+ * with `HERMES_STUDIO_HERMES_CMD` (the documented one) would otherwise fall back to `hermes` on
+ * PATH — a different install, which then fails its own dependency check and takes the whole skills
+ * catalog down with it.
+ */
+function knob(env: NodeJS.ProcessEnv, name: string, legacy: string): string {
+  return String(env[name] ?? env[legacy] ?? "").trim();
+}
+
+/**
  * Resolve the python + Hermes source root used by the catalog helper.
  *
  * Installations differ: a fork launcher (`.hermes/bin/hermes`) understands
  * `--print-runtime-command`, but a shell wrapper that execs the CLI does not. Walk the whole
  * chain and keep every failure reason so an operator sees what was tried, not a bare JSON error.
- * AGENTUS_SKILLS_PYTHON / AGENTUS_SKILLS_HERMES_ROOT override whatever discovery finds.
+ * HERMES_STUDIO_SKILLS_PYTHON / _HERMES_ROOT (or the AGENTUS_* spelling) override whatever
+ * discovery finds.
  */
 export function resolveHermesRuntime(
   env: NodeJS.ProcessEnv = process.env,
   run: RuntimeRunner = defaultRuntimeRunner,
 ): Runtime {
-  const cmd = String(env.AGENTUS_HERMES_CMD ?? "hermes").trim() || "hermes";
-  const explicitPython = String(env.AGENTUS_SKILLS_PYTHON ?? "").trim();
-  const explicitRoot = String(env.AGENTUS_SKILLS_HERMES_ROOT ?? "").trim();
+  const cmd = knob(env, "HERMES_STUDIO_HERMES_CMD", "AGENTUS_HERMES_CMD") || "hermes";
+  const explicitPython = knob(env, "HERMES_STUDIO_SKILLS_PYTHON", "AGENTUS_SKILLS_PYTHON");
+  const explicitRoot = knob(env, "HERMES_STUDIO_SKILLS_HERMES_ROOT", "AGENTUS_SKILLS_HERMES_ROOT");
   const attempts: string[] = [];
   const opts = { encoding: "utf8" as const, timeout: 20_000, stdio: ["ignore", "pipe", "pipe"] as ["ignore", "pipe", "pipe"] };
   const attempt = (label: string, fn: () => Runtime | string): Runtime | string | null => {
@@ -448,8 +463,9 @@ export function resolveHermesRuntime(
 }
 
 function hermesRuntime(env: NodeJS.ProcessEnv): Runtime {
-  const cmd = String(env.AGENTUS_HERMES_CMD ?? "hermes").trim() || "hermes";
-  const key = JSON.stringify([cmd, String(env.AGENTUS_SKILLS_PYTHON ?? ""), String(env.AGENTUS_SKILLS_HERMES_ROOT ?? "")]);
+  const cmd = knob(env, "HERMES_STUDIO_HERMES_CMD", "AGENTUS_HERMES_CMD") || "hermes";
+  const key = JSON.stringify([cmd, knob(env, "HERMES_STUDIO_SKILLS_PYTHON", "AGENTUS_SKILLS_PYTHON"),
+    knob(env, "HERMES_STUDIO_SKILLS_HERMES_ROOT", "AGENTUS_SKILLS_HERMES_ROOT")]);
   if (runtimeCache?.key === key) return runtimeCache.value;
   return (runtimeCache = { key, value: resolveHermesRuntime(env) }).value;
 }
