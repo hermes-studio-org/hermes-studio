@@ -54,8 +54,8 @@ studio/<hermes 内部版本>/merge-<YYYYMMDD-HHMM>
 tag。`studio/` 这个前缀也把它和上游自己的 tag（`v0.23.0`、`v0.23.0+canary.*`）分开；最后一段是时间戳，
 可排序，所以「最新」就是一次 `sort -V`。
 
-**当前集成构建：`studio/v0.23.0/merge-20261206-1338`** —— fork 上最新的那个 tag，基座 Hermes
-`v0.23.0`。这行只为一眼看个大概，不是权威：下面的 `TAG=$(…)` 每次都会自己解析出最新，觉得这行过期就
+**当前集成构建：`studio/v1.0.0/merge-20261211-2359`** —— fork 上最新的那个 tag，基座 Hermes
+`v1.0.0`。这行只为一眼看个大概，不是权威：下面的 `TAG=$(…)` 每次都会自己解析出最新，觉得这行过期就
 以它为准。
 
 这个构建会在会话建立时通过 ACP 把工具清单（名称、描述、input schema 和 MCP server 来源）上报给驾驶舱 ——
@@ -142,6 +142,21 @@ hermes gateway start
 ```
 
 值不值得跑问 `hermes doctor`（那条提示默认只提示、从不自动执行）。
+
+### 从 0.23 的集成构建过来
+
+在同一棵树里 checkout 新 tag，然后跑同样那两条 —— 服务定义仍是「写下它的那一版构建」的快照，
+home 的会话归属也仍跟着构建走：
+
+```bash
+hermes gateway install --force     # 定义必须描述的是这个构建
+hermes sessions adopt              # 幂等；会报出它没有接手的那些
+```
+
+存储不需要做什么：这个构建本就在 `state.db` schema 35、config `_config_version` 57 上，没有迁移步骤。
+
+一处只是观感的陷阱：`hermes gateway status` 可能报 `Service definition is stale`。那是手改过 launchd plist
+留下的副作用，不是真的不匹配，它建议的 `gateway start` 也解决不了。别去动正在跑的 gateway。
 
 ## 安装
 

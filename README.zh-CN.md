@@ -53,7 +53,7 @@ web bundle、配套 APK —— 然后直接退出，不启动任何东西）。
 以及 **DeepSeek 的 web 后端**（搜索 + 正文抓取，共用模型 key）—— 来自 fork 的集成构建（tag）。
 装法就五行：
 [§ 该跑哪份 Hermes](docs/installation.zh-CN.md#该跑哪份-hermes) —— 当前是 tag
-`studio/v0.23.0/merge-20261206-1338`，基座 Hermes `v0.23.0`。
+`studio/v1.0.0/merge-20261211-2359`，基座 Hermes `v1.0.0`。
 
 这个构建还会通过 ACP 把每个会话的工具清单（名称、描述、input schema 和 MCP server 来源）上报给驾驶舱，
 让用量浮层能看到工具真正接受什么参数 —— 这是只有这份 fork 构建才有的能力。
@@ -62,7 +62,7 @@ web bundle、配套 APK —— 然后直接退出，不启动任何东西）。
 无路可恢复：向这样的会话发消息会自动丢弃上一轮并送达新消息（编辑器），跨会话派活则拿到
 「未送达」回执。
 
-**已经在跑 0.23 之前的构建？先做这两步，否则驾驶舱起来时所有会话都是坏的。** Hermes 0.23 把 agent 搬进了 home 的
+**已经在跑 0.23 之前的构建 —— 或者还停在 0.23 的集成 pin 上？先做这两步，否则驾驶舱起来时所有会话都是坏的。** 自 Hermes 0.23 起 agent 住进 home 的
 gateway，随之搬家的是「服务定义」和「这个 home 里会话的归属」：
 
 ```bash
@@ -73,6 +73,7 @@ hermes sessions adopt                        # 不做：老会话在驾驶舱里
 不做第一条，每个槽位都顶 `Gateway inaccessible: service_identity_unverified`（Hermes Studio 只显示 `Internal error`）；
 不做第二条，你之前的对话还躺在库里但没有 owner，目录会直接略掉它们。两条都不碰 transcript，且都可重复执行 ——
 详见 [§ 从跑过 Hermes 0.22 或更早的构建升上来](docs/installation.zh-CN.md#从跑过-hermes-022-或更早的构建升上来)。
+从 0.23 的 pin 换到 1.0 构建同样只跑这两条，存储侧什么都不用做：[§ 从 0.23 的集成构建过来](docs/installation.zh-CN.md#从-023-的集成构建过来)。
 
 你启动的第一个 slot 会使用**你自己的 agent 已经在用的**那个 Hermes home（`~/.hermes`），除非后端那一行
 指定了另一个 —— 见下面的「HERMES_HOME」。

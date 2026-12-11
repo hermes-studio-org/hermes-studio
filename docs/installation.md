@@ -62,8 +62,8 @@ ref and gets rebuilt, while a tag never moves — so pin the tag. The `studio/` 
 ours apart from upstream's own tags (`v0.23.0`, `v0.23.0+canary.*`), and the timestamp in the
 last segment sorts, so "newest" is a `sort -V`.
 
-**Current integration build: `studio/v0.23.0/merge-20261206-1338`** — the newest tag on the fork,
-built on Hermes `v0.23.0`. This line is for orientation only, not the source of truth: the
+**Current integration build: `studio/v1.0.0/merge-20261211-2359`** — the newest tag on the fork,
+built on Hermes `v1.0.0`. This line is for orientation only, not the source of truth: the
 `TAG=$(…)` step below resolves the newest one on every run, so read it there if this sentence
 ever looks stale.
 
@@ -161,6 +161,24 @@ hermes gateway start
 ```
 
 `hermes doctor` says when it is worth doing (the notice defaults to advising, never running).
+
+### Coming from the 0.23 integration build
+
+Check the new tag out in the same tree, then run the same two commands — the service definition is
+still a snapshot of the build that wrote it, and a home's session ownership still travels with the
+build:
+
+```bash
+hermes gateway install --force     # the definition must describe THIS build
+hermes sessions adopt              # idempotent; reports what it did not take over
+```
+
+Storage needs nothing: this build already sits on `state.db` schema 35 and config
+`_config_version` 57, and carries no migration step.
+
+One cosmetic trap: `hermes gateway status` may report `Service definition is stale`. That is a side
+effect of a hand-edited launchd plist rather than a real mismatch, and the `gateway start` it
+suggests does not fix it. Leave the running gateway alone.
 
 ## Install
 

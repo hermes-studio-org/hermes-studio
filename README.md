@@ -58,7 +58,7 @@ cockpit-side failure is diagnosable afterwards), **surface_v1 injection** (dispa
 ACP `api_content` sidecar, keeping the operator's words as the only text in a turn and operator metadata out of durable transcripts), and a **DeepSeek web backend** (search +
 extract on the model key) — come from the fork's integration build instead. That is a five-line install:
 [§ Which Hermes to run](docs/installation.md#which-hermes-to-run) — currently the tag
-`studio/v0.23.0/merge-20261206-1338`, on Hermes `v0.23.0`.
+`studio/v1.0.0/merge-20261211-2359`, on Hermes `v1.0.0`.
 
 This build also reports each session's tool inventory (names, descriptions, input schemas and MCP
 server provenance) to the cockpit over ACP, so the usage preview can show what a tool actually
@@ -69,14 +69,14 @@ deliveries, so a session is no longer wedged behind a lost turn with no way to r
 to such a session discards the lost turn and delivers the new message (editor) or returns a
 not-delivered receipt (cross-session dispatch).
 
-**Already running a build from before 0.23? Do these two steps, or the cockpit comes up with every session failing.** Hermes 0.23 moved the agent into the home's gateway, which moves both the service definition and the ownership of the home's sessions:
+**Already running a build from before 0.23 — or from the 0.23 integration pin? Do these two steps, or the cockpit comes up with every session failing.** Since Hermes 0.23 the agent lives in the home's gateway, which moves both the service definition and the ownership of the home's sessions:
 
 ```bash
 hermes gateway install --force --start-now   # without it: no session starts (new ones included)
 hermes sessions adopt                        # without it: old chats vanish from the cockpit
 ```
 
-Skipping the first fails every slot with `Gateway inaccessible: service_identity_unverified` (Hermes Studio only shows `Internal error`); skipping the second leaves your conversations in the database owned by nobody, so the catalog leaves them out. Neither touches transcripts, and both are idempotent — [§ Coming from a build that ran on Hermes 0.22 or older](docs/installation.md#coming-from-a-build-that-ran-on-hermes-022-or-older).
+Skipping the first fails every slot with `Gateway inaccessible: service_identity_unverified` (Hermes Studio only shows `Internal error`); skipping the second leaves your conversations in the database owned by nobody, so the catalog leaves them out. Neither touches transcripts, and both are idempotent — [§ Coming from a build that ran on Hermes 0.22 or older](docs/installation.md#coming-from-a-build-that-ran-on-hermes-022-or-older). Moving from the 0.23 pin to the 1.0 build takes the same two commands, and storage needs nothing: [§ Coming from the 0.23 integration build](docs/installation.md#coming-from-the-023-integration-build).
 
 The first slot you start will use the Hermes home **your own agent already uses**
 (`~/.hermes`) unless the backend row names another one — see "HERMES_HOME" below.
