@@ -41,6 +41,7 @@ const SET_NAV: { id: string; label: string; hint: string; items: { anchor: strin
       { anchor: "set-account", label: "账号" },
       { anchor: "set-sessions", label: "登录会话" },
       { anchor: "set-locks", label: "登录失败锁定" },
+      { anchor: "set-version", label: "版本" },
     ],
   },
   {
@@ -194,6 +195,46 @@ function draftOf(v: SettingsView): Draft {
 
 const sameDraft = (a: Draft, b: Draft): boolean => JSON.stringify(a) === JSON.stringify(b);
 
+
+/**
+ * Which release is this? A read-only row, deliberately at the END of 账号与安全 — it is a fact about
+ * the instance, not a setting, so it must not compete with the things an operator came here to change.
+ *
+ * The three parts answer three different questions: `version` is what was published, `commit` is
+ * which tree this PROCESS booted from (the tree can be moved under it), and `asset` is the bundle the
+ * page actually loaded (a tab left open across a deploy keeps the old one). A dev instance says so
+ * in the same line — otherwise a scratch backend looks exactly like a real release.
+ */
+function VersionCard(): JSX.Element {
+  const [v, setV] = useState<{ version?: unknown; commit?: unknown; asset?: unknown; dev?: unknown } | null>(null);
+  useEffect(() => {
+    let live = true;
+    fetch("/api/version", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((d) => { if (live) setV(d as typeof v); })
+      .catch(() => { if (live) setV({}); });
+    return () => { live = false; };
+  }, []);
+  const version = typeof v?.version === "string" && v.version.trim() ? v.version.trim() : null;
+  const commit = typeof v?.commit === "string" && v.commit.trim() ? v.commit.trim() : null;
+  const asset = typeof v?.asset === "string" && v.asset.trim() ? v.asset.trim() : null;
+  const dev = v?.dev === true;
+  const line = [
+    version ? `版本 ${version}${dev ? " (dev)" : ""}` : "版本 —",
+    commit ?? "commit —",
+    asset ? `构建 ${asset}` : null,
+  ].filter(Boolean).join(" · ");
+  return (
+    <section className="set-card" id="set-version" data-setgroup="account">
+      <h3>版本</h3>
+      <p className="set-hint">这台机器正在跑的 Studio。dev 标记表示它是一个开发实例，不是正式发布。</p>
+      <div className="set-row">
+        <label>当前版本</label>
+        <div className="set-version" data-version-line title={line}>{line}</div>
+      </div>
+    </section>
+  );
+}
 
 export function SettingsPage({ onClose, sessionId }: { onClose: () => void; sessionId?: string }): JSX.Element {
   const theme = useTheme();
@@ -804,6 +845,9 @@ export function SettingsPage({ onClose, sessionId }: { onClose: () => void; sess
           account={acc}
           onChanged={(next) => setAcc((cur) => (cur ? { ...cur, ...next } : cur))}
         />
+
+        {/* ---------- 版本（只读）：一眼看出这台机器跑的是哪个 release ---------- */}
+        <VersionCard />
 
         <h4 className="set-group" id="grp-agent" data-setgroup="agent">智能体</h4>
         {/* ---------- 后端：用哪个命令 / 哪个 home / 哪个 profile（M6） ---------- */}

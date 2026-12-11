@@ -3982,8 +3982,7 @@ html:has(.call-mode)::-webkit-scrollbar { display: none; }
 }
 .pane-picker-item svg { opacity: 0.9; }
 
-/* ============================================================================
-   会话拓扑面板（2026-11-03）
+/* =====================================================================   会话拓扑面板（2026-11-03）
    ----------------------------------------------------------------------------
    一块画布 = 若干工作空间分区，分区里是会话卡片，卡片之间是派活/转交的连线。
    几何全部由 `topology-layout.ts` 算好（纯函数、可单测），这里只管外观 —— 所以
@@ -4399,8 +4398,7 @@ html:has(.call-mode)::-webkit-scrollbar { display: none; }
   .tb-list.usage-tools { min-width: 0; max-height: 60vh; }
 }
 
-/* ============================================================================
-   记忆页（0.44.0）
+/* =====================================================================   记忆页（0.44.0）
    ----------------------------------------------------------------------------
    一天一格，格内 3×3 点。几何由 `memory-calendar.ts` 算好（纯函数、可单测），这里
    只管外观 —— 所以格的尺寸是 CSS 的事，点有几个、什么颜色只认渲染出来的 DOM。
@@ -4634,3 +4632,11 @@ html:has(.call-mode)::-webkit-scrollbar { display: none; }
 .completion-body { margin-top: 6px; font-size: 0.95em; }
 .completion-trunc { font-size: 0.82em; opacity: 0.75; margin-top: 4px; }
 .completion-meta { font-size: 0.8em; opacity: 0.6; margin-top: 4px; }
+/* ---- 设置·版本（只读一行，settings-version） ------------------------------------------------
+   A fact, not a control: no border, no input affordances, tabular digits so two builds read as
+   comparable strings, and it wraps instead of clipping on a phone (a hash cut in half is useless). */
+.set-version {
+  font-size: 0.92em; opacity: 0.9; text-align: right;
+  font-variant-numeric: tabular-nums; word-break: break-all; line-height: 1.5;
+}
+@media (max-width: 560px) { .set-version { text-align: left; } }
