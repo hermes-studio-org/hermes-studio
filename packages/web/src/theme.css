@@ -3451,6 +3451,18 @@ html:has(.call-mode)::-webkit-scrollbar { display: none; }
 }
 @keyframes cc-pulse { 0%, 100% { opacity: 0.5; transform: scale(0.8); } 50% { opacity: 1; transform: scale(1.2); } }
 .call-cc-n { margin-left: auto; font-size: 11.5px; font-variant-numeric: tabular-nums; color: var(--text-dim); }
+/* 表情名：绝对定位在字幕面板左上角之外（与小脸同一行），不进 header 的 flex，
+   所以窄屏上不挤压相位/打断开关/条数；低对比、小字、不吃指针。 */
+.call-mood-label {
+  position: absolute; top: 14px; left: 16px; z-index: 3;
+  padding: 2px 7px; border-radius: 999px;
+  background: rgba(9,12,20,0.28); color: var(--text-dim);
+  font-size: 11px; line-height: 1.3; letter-spacing: 0.03em;
+  white-space: nowrap; pointer-events: none; opacity: 0.78;
+}
+@media (max-width: 480px) {
+  .call-mood-label { top: 16px; left: 12px; font-size: 10.5px; }
+}
 .call-cc-latest {
   position: absolute; left: 50%; bottom: 58px; transform: translateX(-50%); z-index: 3;
   min-height: 28px; padding: 0 12px; border-radius: 999px;

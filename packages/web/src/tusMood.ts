@@ -97,6 +97,17 @@ export const MOODS: TusMood[] = [
   "working", "asking", "calm", "confused",
 ];
 
+/** 字幕标签上的中文名。只按上面这 20 个 id 命名，不另造情绪词 —— 表情叫什么，字幕就写什么。
+ *  官方九表情沿用本文件里已有的读法（surprised→惊讶、inspecting→好奇、sleepy→困倦、
+ *  squinted→专注）；我们自己的两张按代码注释写（working 工具中、asking 等授权）。 */
+export const TUS_MOOD_LABELS: Record<TusMood, string> = {
+  idle: "待机", talking: "说话", loading: "加载", sleep: "睡着",
+  lookLeft: "向左看", lookRight: "向右看", scan: "扫视", strive: "较劲",
+  focus: "专注", drowsy: "困倦", happy: "开心", sad: "难过",
+  surprise: "惊讶", curious: "好奇", wink: "眨眼", error: "出错",
+  working: "工具中", asking: "等授权", calm: "平静", confused: "困惑",
+};
+
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 // Grok Bot 的九个官方表情（数据来自 `grokbot-anatomy/js/vendor/grok-recipes.json` 的 `expressions`
 // 段，2026-10-12 从原引擎提取）。字段保留官方的：`off` 眼心偏移、`wid` 半宽（描边半径）、

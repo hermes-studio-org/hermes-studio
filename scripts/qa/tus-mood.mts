@@ -12,7 +12,7 @@ import {
   ASKING_DOZE_MS, BLINK_BLOCKED, BLINK_CLOSE_MS, BLINK_HOLD_MS, BLINK_MS, BLINK_OVERSHOOT,
   CLIP_DY_UNIT, CLIP_MAX_MS, CLIP_MIN_MS, CLIP_NAMES, CLIP_PRIORITY, CLIP_ROT_UNIT, CLIPS, EMO_MOODS,
   GROK_BLINK_BLOCKED, GROK_EXPRESSION_ALIASES, GROK_EXPRESSION_MOOD, GROK_EXPRESSION_NAMES, GROK_EXPRESSIONS, GROK_FACE,
-  IDLE_LOOK_MS, IDLE_REST_MS, MOODS, NO_OUTPUT_LOOK_MS, OVERSHOOT, TOOL_SUBSTATES, WAKE_MS, WARMTH_MS,
+  IDLE_LOOK_MS, IDLE_REST_MS, MOODS, NO_OUTPUT_LOOK_MS, OVERSHOOT, TOOL_SUBSTATES, TUS_MOOD_LABELS, WAKE_MS, WARMTH_MS,
   WORK_FLICK_MS, activityOf, applyClip, ballFrame, blinkClosureAt, blinkScaleAt, clipDurationMs, clipFor,
   clipFrameAt, clipPeak, deriveEmotion, workBeat, emoTagHint, EMO_TAG_VALUES, stripEmoTags, exprFor, eyeFrame,
   eyeSepAngle, eyeSpacing, gazeAngles, grokEyeBox, grokExpressionOf, lifeBeat, moodFor, nextBlinkMs,
@@ -91,6 +91,23 @@ const eye = (mood: TusMood, o: Partial<Parameters<typeof eyeFrame>[0]> = {}) =>
     GROK_EXPRESSION_NAMES.every((n) => !!GROK_EXPRESSION_MOOD[n])
     && GROK_EXPRESSION_MOOD.calm === "calm" && GROK_EXPRESSION_MOOD.confused === "confused"
     && GROK_EXPRESSION_MOOD.neutral === "idle");
+}
+
+// 1.6 字幕表情名：名字跟着代码里那 20 张脸走，不另造词。缺一张就有一个表情在字幕里说不出名字。
+{
+  check("every shipped mood has a Chinese label", MOODS.every((m) => {
+    const v = TUS_MOOD_LABELS[m];
+    return typeof v === "string" && v.length > 0 && /[\u4e00-\u9fff]/.test(v);
+  }), MOODS.filter((m) => !TUS_MOOD_LABELS[m]).join(","));
+  check("the label table has no extra or invented mood",
+    Object.keys(TUS_MOOD_LABELS).length === MOODS.length
+      && Object.keys(TUS_MOOD_LABELS).every((k) => MOODS.includes(k as TusMood)),
+    Object.keys(TUS_MOOD_LABELS).join(","));
+  check("official-face labels keep the code's own names",
+    TUS_MOOD_LABELS.happy === "开心" && TUS_MOOD_LABELS.sad === "难过"
+      && TUS_MOOD_LABELS.surprise === "惊讶" && TUS_MOOD_LABELS.calm === "平静"
+      && TUS_MOOD_LABELS.confused === "困惑" && TUS_MOOD_LABELS.working === "工具中"
+      && TUS_MOOD_LABELS.asking === "等授权");
 }
 
 // 2. Eye separation — focus pulls together, drowsiness drifts apart.

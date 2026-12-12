@@ -15,6 +15,12 @@ const CDP = process.env.CDP ?? "http://127.0.0.1:9223";
 const PORT = Number(process.env.PORT ?? 8949);
 const BASE = `http://127.0.0.1:${PORT}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const MOOD_LABELS = {
+  idle: "待机", talking: "说话", loading: "加载", sleep: "睡着", lookLeft: "向左看", lookRight: "向右看",
+  scan: "扫视", strive: "较劲", focus: "专注", drowsy: "困倦", happy: "开心", sad: "难过",
+  surprise: "惊讶", curious: "好奇", wink: "眨眼", error: "出错", working: "工具中", asking: "等授权",
+  calm: "平静", confused: "困惑",
+};
 const killGroup = (t) => { const pid = typeof t === "number" ? t : t?.pid; if (!pid) return; try { process.kill(-pid, "SIGKILL"); } catch { try { killGroup(pid); } catch {} } };
 
 let pass = 0, fail = 0;
@@ -87,6 +93,8 @@ try {
         ? getComputedStyle(document.querySelector('.call-orb-canvas')).opacity : '' }; })()`);
   check("a call opens in the caption view by default",
     opened.caption === "true" && opened.panel === true, JSON.stringify(opened));
+  check("the mood label is hidden by default",
+    await ev(`!document.querySelector('.call-mood-label')`));
   const EDGE = () => ev(`(() => { const m = document.querySelector('.call-mode');
     const cs = getComputedStyle(m, '::before');
     return { level: Number(getComputedStyle(m).getPropertyValue('--call-halo-level')) || 0,
@@ -272,6 +280,42 @@ try {
   check("switch is ON by default", await ev(`document.querySelector('input[aria-label="字幕里显示表情"]')?.checked === true`));
   check("caption-face size starts at the button size (100%)",
     await ev(`document.querySelector('input[aria-label="字幕表情大小"]')?.value === '100'`));
+  check("the settings sheet has the mood-label switch",
+    await ev(`!!document.querySelector('input[aria-label="字幕里显示表情名"]')`));
+  check("the mood-label switch is OFF by default",
+    await ev(`document.querySelector('input[aria-label="字幕里显示表情名"]')?.checked === false`));
+  const headBeforeLabel = await ev(`(() => { const h = document.querySelector('.call-cc-head');
+    return h ? JSON.stringify([...h.children].map((e) => { const r = e.getBoundingClientRect();
+      return [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)]; })) : null; })()`);
+  await ev(`(document.querySelector('input[aria-label="字幕里显示表情名"]').click(), 1)`);
+  await sleep(450);
+  const labelOn = await ev(`(() => {
+    const l = document.querySelector('.call-mood-label'), f = document.querySelector('.call-cc-face');
+    const h = document.querySelector('.call-cc-head');
+    if (!l || !f) return null;
+    const a = l.getBoundingClientRect(), b = f.getBoundingClientRect();
+    const cs = getComputedStyle(l);
+    return { text: (l.textContent ?? '').trim(), mood: f.getAttribute('data-mood'),
+      left: Math.round(a.x), top: Math.round(a.y), right: Math.round(a.right), bottom: Math.round(a.bottom),
+      faceLeft: Math.round(b.x), faceTop: Math.round(b.y), faceRight: Math.round(b.right),
+      vw: innerWidth, fontSize: parseFloat(cs.fontSize), opacity: Number(cs.opacity),
+      pointer: cs.pointerEvents,
+      head: JSON.stringify([...h.children].map((e) => { const r = e.getBoundingClientRect();
+        return [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)]; })) };
+  })()`);
+  check("the label appears at the top-left and never overlaps the centred face",
+    !!labelOn && labelOn.left >= 8 && labelOn.right <= labelOn.faceLeft - 4
+      && Math.abs(labelOn.top - labelOn.faceTop) <= 8 && labelOn.right < labelOn.vw / 2,
+    JSON.stringify(labelOn));
+  check("the label is small, dim and does not take pointer input",
+    !!labelOn && labelOn.fontSize <= 12 && labelOn.opacity > 0 && labelOn.opacity <= 0.85
+      && labelOn.pointer === "none", JSON.stringify(labelOn));
+  check("the label text is the Chinese name of the current mood",
+    !!labelOn && MOOD_LABELS[labelOn.mood] === labelOn.text,
+    JSON.stringify({ mood: labelOn?.mood, text: labelOn?.text }));
+  check("the label does not squeeze the caption header on a 390px phone",
+    !!labelOn && labelOn.head === headBeforeLabel,
+    JSON.stringify({ before: headBeforeLabel, after: labelOn?.head }));
   await setRange('input[aria-label="字幕表情大小"]', 150);
   await sleep(500);
   const sized150 = await shape();
@@ -320,8 +364,18 @@ try {
   await ev(`(()=>{if(document.querySelector('.call-cc')) return 1; const b=document.querySelector('.call-cc-btn'); if(b) b.click(); return 1})()`);
   await waitFor(`document.querySelector('.call-cc') ? 1 : 0`, 8000);
   check("the OFF choice survives a reload", await ev(`!document.querySelector('.call-cc-face')`));
+  check("the label survives a reload when it was left on",
+    await ev(`!!document.querySelector('.call-mood-label')`));
+  check("the label choice is persisted on the server",
+    (await ev(`(async()=>{const r=await fetch('/api/settings');const j=await r.json();return Boolean(j.call?.captionMoodLabel)})()`)) === true);
   await ev(`document.querySelector('button[aria-label="通话设置"]')?.click(), 1`);
   await waitFor(`document.querySelector('.call-sheet') ? 1 : 0`, 6000);
+  check("the persisted label switch reads back as ON",
+    await ev(`document.querySelector('input[aria-label="字幕里显示表情名"]')?.checked === true`));
+  await ev(`(document.querySelector('input[aria-label="字幕里显示表情名"]').click(), 1)`);
+  await sleep(350);
+  check("turning the label switch off removes it",
+    await ev(`!document.querySelector('.call-mood-label')`));
   await ev(`(document.querySelector('input[aria-label="字幕里显示表情"]').click(), 1)`);
   await sleep(400);
   const s2 = await shape();
@@ -338,6 +392,24 @@ try {
   check("the server rejects a non-boolean captionFace", bad === 400, String(bad));
   const badScale = await ev(`(async()=>{const r=await fetch('/api/settings',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({call:{captionFaceScale:550}})});return r.status})()`);
   check("the server rejects a caption-face size outside 100–500", badScale === 400, String(badScale));
+
+  // 恢复默认必须把 caption 一并复位：先真关掉字幕（顶部按钮写服务端），再点恢复默认。
+  await ev(`document.querySelector('.call-sheet-x')?.click(), 1`);
+  await sleep(250);
+  await ev(`(document.querySelector('.call-cc-btn')?.click(), 1)`);
+  if (!(await waitFor(`!document.querySelector('.call-cc')`, 6000))) throw new Error("caption did not turn off");
+  const captionOff = await ev(`(async()=>{const r=await fetch('/api/settings');const j=await r.json();return Boolean(j.call?.caption)})()`);
+  check("caption is really OFF before the restore-default check", captionOff === false, String(captionOff));
+  await ev(`document.querySelector('button[aria-label="通话设置"]')?.click(), 1`);
+  await waitFor(`document.querySelector('.call-sheet') ? 1 : 0`, 6000);
+  await ev(`([...document.querySelectorAll('.call-sheet-btn')].find(b=>b.textContent.trim()==='恢复默认')?.click(), 1)`);
+  await sleep(500);
+  check("恢复默认 turns captions back on",
+    (await ev(`document.querySelector('.call-mode')?.dataset.caption === 'true' && !!document.querySelector('.call-cc')`)) === true);
+  check("恢复默认 turns the mood label back off",
+    await ev(`!document.querySelector('.call-mood-label')`));
+  const captionBack = await ev(`(async()=>{const r=await fetch('/api/settings');const j=await r.json();return Boolean(j.call?.caption)})()`);
+  check("恢复默认 persists the caption default", captionBack === true, String(captionBack));
 } catch (e) {
   fail++;
   console.log(`FAIL  harness error: ${e?.message ?? e}`);
