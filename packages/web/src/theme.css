@@ -2611,9 +2611,11 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
 /* The hint is a sibling of `.title`, on the SAME row, to the right of the name. Never a second
    line: it costs no row height and the row still measures like any other session row. */
 .rail-pinned .rail-main-role {
-  flex: 0 0 auto; margin-left: 10px;
+  flex: 0 0 auto; flex-shrink: 0; margin-left: 10px;
   font-size: 10px; font-weight: 500; letter-spacing: 0.2px;
-  color: var(--text); white-space: nowrap;
+  /* Accent as TEXT, not as fill: --accent-text is the theme-tuned contrast variant
+     (dark palette #4aacdf ≈ 6.9:1, light palette #16659b ≈ 6.2:1). Never a raw hex. */
+  color: var(--accent-text); white-space: nowrap;
 }
 .rail-pinned-create .rail-main-create { width: 100%; margin: 0; }
 .main-star { color: #e8b544; margin-right: 6px; vertical-align: -1px; flex: none; }
@@ -4300,9 +4302,12 @@ html:has(.call-mode)::-webkit-scrollbar { display: none; }
 /* 手机：这两行是抽屉里最常用的一行入口，抬到 40px 的命中区，字号也回到正文大小。 */
 @media (max-width: 720px) {
   .rail-nav-item { padding: 10px 10px; font-size: 13px; }
-  /* The drawer is short: keep the pinned control to one compact row and drop the inline hint. */
+  /* The drawer is short: keep the pinned control to one compact row. */
   .rail-pinned { margin: 4px 8px 6px; padding: 0 0 4px; }
-  .rail-pinned [data-rail-main-role] { display: none; }
+  /* The phone drawer is a full rail, not the 60px compact strip: keep the standing-role hint.
+     It never wraps; the name next to it is the part allowed to ellipsise. */
+  .rail-pinned [data-rail-main-role],
+  .sidebar.compact [data-rail-main-role] { display: inline; }
 }
 
 /* ── 拓扑：折叠与拖动（issue #95） ─────────────────────────────────────────────

@@ -126,6 +126,18 @@ try {
     dom.row && dom.normal && dom.row.height <= dom.normal.height + 2,
     `pinned=${dom.row?.height} normal=${dom.normal?.height}`);
   check("wide: hint text is 常驻总控", dom.hintText === "常驻总控", dom.hintText);
+  const hintPaint = await ev(`(() => {
+    const h = document.querySelector('[data-rail-main-role]'); if (!h) return null;
+    const probe = document.createElement('span');
+    probe.style.color = 'var(--accent-text)'; document.body.appendChild(probe);
+    const expected = getComputedStyle(probe).color; probe.remove();
+    const cs = getComputedStyle(h);
+    return { color: cs.color, expected, shrink: cs.flexShrink, ws: cs.whiteSpace, size: cs.fontSize };
+  })()`);
+  check("wide: hint paints with the theme accent-text token (never a raw hex)",
+    Boolean(hintPaint) && hintPaint.color === hintPaint.expected, JSON.stringify(hintPaint));
+  check("wide: hint never shrinks or wraps", Boolean(hintPaint) && hintPaint.shrink === "0" && hintPaint.ws === "nowrap",
+    JSON.stringify(hintPaint));
   check("wide: Main Bot name is not clipped by the inline hint",
     Boolean(dom.name) && dom.name.right <= dom.title.right + 1,
     `name=${JSON.stringify(dom.name)} title=${JSON.stringify(dom.title)}`);
@@ -189,17 +201,22 @@ try {
   const phone = await ev(`(() => {
     const q=s=>document.querySelector(s), side=q('.sidebar'), pin=q('.rail-pinned'), list=q('.session-list');
     const y=e=>e?+e.getBoundingClientRect().top.toFixed(1):null;
+    const r=e=>e?(({top,left,right,bottom})=>({top:+top.toFixed(1),left:+left.toFixed(1),right:+right.toFixed(1),bottom:+bottom.toFixed(1)}))(e.getBoundingClientRect()):null;
     if(!side||!pin||!list) return {err:'missing'};
-    const before=y(pin), hint=q('[data-rail-main-role]');
+    const before=y(pin), hint=q('[data-rail-main-role]'), hintEl=hint, row=pin?.querySelector('.session-item');
     list.scrollTop=160;
     return {open:side.classList.contains('open'), before, after:y(pin),
       inList:list.contains(pin), hintVisible:!!hint&&getComputedStyle(hint).display!=='none',
+      hintText:hint?.textContent||'', hint:hintEl?r(hintEl):null, row:row?r(row):null,
       listH:+list.getBoundingClientRect().height.toFixed(1)};
   })()`);
   check("phone: drawer open, pinned visible at top and outside the scroller",
     phone.open && !phone.inList && phone.before > 0 && phone.listH > 40, JSON.stringify(phone));
   check("phone: pinned top unchanged when the list scrolls", Math.abs(phone.before - phone.after) <= 1, JSON.stringify(phone));
-  check("phone: inline hint hidden to save vertical space", phone.hintVisible === false, JSON.stringify(phone));
+  check("phone: inline hint is visible on the same row as Main Bot",
+    phone.hintVisible === true && phone.hintText === "常驻总控" && Boolean(phone.hint) && Boolean(phone.row)
+      && phone.hint.top >= phone.row.top - 1 && phone.hint.bottom <= phone.row.bottom + 1
+      && phone.hint.left >= phone.row.left, JSON.stringify(phone));
 } finally {
   await close();
 }
