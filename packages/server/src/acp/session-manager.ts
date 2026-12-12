@@ -28,7 +28,7 @@ import { describeAcpError } from "./errors.js";
 import { withFenceRetry } from "./fence-retry.js";
 import { replayConfigOption, cockpitHandshakeMeta } from "./replay-and-handshake.js";
 import { busyTurnState } from "./turn-busy.js";
-import { clipBody, payloadText, replyBodyMax, truncationTail } from "./reply-body.js";
+import { clipBody, payloadText, receiptSourceTitle, replyBodyMax, truncationTail } from "./reply-body.js";
 import { completionSurface, type StudioSurfaceMeta } from "./surface.js";
 import { thinkingOptionOf, voiceAppliesToPrompt, voiceSurfaceMeta } from "./voice-mode.js";
 import {
@@ -973,7 +973,7 @@ export class SessionManager {
   }
 
   /** 登记项的公共收尾：清静默计时器、删内存条目、DB 标终态字段。DB 行保留 24h 供 list 查历史。 */
-  #retireTurnReply(target: string, id: string, patch: Partial<TurnReply>): TurnReply | null {
+  #retireTurnReply(target: string, id: string, patch: Partial<TurnReply>): (TurnReply & { id?: string }) | null {
     const timer = this.#idleTimers.get(id);
     if (timer) { clearTimeout(timer); this.#idleTimers.delete(id); }
     const rows = this.#turnReplies.get(target);
@@ -991,7 +991,10 @@ export class SessionManager {
         delivered_at: entry.deliveredAt, cancelled_at: entry.cancelledAt,
       });
     }
-    return entry ?? null;
+    // Keep the id on the retired entry: delivery freezes the body back onto the durable row via
+    // `patchTurnReply(e.id, ...)`. Returning a bare TurnReply made every normal "waited for idle"
+    // receipt lose that write, so the card could carry the answer while turn_replies.body stayed NULL.
+    return entry ? { id, ...entry } : null;
   }
 
   dropTurnReply(target: string, id: string): void {
@@ -3174,9 +3177,14 @@ export class SessionManager {
           : outcome.note
             ? (/停止等待|超过/.test(outcome.note) ? "timeout" : "neutral")
             : "done";
+      // The card says who ANSWERED, not who dispatched. `e.originTitle` is the caller ("Main Bot");
+      // the title the operator wants on the card is the TARGET session's, read at delivery time.
+      const targetTitle = this.#store.getSession(target)?.title
+        ?? this.#sessions.get(target)?.info.title
+        ?? null;
       const completion: CompletionBlock = {
         source: target,
-        sourceTitle: e.originTitle ?? null,
+        sourceTitle: receiptSourceTitle(targetTitle, target),
         status,
         durationMs: outcome.durationMs ?? null,
         doneWhen: e.doneWhen ?? null,

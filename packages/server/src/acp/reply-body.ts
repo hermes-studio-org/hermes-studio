@@ -20,17 +20,32 @@ export function replyBodyMax(env: NodeJS.ProcessEnv = process.env): number {
   return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : REPLY_BODY_DEFAULT_MAX;
 }
 
-/** Text out of a stored agent payload — the folded text blocks, never tool/thought/usage rows. */
+/**
+ * Text of a text-only block. Both shapes occur in the wild: a folded array
+ * (`[{type:"text",text}]`) and the single object the current agent writes
+ * (`{type:"text",text}`). Thinking/tool/usage rows, and objects with no `type`, contribute
+ * nothing — counting those would put the agent's private scratch in the caller's receipt.
+ */
+function blockText(b: unknown): string {
+  if (!b || typeof b !== "object") return "";
+  const r = b as { type?: unknown; text?: unknown };
+  return r.type === "text" && typeof r.text === "string" ? r.text : "";
+}
+
+/** Text out of a stored agent payload — text blocks only, never tool/thought/usage rows. */
 export function payloadText(p: Record<string, unknown> | null): string {
   if (!p) return "";
-  const direct = typeof p.text === "string" ? p.text : "";
-  const blocks = Array.isArray(p.content) ? p.content : [];
-  const folded = blocks
-    .map((b) => (b && typeof b === "object" && (b as { type?: string }).type === "text"
-      ? String((b as { text?: string }).text ?? "")
-      : ""))
-    .join("");
+  const content = p.content;
+  const direct = blockText(p);
+  const folded = Array.isArray(content)
+    ? content.map(blockText).join("")
+    : blockText(content);
   return (direct || folded).trim();
+}
+
+/** The title a completion card shows: the TARGET's title, never the dispatch origin's. */
+export function receiptSourceTitle(title: string | null | undefined, fallback: string): string {
+  return typeof title === "string" && title.trim() ? title.trim() : fallback;
 }
 
 /** Cut to the cap, and say so. `bodyChars` is the ORIGINAL length — the caller decides whether to

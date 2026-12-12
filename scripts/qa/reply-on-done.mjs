@@ -137,8 +137,11 @@ try {
   check("…and it no longer borrows the worker's title (that is what drifts)",
     notice != null && !notice.includes("交付B"), String(notice).slice(0, 140));
   check("…with how long it took", /（\d+ 秒）/.test(String(notice)), String(notice).slice(0, 120));
-  check("…and it does NOT carry the answer body (that is what session messages is for)",
-    notice != null && !/Mock echo/.test(String(notice)) && String(notice).length < 200, String(notice).slice(0, 160));
+  // #133 changed the contract: the receipt now carries the answer itself. The old assertion here
+  // ("does NOT carry the body") pinned the pre-#133 behaviour and went silently stale when #133
+  // shipped — update the guard to the new contract instead of leaving a permanent red.
+  check("…and it DOES carry the answer body (#133: no second session messages read)",
+    notice != null && /Mock echo/.test(String(notice)) && String(notice).length > 200, String(notice).slice(0, 160));
 
   // ---- 3. 不带标志：同样秒回（阻塞已删除），只是没有回推 -------------------------------
   const plain = cli(asA, ["session", "send", B.id, "[hold:4000] 不带标志"]);

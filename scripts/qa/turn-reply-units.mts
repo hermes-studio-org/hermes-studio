@@ -6,6 +6,8 @@
 //
 //   npx tsx scripts/qa/turn-reply-units.mts
 import { briefOf } from "../../packages/server/src/acp/session-manager.ts";
+import { payloadText, receiptSourceTitle } from "../../packages/server/src/acp/reply-body.ts";
+import { completionFold, completionHeadline } from "../../packages/web/src/completion.ts";
 
 let pass = 0, fail = 0;
 const check = (name: string, ok: boolean, detail = ""): void => {
@@ -24,6 +26,37 @@ check("超过 50 字截断并加省略号", (() => {
 check("恰好 50 字不截断", briefOf("活".repeat(50)) === "活".repeat(50));
 check("空消息也有话可说（不返回空串）", briefOf("   ") === "（空消息）", JSON.stringify(briefOf("   ")));
 check("多行指令只留首行信息量（全在一行里）", !briefOf("- a\n- b\n- c").includes("\n"), JSON.stringify(briefOf("- a\n- b\n- c")));
+
+// ---- #133 修复守卫：正文形状 + 卡片头方向 ------------------------------------------------------
+check("payloadText: content 是单个 text 对象（当前 agent 真实形状）",
+  payloadText({ content: { type: "text", text: "收到，卡片探针正常。" } }) === "收到，卡片探针正常。",
+  JSON.stringify(payloadText({ content: { type: "text", text: "收到，卡片探针正常。" } })));
+check("payloadText: content 是 text block 数组（旧 agent 形状）",
+  payloadText({ content: [{ type: "text", text: "第一行" }, { type: "text", text: "第二行" }] }) === "第一行第二行");
+check("payloadText: non-text 类型不计入正文",
+  payloadText({ content: { type: "thinking", text: "内部推理" } }) === ""
+  && payloadText({ content: [{ type: "tool", text: "工具输出" }, { type: "text", text: "真答案" }] }) === "真答案");
+check("payloadText: null / 空对象不抛错也不编正文",
+  payloadText(null) === "" && payloadText({}) === "" && payloadText({ content: null }) === "");
+check("sourceTitle: 回推卡片取目标会话标题，不是发起方标题", (() => {
+  const title = receiptSourceTitle("升级studio 交回结果", "0e1ee703");
+  const head = completionHeadline({
+    source: "0e1ee703", sourceTitle: title, status: "done", durationMs: 13000,
+    doneWhen: null, body: "正文", bodyChars: 2, truncated: false,
+  });
+  return title === "升级studio 交回结果" && head.startsWith("来自「升级studio 交回结果」") && !head.includes("Main Bot");
+})());
+check("sourceTitle: 目标标题缺失时退回 id，不用发起方", receiptSourceTitle(null, "0e1ee703") === "0e1ee703"
+  && receiptSourceTitle("  ", "0e1ee703") === "0e1ee703");
+
+check("fold: 5 行不折叠、无按钮判据", (() => {
+  const f = completionFold(["1", "2", "3", "4", "5"].join("\n"));
+  return !f.canFold && f.lineCount === 5 && f.preview === "1\n2\n3\n4\n5";
+})());
+check("fold: 6 行折叠、只预览前 5 行，行数按原始正文", (() => {
+  const f = completionFold(["1", "2", "3", "4", "5", "6"].join("\n"));
+  return f.canFold && f.lineCount === 6 && f.preview === "1\n2\n3\n4\n5";
+})());
 
 console.log(`\n${fail ? "FAIL" : "ALL"} — ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
