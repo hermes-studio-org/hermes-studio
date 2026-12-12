@@ -2613,9 +2613,9 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
 .rail-pinned .rail-main-role {
   flex: 0 0 auto; flex-shrink: 0; margin-left: 10px;
   font-size: 10px; font-weight: 500; letter-spacing: 0.2px;
-  /* Accent as TEXT, not as fill: --accent-text is the theme-tuned contrast variant
-     (dark palette #4aacdf ≈ 6.9:1, light palette #16659b ≈ 6.2:1). Never a raw hex. */
-  color: var(--accent-text); white-space: nowrap;
+  /* Same blue as the completion card's role line: reuse --accent directly so the two
+     supporting labels cannot drift apart. Theme-tuned in both palettes; never a raw hex. */
+  color: var(--accent); white-space: nowrap;
 }
 .rail-pinned-create .rail-main-create { width: 100%; margin: 0; }
 .main-star { color: #e8b544; margin-right: 6px; vertical-align: -1px; flex: none; }

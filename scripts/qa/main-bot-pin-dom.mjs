@@ -128,14 +128,18 @@ try {
   check("wide: hint text is 常驻总控", dom.hintText === "常驻总控", dom.hintText);
   const hintPaint = await ev(`(() => {
     const h = document.querySelector('[data-rail-main-role]'); if (!h) return null;
-    const probe = document.createElement('span');
-    probe.style.color = 'var(--accent-text)'; document.body.appendChild(probe);
-    const expected = getComputedStyle(probe).color; probe.remove();
+    // Build the completion-card role line in place so we compare the REAL resolved colours,
+    // not a guess about which token each selector uses.
+    const wrap = document.createElement('div');
+    wrap.className = 'msg user completion-msg';
+    const role = document.createElement('span'); role.className = 'role'; role.textContent = 'x';
+    wrap.appendChild(role); document.body.appendChild(wrap);
+    const card = getComputedStyle(role).color; wrap.remove();
     const cs = getComputedStyle(h);
-    return { color: cs.color, expected, shrink: cs.flexShrink, ws: cs.whiteSpace, size: cs.fontSize };
+    return { color: cs.color, card, shrink: cs.flexShrink, ws: cs.whiteSpace, size: cs.fontSize };
   })()`);
-  check("wide: hint paints with the theme accent-text token (never a raw hex)",
-    Boolean(hintPaint) && hintPaint.color === hintPaint.expected, JSON.stringify(hintPaint));
+  check("wide: hint is exactly the completion card role blue (var(--accent))",
+    Boolean(hintPaint) && hintPaint.color === hintPaint.card, JSON.stringify(hintPaint));
   check("wide: hint never shrinks or wraps", Boolean(hintPaint) && hintPaint.shrink === "0" && hintPaint.ws === "nowrap",
     JSON.stringify(hintPaint));
   check("wide: Main Bot name is not clipped by the inline hint",
