@@ -26,6 +26,8 @@ import {
 import { forgetAgentOwner, recordAgentOwner, verifyAgentOwner } from "./agent-owner.js";
 import { describeAcpError } from "./errors.js";
 import { withFenceRetry } from "./fence-retry.js";
+import { replayConfigOption, cockpitHandshakeMeta } from "./replay-and-handshake.js";
+import { busyTurnState } from "./turn-busy.js";
 import { clipBody, payloadText, replyBodyMax, truncationTail } from "./reply-body.js";
 import { completionSurface, type StudioSurfaceMeta } from "./surface.js";
 import { thinkingOptionOf, voiceAppliesToPrompt, voiceSurfaceMeta } from "./voice-mode.js";
@@ -1711,14 +1713,18 @@ export class SessionManager {
   }
 
   /** 这个会话在 agent 侧那一轮还剩多久（issue #238）。读不到就说不知道。 */
-  #busyEta(id: string) {
+  #busyState(id: string) {
     const row = this.#store.getSession(id);
-    if (!row) return null;
+    if (!row) return { eta: null, unavailable: "no session row" };
     const shape = this.#spawnShape(row.backend);
-    if (!shape) return null;
+    if (!shape) return { eta: null, unavailable: "no backend shape" };
     const home = buildSpawnEnv(shape.spec).home;
     // 租约键是谱系（conversation）根；本地会话通常就是 ACP id 本身，行 id 兜底。
-    return busyTurnEta(home, [row.acpSessionId, id]);
+    return busyTurnState(home, [row.acpSessionId, id]);
+  }
+
+  #busyEta(id: string) {
+    return this.#busyState(id).eta;
   }
 
   /** #115: a turn the gateway owner admitted without our prompt() (background wake, cron, another
@@ -1747,7 +1753,11 @@ export class SessionManager {
       // misread that残留 as a foreign turn (# review R1 F1).
       if (Date.now() < (s.ownTurnLeaseGraceUntil ?? 0)) continue;
 
-      const eta = this.#busyEta(s.info.id);
+      const state = this.#busyState(s.info.id);
+      const eta = state.eta;
+      // #136: a failed schema/lock read is NOT a quiet tick. Reset the counter and leave the
+      // foreign-busy marker alone so a renamed column cannot silently clear the STOP button.
+      if (state.unavailable && s.foreignBusy) { s.noLeaseTicks = 0; continue; }
       // #117: 行存在但 holder 已死 = 崩溃残留，gateway 自己按 pid 判据也认为没人在跑；不能把它
       // 当成别处的回合置 foreignBusy，否则每条消息都会去 cancel 一个死回合、超时报错、永不自愈。
       // 只认 holderAlive===false 这个确定信号；remainingMs 过期不算（长回合会静态过期仍在跑，#107）。
@@ -1863,6 +1873,13 @@ export class SessionManager {
    * same click at 23:36:09 brought it back in 5.76 s. The operator read that as "the cockpit broke
    * again" (#234), so the retry belongs here rather than in their patience.
    */
+  /** #138: is this session actually able to accept a turn right now? A stored row is not enough —
+   *  a reaped/cold row has no ACP connection, and the old `/prompt` route happily returned 202 for it. */
+  isLive(id: string): boolean {
+    const s = this.#sessions.get(id);
+    return !!s && !!s.conn && !!s.info.acpSessionId && !s.info.system;
+  }
+
   async resume(id: string, opts: ResumeOpts = {}): Promise<SessionInfo> {
     let attempt = 0;
     for (;;) {
@@ -2292,15 +2309,17 @@ export class SessionManager {
         // "" is a legitimate "unset / follow default" — replaying it can be rejected as an
         // invalid option value, so only re-apply real picks.
         if (cfg?.id && cfg.currentValue) {
-          await conn
-            .setSessionConfigOption({ sessionId: acpId, configId: cfg.id, value: String(cfg.currentValue) })
-            .catch((e) => {
-              // Worth a line: the same "the agent was not idle yet, the write was dropped" shape that
-              // ate the mode applies here, and a thinking depth that silently resets is #48 all over.
+          const replayed = await replayConfigOption(
+            conn,
+            acpId,
+            { id: cfg.id, currentValue: cfg.currentValue },
+            (failed, err) => {
               console.log(
-                `[hermes-studio] session ${id}: config "${cfg.id}" not replayed: ${errMessage(e)}`,
+                `[hermes-studio] session ${id}: config "${failed.id}" not replayed: ${errMessage(err)}`,
               );
-            });
+            },
+          );
+          if (!replayed) continue;
         }
       }
       // 通话中 resume（页面刷新、空闲回收后再唤起）：把通话档位重新压下去，否则「恢复的会话」会带着
@@ -3967,13 +3986,9 @@ export class SessionManager {
    */
   #handshakeMeta(spec: BackendSpec): Record<string, unknown> | undefined {
     if (spec.kind !== "hermes") return undefined;
-    // Dual-send during the rename: the running gateway (old fork) reads `agentus`; a new fork
-    // reads `hermesStudio`. Both keys carry the same request, so either generation disables just
-    // `todo`. Unknown _meta keys are expanded into kwargs and ignored by the other generation.
-    return {
-      hermesStudio: { disabled_toolsets: ["todo"] },
-      agentus: { disabled_toolsets: ["todo"] },
-    } as Record<string, unknown>;
+    // #137: both generations get BOTH spellings. The fork logs unknown toolset names, so a future
+    // rename surfaces as a warning instead of silently re-enabling the built-in todo list.
+    return cockpitHandshakeMeta();
   }
 
   #planMcpServers(
@@ -5966,7 +5981,13 @@ function statusKindOf(u: Record<string, unknown>): string | undefined {
  *  「Session is free; loading the latest transcript...」这类租约闲聊返回 null：它们描述的是"此刻
  *  网络的呼吸"，一秒后就作废，落库只会把会话记录变成心跳日志。 */
 export function noteCategoryOf(text: string, statusKind?: string): "memory" | "compaction" | "warn" | null {
-  if (statusKind === "warn") return "warn";
+  // Structured first — the agent owns this vocabulary, so a reworded sentence must not matter.
+  // `compacting` is the heartbeat and `compacted` the completion; both must converge to one note.
+  if (statusKind === "warn" || statusKind === "memory" || statusKind === "compacting" || statusKind === "compacted" || statusKind === "compaction") {
+    return statusKind === "warn" ? "warn" : statusKind === "memory" ? "memory" : "compaction";
+  }
+  // Legacy fallback ONLY: an old agent emits lifecycle + English prose. Kept for compatibility,
+  // never used when the structured field is present.
   if (/Compacting context|Context compaction complete|compression:|compacting ~/i.test(text)) return "compaction";
   if (/recalled (?:relevant memory|1 memory|\d+ memories)/i.test(text)) return "memory";
   return null;

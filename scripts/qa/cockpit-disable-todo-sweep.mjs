@@ -20,12 +20,15 @@ const check = (name, ok, detail = "") => {
   console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  — ${detail}` : ""}`);
 };
 
-// The helper exists, is Hermes-only, and asks for exactly the `todo` toolset.
+const helper = readFileSync(path.join(root, "packages/server/src/acp/replay-and-handshake.ts"), "utf8");
+
+// The helper exists, is Hermes-only, and asks for BOTH spellings of the todo toolset (#137).
 check("handshake meta helper exists", /#handshakeMeta\s*\(/.test(src));
 check("meta is gated on Hermes backend", /spec\.kind\s*!==\s*"hermes"\s*\)\s*return undefined/.test(src));
-check("meta disables only the todo toolset", /disabled_toolsets:\s*\["todo"\]/.test(src));
-check("meta is nested under hermesStudio", /hermesStudio:\s*\{\s*disabled_toolsets/.test(src));
-check("legacy agentus key still sent for old gateways", /agentus:\s*\{\s*disabled_toolsets/.test(src));
+check("handshake uses the shared dual-spelling helper", /return cockpitHandshakeMeta\(\)/.test(src));
+check("both spellings are in one authoritative list", /DISABLED_TOOLSETS_FOR_COCKPIT\s*=\s*\["todo",\s*"todo_list"\]/.test(helper));
+check("meta is nested under hermesStudio", /hermesStudio:\s*\{\s*disabled_toolsets/.test(helper));
+check("legacy agentus key still sent for old gateways", /agentus:\s*\{\s*disabled_toolsets/.test(helper));
 
 // All three Hermes handshakes (new / load / resume-fresh) actually spread the meta onto the wire.
 const metaSpreads = (src.match(/\.\.\.\(\w*Meta \? \{ _meta: \w*Meta \} : \{\}\)/g) || []).length;

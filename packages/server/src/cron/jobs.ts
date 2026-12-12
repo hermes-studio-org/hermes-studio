@@ -16,6 +16,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
+import { assertSqliteColumns, warnSqliteUnavailable } from "../acp/sqlite-schema.js";
 import type { CronIncident, CronJob, CronView, CronRun, CronRunsView, CronIncidentsView } from "../../../shared/src/index.js";
 
 /** 一个 hermes 目标：哪个 home、哪个 profile、用哪个可执行文件去转发。 */
@@ -145,6 +146,8 @@ export function readRuns(t: CronTarget, jobId: string | null, limit = 50): CronR
   const db = openDb(t);
   if (!db) return { available: false, why: `no executions.db under ${cronDirOf(t)}`, runs: [] };
   try {
+    const file = path.join(cronDirOf(t), "executions.db");
+    assertSqliteColumns(db, file, "executions", ["id", "job_id", "status", "started_at"]);
     const cap = Math.max(1, Math.min(500, Math.trunc(limit) || 50));
     const stmt = jobId
       ? db.prepare(`select id, job_id, source, status, started_at, finished_at, scheduled_instant, error, delivery_outcome
@@ -165,6 +168,7 @@ export function readRuns(t: CronTarget, jobId: string | null, limit = 50): CronR
     }));
     return { available: true, runs };
   } catch (e) {
+    warnSqliteUnavailable("readRuns", e);
     return { available: false, why: `could not read executions: ${(e as Error).message}`, runs: [] };
   } finally {
     try { db.close(); } catch { /* already closed */ }
@@ -176,6 +180,8 @@ export function readIncidents(t: CronTarget, state: string | null): CronIncident
   const db = openDb(t);
   if (!db) return { available: false, why: `no executions.db under ${cronDirOf(t)}`, incidents: [] };
   try {
+    const file = path.join(cronDirOf(t), "executions.db");
+    assertSqliteColumns(db, file, "cron_incidents", ["id", "state", "failure_type", "last_seen_at"]);
     const stmt = state
       ? db.prepare(`select id, job_id, state, failure_type, first_seen_at, last_seen_at, acked_at, closed_at, error
                     from cron_incidents where state = ? order by last_seen_at desc limit 200`)
@@ -195,6 +201,7 @@ export function readIncidents(t: CronTarget, state: string | null): CronIncident
     }));
     return { available: true, incidents };
   } catch (e) {
+    warnSqliteUnavailable("readIncidents", e);
     return { available: false, why: `could not read incidents: ${(e as Error).message}`, incidents: [] };
   } finally {
     try { db.close(); } catch { /* already closed */ }

@@ -22,6 +22,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Store } from "./store/store.js";
 import { isPromptSliceText } from "./title.js";
+import { assertSqliteColumns, warnSqliteUnavailable } from "./acp/sqlite-schema.js";
 
 export const SLICE_TITLE_REPAIR = "title-slice-tier";
 export const SLICE_TITLE_REPAIR_VERSION = 1;
@@ -60,6 +61,9 @@ export function agentStateTitle(home: string | null, ids: Array<string | null | 
   let db: DatabaseSync | null = null;
   try {
     db = new DatabaseSync(dbPath, { readOnly: true });
+    // #136: the agent owns this schema. A renamed column is a warning + `readable:false`, not
+    // a fake "no title" that would permanently re-rank the operator's rows.
+    assertSqliteColumns(db, dbPath, "sessions", ["id", "title", "title_source"]);
     const marks = clean.map(() => "?").join(",");
     const row = db
       .prepare(`select title, title_source from sessions where id in (${marks})`)
@@ -70,7 +74,8 @@ export function agentStateTitle(home: string | null, ids: Array<string | null | 
     if (row.title_source !== "llm") return { readable: true, title: null };
     const t = typeof row.title === "string" ? row.title.replace(/\s+/g, " ").trim() : "";
     return { readable: true, title: t || null };
-  } catch {
+  } catch (err) {
+    warnSqliteUnavailable("agentStateTitle", err);
     return { readable: false, title: null };
   } finally {
     try { db?.close(); } catch { /* already gone */ }
