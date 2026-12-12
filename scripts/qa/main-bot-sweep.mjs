@@ -453,8 +453,8 @@ const CDP = process.env.CDP ?? "http://127.0.0.1:9223";
     // 行右端的位置，让行随着派活开始/结束左右跳。
     check("没有派活时不画点容器（行不会因为点出现而位移）",
       await ev(`!document.querySelector('.rail-main-bot .main-delegations')`));
-    // 操作者批准的新形态：Main Bot 已搬出滚动列表，进独立 pinned 容器。对齐判据跟着升级：
-    // 容器左右缘与搜索框平齐（同级固定块），行本身在容器里留少量内边距。
+    // 操作者再收紧形态：Main Bot 行就是一条普通会话行，外面不再画卡片。判据改成行铺满 pinned
+    // 容器、与搜索框同宽；容器只有底部分隔线，没有底色和四周实线框。
     const geo = await ev(`(() => {
       const row = document.querySelector('.rail-main-bot .session-item');
       const box = document.querySelector('.rail-search-wrap');
@@ -472,15 +472,20 @@ const CDP = process.env.CDP ?? "http://127.0.0.1:9223";
                bodyL: +bb.left.toFixed(1), bodyR: +bb.right.toFixed(1),
                listL: +lr.left.toFixed(1), listR: +lr.right.toFixed(1),
                listPad: ls.padding, listId: listEl.id || listEl.className,
-               grpML: cs.marginLeft, grpMR: cs.marginRight };
+               grpML: cs.marginLeft, grpMR: cs.marginRight,
+               grpBg: cs.backgroundColor, grpBorder: cs.borderWidth, grpRadius: cs.borderRadius };
     })()`);
     const g = geo ?? { rowL: NaN, rowR: NaN, boxL: NaN, boxR: NaN, grpL: NaN, grpR: NaN };
     const fmt = `row=${g.rowL}..${g.rowR} search=${g.boxL}..${g.boxR} `
       + `Δleft=${(g.rowL - g.boxL).toFixed(1)} Δright=${(g.rowR - g.boxR).toFixed(1)} `
-      + `margins=${g.grpML}/${g.grpMR} grp=${g.grpL}..${g.grpR} body=${g.bodyL}..${g.bodyR} list=${g.listL}..${g.listR} listPad=${g.listPad} (${g.listId})`;
+      + `margins=${g.grpML}/${g.grpMR} grp=${g.grpL}..${g.grpR} body=${g.bodyL}..${g.bodyR} list=${g.listL}..${g.listR} listPad=${g.listPad} paint=${g.grpBg}/${g.grpBorder}/${g.grpRadius} (${g.listId})`;
     check("左缘与「Search sessions」平齐（pinned 容器 ≤1px）", !!geo && Math.abs(g.grpL - g.boxL) <= 1, fmt);
     check("右缘与「Search sessions」平齐（pinned 容器 ≤1px）", !!geo && Math.abs(g.grpR - g.boxR) <= 1, fmt);
-    check("Main Bot 行在 pinned 容器内，不贴边", !!geo && g.rowL > g.grpL && g.rowR < g.grpR, fmt);
+    check("Main Bot 行铺满 pinned 容器（无内嵌卡片）", !!geo && Math.abs(g.rowL - g.grpL) <= 1 && Math.abs(g.rowR - g.grpR) <= 1, fmt);
+    check("pinned 容器没有底色/四周实线框（只有底部分隔线）",
+      !!geo && g.grpBg === "rgba(0, 0, 0, 0)"
+        && (g.grpBorder === "0px 0px 1px" || g.grpBorder === "0px 0px 0px 1px")
+        && g.grpRadius === "0px", fmt);
     check("这一行不画后端头像（只有 ★ 和名字）", await ev(`!document.querySelector('.rail-main-bot .be-avatar')`));
     check("★ 就在名字前", await ev(`(() => {
       const t = document.querySelector('.rail-main-bot .session-item .title');
