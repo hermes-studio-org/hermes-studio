@@ -185,20 +185,32 @@ if (samePath) {
 }
 
 console.log("== stale fold flags are pruned ==");
+// The prune is intentionally two-step: a path must FIRST be seen in a live snapshot, then vanish.
+// Seeding a never-seen fake path would be KEPT by design (App.tsx:1235-1247), so the sweep has to
+// create a real session, see its fold key, delete it, and only then expect the key to disappear.
+const ghostDir = `/tmp/rail-prune-${Date.now()}`;
+const ghostKey = `ws:${ghostDir}`;
+const ghostId = await ev(`fetch('/api/sessions',{method:'POST',headers:{'content-type':'application/json'},
+  body:JSON.stringify({backend:'mock',cwd:${JSON.stringify(ghostDir)}})}).then(r=>r.json()).then(s=>s.id)`);
 const pruned = await ev(`(() => {
   const key = 'hermes-studio.railClosed';
   const o = JSON.parse(localStorage.getItem(key) || '{}');
-  o['ws:/nonexistent/directory/for-pruning'] = true;
+  o[${JSON.stringify(ghostKey)}] = true;
   localStorage.setItem(key, JSON.stringify(o));
   return Object.keys(o).length;
 })()`);
 await ev(`location.reload()`);
 await sleep(1200);
 await until(`Boolean(document.querySelector('#rail-workspaces .rail-group-head'))`, 20000);
+await sleep(500);
+await ev(`fetch('/api/sessions/${ghostId}',{method:'DELETE'}).then(r=>r.status)`);
+await ev(`location.reload()`);
+await sleep(1200);
+await until(`Boolean(document.querySelector('#rail-workspaces .rail-group-head'))`, 20000);
 await sleep(1500);
 const afterPrune = await ev(`(() => JSON.parse(localStorage.getItem('hermes-studio.railClosed') || '{}'))()`);
-check(!Object.keys(afterPrune).includes("ws:/nonexistent/directory/for-pruning"),
-  "a fold flag for a directory with no sessions is dropped on load", `${pruned} keys before, ${Object.keys(afterPrune).length} after`);
+check(!Object.keys(afterPrune).includes(ghostKey),
+  "a fold flag for a directory that was seen then dropped is pruned on load", `${pruned} keys before, ${Object.keys(afterPrune).length} after`);
 
 console.log(`\n${pass} ok, ${fail} failed`);
 closeTab();

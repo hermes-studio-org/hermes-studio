@@ -1,7 +1,7 @@
 // QA: the session rail (one-line rows, agent avatars, inline rename, per-session menu).
 // Drives the user's Edge over raw CDP against the scratch instance on :8901.
 //   node m_rail_qa.mjs
-const CDP = "http://127.0.0.1:9222";
+const CDP = process.env.CDP ?? "http://127.0.0.1:9222";
 const BASE = process.env.BASE ?? "http://127.0.0.1:8901";   // scratch instance (launch_scratch.py)
 const U = process.env.QA_USER ?? "scratch", P = process.env.QA_PASS ?? "scratch-pass-1";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
