@@ -91,9 +91,15 @@ export function completionFold(body: string): { canFold: boolean; lineCount: num
   return { canFold, lineCount: lines.length, preview: canFold ? lines.slice(0, 5).join("\n") : body };
 }
 
-/** The one line the collapsed card shows: who · what · how long. */
-export function completionHeadline(c: CompletionReceipt): string {
+/** The small line ABOVE the bubble. The answered session's title belongs here, inside 「」, never
+ *  inside the card. Note the exact separator the operator approved: a space-dot-space after
+ *  「完成回推」, then a dot with NO space before it after the closing 」. */
+export function completionSourceLine(c: CompletionReceipt): string {
   const who = c.sourceTitle || c.source;
   const secs = completionSeconds(c);
-  return [`来自「${who}」`, completionStatusText(c), secs].filter(Boolean).join(" · ");
+  return `来自「${who}」· ${completionStatusText(c)}${secs ? ` · ${secs}` : ""}`;
+}
+
+export function completionRoleLine(c: CompletionReceipt): string {
+  return `完成回推 · ${completionSourceLine(c)}`;
 }

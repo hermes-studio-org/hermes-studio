@@ -7,7 +7,7 @@
 //   npx tsx scripts/qa/turn-reply-units.mts
 import { briefOf } from "../../packages/server/src/acp/session-manager.ts";
 import { payloadText, receiptSourceTitle } from "../../packages/server/src/acp/reply-body.ts";
-import { completionFold, completionHeadline } from "../../packages/web/src/completion.ts";
+import { completionFold, completionRoleLine, completionSourceLine } from "../../packages/web/src/completion.ts";
 
 let pass = 0, fail = 0;
 const check = (name: string, ok: boolean, detail = ""): void => {
@@ -38,13 +38,20 @@ check("payloadText: non-text 类型不计入正文",
   && payloadText({ content: [{ type: "tool", text: "工具输出" }, { type: "text", text: "真答案" }] }) === "真答案");
 check("payloadText: null / 空对象不抛错也不编正文",
   payloadText(null) === "" && payloadText({}) === "" && payloadText({ content: null }) === "");
-check("sourceTitle: 回推卡片取目标会话标题，不是发起方标题", (() => {
+check("sourceTitle: 小字行带「」括号里的目标会话标题，不是发起方标题", (() => {
   const title = receiptSourceTitle("升级studio 交回结果", "0e1ee703");
-  const head = completionHeadline({
+  const role = completionRoleLine({
     source: "0e1ee703", sourceTitle: title, status: "done", durationMs: 13000,
     doneWhen: null, body: "正文", bodyChars: 2, truncated: false,
   });
-  return title === "升级studio 交回结果" && head.startsWith("来自「升级studio 交回结果」") && !head.includes("Main Bot");
+  return role === "完成回推 · 来自「升级studio 交回结果」· 跑完了 · 13 秒" && !role.includes("Main Bot");
+})());
+check("批量小字行也带「」括号，且不含「完成回推」前缀", (() => {
+  const line = completionSourceLine({
+    source: "a", sourceTitle: "回答方 A", status: "done", durationMs: null,
+    doneWhen: null, body: "正文", bodyChars: 2, truncated: false,
+  });
+  return line === "来自「回答方 A」· 跑完了";
 })());
 check("sourceTitle: 目标标题缺失时退回 id，不用发起方", receiptSourceTitle(null, "0e1ee703") === "0e1ee703"
   && receiptSourceTitle("  ", "0e1ee703") === "0e1ee703");

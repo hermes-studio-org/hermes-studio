@@ -30,7 +30,7 @@ const PANEL_MAX_KEY = "hermes-studio.panel-maximized";
 import { MIN_CHAT, usePaneWidth } from "./paneWidth";
 import { onOpenLocalFile, openLocalFile } from "./fileBus";
 import { diffLines, mergeChanges, type DiffLine, type FileChange, type ToolChange } from "./changes";
-import { completionFold, completionHeadline, completionSeconds, completionStatusText, type CompletionReceipt } from "./completion";
+import { completionFold, completionRoleLine, completionSourceLine, type CompletionReceipt } from "./completion";
 import { delegationColor, groupByStage, MAIN_BOT_GROUP, nextRailLimit, RAIL_ALL, RAIL_LIMIT_MAX, RAIL_RECENT, railRows, splitRecent } from "./rail";
 import {
   backspaceToken, caretInsideToken, insertToken, mentionChoices, mentionWorkspaces, stripToken,
@@ -3353,41 +3353,33 @@ function NoticeBlock({ text, base }: { text: string; base?: string }): JSX.Eleme
 }
 
 /**
- * #133 — the 完成回推 card.
+ * #133 — the 完成回推 card, in the shape the operator approved.
  *
- * Collapsed, it is ONE line: who answered, how it ended, how long it took. That is the whole
- * question a receipt exists to answer, and it costs one row instead of a wall of someone else's
- * prose. Expanding shows the answer the target actually gave (already carried by the notice, no
- * second `session messages` read) plus the 判据 the operator dispatched with.
+ * The source session's title is in the SMALL LINE above the bubble, wrapped in 「」, never inside
+ * the card. The bubble holds only the answer: its first five raw lines, with one fold button when
+ * the answer is longer. There is no second, card-level expand/collapse.
  *
- * A batch (`c.items`) is one card with N rows, each folding on its own: three jobs that finished
- * together must not open three unrelated bodies at once.
+ * A batch (`c.items`) is one card with N rows; each row gets its own small line and folds on its own.
  */
+const completionTip = (c: CompletionReceipt): string | undefined => {
+  const parts: string[] = [];
+  if (c.doneWhen) parts.push(`判据：${c.doneWhen}`);
+  if (c.truncated) parts.push(`已截断，共 ${c.bodyChars} 字`);
+  return parts.length ? parts.join("\n") : undefined;
+};
+
 function CompletionCard({ c, at }: { c: CompletionReceipt; at?: number }): JSX.Element {
-  const [open, setOpen] = useState(false);
   const rows = c.items ?? null;
   return (
-    <div className={`msg user completion-msg${open ? " open" : ""}`}>
-      <div className="role">完成回推</div>
+    <div className="msg user completion-msg">
+      <div className="role" title={completionTip(c)}>{completionRoleLine(c)}</div>
       <div className="bubble completion-card">
-        <button
-          type="button"
-          className="completion-head"
-          onClick={() => setOpen((v) => !v)}
-          aria-expanded={open}
-        >
-          <span className="completion-caret" aria-hidden="true">{open ? "\u25be" : "\u25b8"}</span>
-          <span className={`completion-dot st-${c.status}`} aria-hidden="true" />
-          <span className="completion-line">{completionHeadline(c)}</span>
-        </button>
-        {open ? (
-          <div className="completion-inner">
-            {c.doneWhen ? <div className="completion-when">判据：{c.doneWhen}</div> : null}
-            {rows
-              ? rows.map((r, i) => <CompletionRow key={`${r.source}-${i}`} r={r} />)
-              : <CompletionBody c={c} />}
-          </div>
-        ) : null}
+        <div className="completion-head static" aria-hidden="true">
+          <span className={`completion-dot st-${c.status}`} />
+        </div>
+        {rows
+          ? <div className="completion-inner">{rows.map((r, i) => <CompletionRow key={`${r.source}-${i}`} r={r} />)}</div>
+          : <CompletionBody c={c} />}
         <div className="bubble-actions">
           {at ? <span className="msg-at" title={stamp(at)}>{messageTime(at)}</span> : null}
           <CopyButton text={rows ? rows.map((r) => r.body).filter(Boolean).join("\n\n") : c.body} what="这段正文" />
@@ -3397,17 +3389,14 @@ function CompletionCard({ c, at }: { c: CompletionReceipt; at?: number }): JSX.E
   );
 }
 
-/** One job inside a batch: its own head + its own body, independent of its siblings. */
+/** One job inside a batch: its own source line + its own body fold, independent of its siblings. */
 function CompletionRow({ r }: { r: CompletionReceipt }): JSX.Element {
-  const [open, setOpen] = useState(false);
   return (
-    <div className={`completion-row${open ? " open" : ""}`}>
-      <button type="button" className="completion-head sub" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
-        <span className="completion-caret" aria-hidden="true">{open ? "\u25be" : "\u25b8"}</span>
-        <span className={`completion-dot st-${r.status}`} aria-hidden="true" />
-        <span className="completion-line">{completionHeadline(r)}</span>
-      </button>
-      {open ? <CompletionBody c={r} /> : null}
+    <div className="completion-row">
+      <div className="completion-row-label" title={completionTip(r)}>
+        <span className={`completion-dot st-${r.status}`} aria-hidden="true" />{completionSourceLine(r)}
+      </div>
+      <CompletionBody c={r} />
     </div>
   );
 }
@@ -3415,7 +3404,7 @@ function CompletionRow({ r }: { r: CompletionReceipt }): JSX.Element {
 function CompletionBody({ c }: { c: CompletionReceipt }): JSX.Element {
   // Fold on the RAW line count, not on rendered height: font size, viewport width and markdown
   // quirks must not decide whether a card is collapsible. Five lines or fewer stay open, with no
-  // button at all.
+  // button at all. This is the ONLY fold — the card itself is always visible.
   const fold = completionFold(c.body);
   const [expanded, setExpanded] = useState(false);
   return (
@@ -3431,12 +3420,6 @@ function CompletionBody({ c }: { c: CompletionReceipt }): JSX.Element {
           {expanded ? "收起" : `展开全部 ${fold.lineCount} 行`}
         </button>
       ) : null}
-      {c.truncated ? (
-        <div className="completion-trunc">
-          已截断，共 {c.bodyChars} 字 —— 全文用 <code>session messages {c.source}</code> 看
-        </div>
-      ) : null}
-      <div className="completion-meta">{completionStatusText(c)} · {c.bodyChars} 字{c.durationMs != null ? ` · ${completionSeconds(c)}` : ""}</div>
     </div>
   );
 }
