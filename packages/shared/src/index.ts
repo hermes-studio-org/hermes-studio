@@ -42,6 +42,11 @@ export const EMO_TAG_VALUES = [
   "neutral", "happy", "surprised", "inspecting", "sad", "sleepy", "squinted", "calm", "confused",
   // 我们自己的四张：想、好奇、顶住、害羞（官方没有，或语义不同）
   "curious", "thinking", "angry", "shy",
+  // aora-bot 的其余 27 态：写入提示词，LLM 才能在句首真的点出来
+  "bored", "waking", "powering-down", "reading", "writing", "progress", "radar", "orbit",
+  "uploading", "sending", "receiving", "messaging", "spawning", "composing", "dragging",
+  "excited", "laughing", "playful", "proud", "celebrate", "bouncing", "suspicious",
+  "scared", "humming", "alerting", "notifying", "refusing",
 ] as const;
 
 /** The sentence the call prompt carries. Kept next to the vocabulary so they cannot drift. */

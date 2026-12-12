@@ -10,10 +10,14 @@
 //   · 会呼吸（2 s ±6 px）、会眨眼（2.8–6.4 s 随机）、会走神（每 6 s 56 %）、会犯困（90 s）；
 //   · 会低头干活（working）、会抬眼等你（asking）—— 这两张 OpenNomi 没有，是我们自己的，因为
 //     我们的 agent 会跑工具、会停下来等人授权，这些时候一个字都不输出，而且往往以分钟计。
+import {
+  AORA_EYE_TOPOLOGIES, AORA_STATE_EYES,
+  eyeExtras, eyeOutline, type AoraEyeId,
+} from "./aoraStrokes";
 import { useEffect, useRef } from "react";
 import type { CallPhase } from "./CallMode";
 import {
-  BLINK_BLOCKED, BLINK_MS, CLIP_PRIORITY, CLIPS, LIFE_BEAT_MS, NO_OUTPUT_LOOK_MS, SLEEP_TRANSITION_MS,
+  BLINK_BLOCKED, BLINK_CLOSED_SCALE, BLINK_MS, BLINK_OVERSHOOT, CLIP_PRIORITY, CLIPS, LIFE_BEAT_MS, NO_OUTPUT_LOOK_MS, SLEEP_TRANSITION_MS,
   WAKE_MS, WARMTH_MS, WORK_FLICK_MS, WORK_STRETCH_MS, applyClip, blinkClosureAt, clipDurationMs,
   clipFor, clipFrameAt, exprFor, eyeFrame,
   lifeBeat, moodFor, nextBlinkMs, nextSaccadeMs, saccadeFor, smoothLevel, thinkingStage,
@@ -37,6 +41,8 @@ export interface TusFaceProps {
   getLevel: () => number;
   /** 解析后的那张脸（不是相位）。给页面留一个可观测钩子：canvas 像素只能证明「在动」。 */
   onMood?: (mood: TusMood) => void;
+  /** 一键回退到旧的 capsule 画法。URL `?tus=legacy` 也能强制回退，方便线上对比。 */
+  legacy?: boolean;
 }
 
 /** 一帧里所有会衰减的东西。全部放进 ref：它们只在帧循环里读写。 */
@@ -109,10 +115,10 @@ const fresh = (now: number): Mutable => ({
   askingSince: 0, wakeUntil: 0, dots: 0,
 });
 
-export function TusFace({ phase, activity, substate = "idle", emotion = null, ticks = 0, toolStatus = "", getLevel, onMood }: TusFaceProps): JSX.Element {
+export function TusFace({ phase, activity, substate = "idle", emotion = null, ticks = 0, toolStatus = "", getLevel, onMood, legacy = false }: TusFaceProps): JSX.Element {
   const ref = useRef<HTMLCanvasElement | null>(null);
-  const props = useRef({ phase, activity, substate, emotion, ticks, toolStatus });
-  props.current = { phase, activity, substate, emotion, ticks, toolStatus };
+  const props = useRef({ phase, activity, substate, emotion, ticks, toolStatus, legacy });
+  props.current = { phase, activity, substate, emotion, ticks, toolStatus, legacy };
   const levelOf = useRef(getLevel);
   levelOf.current = getLevel;
   const moodOf = useRef(onMood);
@@ -123,6 +129,11 @@ export function TusFace({ phase, activity, substate = "idle", emotion = null, ti
     if (!canvas) return;
     const g = canvas.getContext("2d");
     if (!g) return;
+    // Rollback seam: ?tus=legacy (or the legacy prop in the QA harness) keeps
+    // the old capsule renderer byte-for-byte; no settings row, no persisted key.
+    const legacyMode = props.current.legacy
+      || (typeof location !== "undefined" && /(?:[?&])tus=legacy(?:&|$)/.test(location.search));
+    canvas.dataset.renderer = legacyMode ? "legacy" : "aora";
     /** A phone with a 3× screen does not need 3× of a soft glowing shape; 1.5 is indistinguishable. */
     const dpr = Math.min(1.5, window.devicePixelRatio || 1);
     const st = fresh(performance.now());
@@ -380,9 +391,8 @@ export function TusFace({ phase, activity, substate = "idle", emotion = null, ti
       const pulseAge = ms - st.moodAt;
       const pulse = pulseAge < 260 ? 1 + 0.045 * (1 - pulseAge / 260) : 1;
 
-      // ── 球本体：深色，左上柔光 ──────────────────────────────────────────────────
-      // 「伪 3D 的光泽来自 fill，而不是几何」（grokbot 解剖的 Glow Lab 结论）：一个径向渐变就够，
-      // 不需要三层模糊、不需要阴影贴图。底部再垫一层很淡的接触阴影，让它看起来"坐"在背景上。
+      // ── 球本体：黑底，左上柔光 + 底部渐暗（伪 3D 的光泽来自 fill 不是几何）────────
+      // 操作者确认黑球更好，白底那轮撤回；aora 只借曲线笔画，不借它的白球配色。
       g.save();
       g.globalAlpha = 1 - st.dots;
       g.translate(cx, cy);
@@ -420,68 +430,107 @@ export function TusFace({ phase, activity, substate = "idle", emotion = null, ti
       // 两眼的位置/宽度统一由 `projectEyes` 给出（和单测同一套算式），这里只负责画。
       const gaze = gazeAngles({ mood, elapsed, level: st.level, substate: p.substate });
       const pe = projectEyes({ mood, left, right, gaze, ballR: st.ball.r, k });
-      for (const eye of [left, right]) {
-        const side: -1 | 1 = eye === right ? 1 : -1;
-        const se = side === 1 ? pe.right : pe.left;
-        // 投影出的眼心 + 情绪自己那点水平偏移已经在 `projectEyes` 里算过
-        const ex = cx + se.x + mx;
-        const ey = cy + se.y + breathe * 0.4 + my;
-        g.save();
-        g.translate(ex, ey);
-        g.rotate((eye.rot * Math.PI) / 180);
-        g.globalAlpha = Math.max(0, Math.min(1, eye.alpha)) * (1 - st.dots);
-        // 「很扁」只发生在那种横向胶囊眼上（listening/calm 实测 114×48=2.36:1）。
-        // 竖向眼（idle/neutral 0.46:1）本来就窄，再收窄只会更像细线 —— 所以按设计比例
-        // 分流：宽眼收 8% / 加高 18%，窄眼一动不动。x / arc 形状走各自的分支，也不受影响。
-        const baseEh = Math.max(1, eye.h * k * eye.yScale);
-        const wideEye = se.w / baseEh > 1.5;
-        const ew = wideEye ? se.w * 0.92 : se.w;
-        const eh = wideEye ? baseEh * 1.18 : baseEh;
-        const tone = mood === "error" ? "248,113,113" : mood === "sad" ? "190,190,200" : "255,255,255";
-        g.shadowColor = `rgba(${tone},${Math.min(0.5, 0.16 + st.level * 0.2 + warmth * 0.14)})`;
-        // 光晕不能盖过形状：模糊半径收到眼睛短边的 45% 以内，否则放大之后只剩两团发白的光
-        // （实测：77px 的眼睛配 34px 模糊，读起来是两颗蛋，不是一双眼睛）。
-        g.shadowBlur = Math.min(Math.min(ew, eh) * 0.45, eye.glow * k);
-        g.fillStyle = `rgba(${tone},1)`;
-        g.strokeStyle = `rgba(${tone},1)`;
-
-        if (eye.shape === "x") {
-          const s = se.w / 2;
-          const j = Math.sin(t * 24) * eye.jitter * k;
-          g.lineWidth = 6 * k;
-          g.beginPath();
-          g.moveTo(-s + j, -s); g.lineTo(s + j, s);
-          g.moveTo(s + j, -s); g.lineTo(-s + j, s);
-          g.stroke();
-        } else if (eye.shape === "arc") {
-          // 开心朝上、难过朝下：一条半圆，线宽 6。
-          const r = se.w / 2;
-          g.lineWidth = 6 * k;
-          g.beginPath();
-          if (eye.arc === "happy") g.arc(0, r, r, Math.PI, Math.PI * 2);
-          else g.arc(0, -r, r, 0, Math.PI);
-          g.stroke();
-        } else {
-          const rad = Math.min(ew, eh) / 2;
+      // 黑球上的笔画一律亮色：默认白，error 浅红，sad 浅灰。
+      const tone = mood === "error" ? "248,113,113" : mood === "sad" ? "190,190,200" : "255,255,255";
+      const trace = (pts: readonly (readonly [number, number])[]): void => {
+        if (!pts.length) return;
+        g.beginPath();
+        g.moveTo(pts[0]![0], pts[0]![1]);
+        for (let i = 1; i < pts.length; i++) g.lineTo(pts[i]![0], pts[i]![1]);
+        g.closePath();
+        g.fill();
+      };
+      if (legacyMode) {
+        // ---- old capsule renderer, kept byte-for-byte for instant rollback ----
+        for (const eye of [left, right]) {
+          const side: -1 | 1 = eye === right ? 1 : -1;
+          const se = side === 1 ? pe.right : pe.left;
+          const ex = cx + se.x + mx;
+          const ey = cy + se.y + breathe * 0.4 + my;
+          g.save();
+          g.translate(ex, ey);
+          g.rotate((eye.rot * Math.PI) / 180);
+          g.globalAlpha = Math.max(0, Math.min(1, eye.alpha)) * (1 - st.dots);
+          const baseEh = Math.max(1, eye.h * k * eye.yScale);
+          const wideEye = se.w / baseEh > 1.5;
+          const ew = wideEye ? se.w * 0.92 : se.w;
+          const eh = wideEye ? baseEh * 1.18 : baseEh;
+          g.shadowColor = `rgba(${tone},${Math.min(0.5, 0.16 + st.level * 0.2 + warmth * 0.14)})`;
+          g.shadowBlur = Math.min(Math.min(ew, eh) * 0.45, eye.glow * k);
+          g.fillStyle = `rgba(${tone},1)`;
+          g.strokeStyle = `rgba(${tone},1)`;
+          if (eye.shape === "x") {
+            const s = se.w / 2;
+            const j = Math.sin(t * 24) * eye.jitter * k;
+            g.lineWidth = 6 * k;
+            g.beginPath();
+            g.moveTo(-s + j, -s); g.lineTo(s + j, s);
+            g.moveTo(s + j, -s); g.lineTo(-s + j, s);
+            g.stroke();
+          } else if (eye.shape === "arc") {
+            const r = se.w / 2;
+            g.lineWidth = 6 * k;
+            g.beginPath();
+            if (eye.arc === "happy") g.arc(0, r, r, Math.PI, Math.PI * 2);
+            else g.arc(0, -r, r, 0, Math.PI);
+            g.stroke();
+          } else {
+            const rad = Math.min(ew, eh) / 2;
+            const jx = eye.jitter ? Math.sin(t * 24) * eye.jitter * k : 0;
+            const jy = eye.jitter ? Math.cos(t * 19) * eye.jitter * k : 0;
+            const grad = g.createLinearGradient(0, -eh / 2, 0, eh / 2);
+            grad.addColorStop(0, `rgba(${tone},1)`);
+            grad.addColorStop(1, `rgba(${tone},0.94)`);
+            g.fillStyle = grad;
+            g.beginPath();
+            if (typeof g.roundRect === "function") g.roundRect(-ew / 2 + jx, -eh / 2 + jy, ew, eh, rad);
+            else g.ellipse(0, 0, ew / 2, eh / 2, 0, 0, Math.PI * 2);
+            g.fill();
+            g.shadowBlur = 0;
+            g.lineWidth = 1;
+            g.strokeStyle = `rgba(${tone},0.5)`;
+            g.stroke();
+          }
+          g.restore();
+        }
+      } else {
+        // ---- aora-bot curved strokes, fitted into the SAME projected eye box ----
+        // `eyeFrame` still supplies blink/squash/gaze/glow/offset — we only replace
+        // the primitive: capsule → a five-number bowed stroke (+ brow / ✕ / star).
+        const eyeId: AoraEyeId = AORA_STATE_EYES[mood] ?? "dot";
+        const pair = AORA_EYE_TOPOLOGIES[eyeId] ?? AORA_EYE_TOPOLOGIES.dot;
+        for (const eye of [left, right]) {
+          const side: -1 | 1 = eye === right ? 1 : -1;
+          const se = side === 1 ? pe.right : pe.left;
+          const spec = pair[side === 1 ? 1 : 0] ?? pair[0];
+          const unit = eyeOutline(spec, 1, 24, 0.012);
+          const extrasUnit = eyeExtras(spec, 1, 24, 0.012).flat();
+          const maxX = Math.max(0.001, ...unit.map((q) => Math.abs(q[0])), ...extrasUnit.map((q) => Math.abs(q[0])));
+          const maxY = Math.max(0.001, ...unit.map((q) => Math.abs(q[1])), ...extrasUnit.map((q) => Math.abs(q[1])));
+          // The old capsule's per-mood yScale exists to squash a *capsule* into a
+          // half-lidded lid. Feeding it to aora's stroke squashes a round dot into
+          // a flat dash, which is exactly the "still flat" the operator saw.
+          // Keep it only where closure is the meaning (drowsy/sleep) and for blinks.
+          const blinkSquash = blink > 0 && !BLINK_BLOCKED.includes(mood)
+            ? Math.max(BLINK_CLOSED_SCALE, 1 - BLINK_OVERSHOOT * blink) : 1;
+          const moodSquash = mood === "drowsy" || mood === "sleep" ? eye.yScale : 1;
+          const baseEh = Math.max(1, eye.h * k * Math.min(moodSquash, blinkSquash));
+          const radius = Math.min(se.w / (2 * maxX), baseEh / (2 * maxY)) * 0.9;
           const jx = eye.jitter ? Math.sin(t * 24) * eye.jitter * k : 0;
           const jy = eye.jitter ? Math.cos(t * 19) * eye.jitter * k : 0;
-          // 上亮下略暗的竖向渐变：球形感来自这里（纯平涂的白块没有"眼珠"的立体）。
-          // 眼球不是一块平涂白：上缘亮、下缘略暗（0.94 而不是 0.78 —— 压在浅底上 0.78 会读成灰）
-          const grad = g.createLinearGradient(0, -eh / 2, 0, eh / 2);
-          grad.addColorStop(0, `rgba(${tone},1)`);
-          grad.addColorStop(1, `rgba(${tone},0.94)`);
-          g.fillStyle = grad;
-          g.beginPath();
-          if (typeof g.roundRect === "function") g.roundRect(-ew / 2 + jx, -eh / 2 + jy, ew, eh, rad);
-          else g.ellipse(0, 0, ew / 2, eh / 2, 0, 0, Math.PI * 2);
-          g.fill();
-          // 一圈很淡的边：给形状一个终点，屏幕小的时候尤其重要
-          g.shadowBlur = 0;
-          g.lineWidth = 1;
-          g.strokeStyle = `rgba(${tone},0.5)`;
-          g.stroke();
+          g.save();
+          g.translate(cx + se.x + mx + jx, cy + se.y + breathe * 0.4 + my + jy);
+          g.rotate((eye.rot * Math.PI) / 180 * 0.35);
+          g.globalAlpha = Math.max(0, Math.min(1, eye.alpha)) * (1 - st.dots);
+          g.fillStyle = `rgba(${tone},1)`;
+          g.shadowColor = `rgba(${tone},${Math.min(0.42, 0.1 + st.level * 0.18 + warmth * 0.12)})`;
+          g.shadowBlur = Math.min(Math.min(se.w, baseEh) * 0.32, eye.glow * k);
+          if (!(spec.star && spec.star > 0.02)) {
+            trace(eyeOutline(spec, radius, 24, 0.012).map(([q0, q1]) => [q0 + spec.dx * radius, q1 + spec.dy * radius] as const));
+          }
+          for (const pts of eyeExtras(spec, radius, 24, 0.012)) trace(pts);
+          g.restore();
         }
-        g.restore();
       }
       g.restore();   // 解除剪裁
 
