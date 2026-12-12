@@ -133,6 +133,7 @@ export function capabilities(sendEnabled: boolean): Record<string, unknown> {
     commands: [
       { name: "capabilities", args: [], returns: "this object — the contract, without needing a doc" },
       { name: "skill", args: ["--path"], returns: "the CLI's own skill document (skills/hermes-studio-cockpit/SKILL.md), served from the package with no auth" },
+      { name: "main-bot preset", args: ["--diff"], returns: "READ-ONLY. With no flag: the shipped Main Bot AGENTS.md in full, with a # 版本 / # 日期 header. --diff: standard unified diff against <data>/main-bot/AGENTS.md (empty when identical; a human hint on stderr when the file does not exist). No --write/--reset: merging is the Main Bot's job, not this CLI's." },
       {
         name: "session list",
         args: ["--here", "--workspace <path>", "--status <s>", "--waiting", "--since <when>", "--created-since <when>", "--grep <text>", "--sort last|created|name", "--limit N", "--offset N", "--all", "--archived", "--include-self", "--by workspace", "--table"],

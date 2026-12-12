@@ -124,6 +124,12 @@ another one
   hermes-studio session stop <id> [--close]  interrupt the turn it is running; --close stops the PROCESS
                                        (the slot goes cold, the transcript stays)
 
+  hermes-studio main-bot preset         print the shipped Main Bot AGENTS.md in full, with a
+                                       # 版本 / # 日期 header so you know which default it is
+        --diff                          unified diff against <data>/main-bot/AGENTS.md (empty when
+                                       identical; a human hint when the file does not exist).
+                                       READ-ONLY: no --write / --reset; merging is the Main Bot's job.
+
   hermes-studio backend list             OPERATOR ONLY — backend rows + the mode tiers each one advertised
   hermes-studio backend mode <id> <档位|--clear>
                                        OPERATOR ONLY — set ONE row's NEW-session defaultMode; a session
@@ -634,6 +640,25 @@ const meta = (data) => ({ schema_version: data?.schema_version ?? 1, ...(data?.m
 if (cmd === "capabilities") {
   const data = await call("/api/cockpit/capabilities");
   out({ success: true, data, meta: meta(data) });
+} else if (cmd === "main-bot") {
+  const [verb, ...args] = rest;
+  if (verb !== "preset") fail("bad_request", "usage: hermes-studio main-bot preset [--diff]");
+  let wantDiff = false;
+  for (const a of args) {
+    if (a === "--diff") wantDiff = true;
+    else fail("bad_request", `unknown flag ${a} (usage: hermes-studio main-bot preset [--diff]; this command is READ-ONLY)`);
+  }
+  const data = await call(`/api/cockpit/main-bot-preset${wantDiff ? "?diff=1" : ""}`);
+  if (wantDiff) {
+    if (!data.currentExists) {
+      process.stderr.write(`提示：${data.currentPath} 尚未创建；下面是官方预设，不会替你创建或覆盖文件。运行 hermes-studio main-bot preset 查看全文。\n`);
+      process.exit(0);
+    }
+    if (data.diff) process.stdout.write(data.diff.endsWith("\n") ? data.diff : `${data.diff}\n`);
+    process.exit(0);
+  }
+  process.stdout.write(`# Hermes Studio 官方 Main Bot 预设\n# 版本: ${data.version}\n# 日期: ${data.date}\n\n${data.preset}`);
+  process.exit(0);
 } else if (cmd === "session") {
   const [verb, ...args] = rest;
   const id = args[0];

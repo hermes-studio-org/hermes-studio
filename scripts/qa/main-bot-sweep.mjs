@@ -125,7 +125,7 @@ check("AGENTS.md 说清了它是什么（不是一句空话）", /Main Bot/.test
 // 操作者 2026-11-01 明确要求：别把内部概念讲给它 —— 它只需要知道「我是 Main Bot、能干什么」，
 // 不需要读一段关于「会话」的架构说明。
 check("AGENTS.md 不把身份解释成「会话」（身份是恒定的，不是某条会话）",
-  !/其它会话/.test(seeded) && /一直是|不随回合变/.test(seeded), seeded.split("\n")[2]?.slice(0, 40));
+  !/其它会话/.test(seeded) && /不随回合或重启改变/.test(seeded), seeded.split("\n")[2]?.slice(0, 40));
 
 // 人改过的，绝不覆盖
 writeFileSync(brief, "# 我自己改的\n\n别覆盖我。\n", "utf8");
