@@ -10,7 +10,7 @@
 
 Install: `npx hermes-studio@0.46.0` or `npm i -g hermes-studio@0.46.0`.
 
-This release depends on a new Hermes integration build: fork `LiangYang666/hermes-agent`, tag `FORK_TAG_PLACEHOLDER`, on Hermes `v1.0.0`. That build carries the agent-side half of the status and toolset fixes: memory and compaction status frames arrive as structured `statusKind` values, and an unknown `disabled_toolsets` name is logged instead of silently ignored. Without it the cockpit still classifies through its legacy fallback and both toolset spellings are sent, but a future toolset rename would remain silent.
+This release depends on a new Hermes integration build: fork `LiangYang666/hermes-agent`, tag `studio/v1.0.1/merge-20261212-1105`, on Hermes `v1.0.0`. That build carries the agent-side half of the status and toolset fixes: memory and compaction status frames arrive as structured `statusKind` values, and an unknown `disabled_toolsets` name is logged instead of silently ignored. Without it the cockpit still classifies through its legacy fallback and both toolset spellings are sent, but a future toolset rename would remain silent.
 
 Full changelog: https://github.com/hermes-studio-org/hermes-studio/compare/v0.45.9...v0.46.0
 

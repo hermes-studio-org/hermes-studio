@@ -58,7 +58,9 @@ cockpit-side failure is diagnosable afterwards), **surface_v1 injection** (dispa
 ACP `api_content` sidecar, keeping the operator's words as the only text in a turn and operator metadata out of durable transcripts), and a **DeepSeek web backend** (search +
 extract on the model key) — come from the fork's integration build instead. That is a five-line install:
 [§ Which Hermes to run](docs/installation.md#which-hermes-to-run) — currently the tag
-`studio/v1.0.0/merge-20261211-2359`, on Hermes `v1.0.0`.
+`studio/v1.0.1/merge-20261212-1105`, on Hermes `v1.0.0`.
+
+This build also emits structured `statusKind` values (`memory`, `compacting`, `compacted`) on status frames and warns when a cockpit requests an unknown toolset name, so the cockpit no longer has to guess from English sentences or keep toolset spellings in sync silently.
 
 This build also reports each session's tool inventory (names, descriptions, input schemas and MCP
 server provenance) to the cockpit over ACP, so the usage preview can show what a tool actually

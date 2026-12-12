@@ -62,8 +62,10 @@ ref and gets rebuilt, while a tag never moves — so pin the tag. The `studio/` 
 ours apart from upstream's own tags (`v0.23.0`, `v0.23.0+canary.*`), and the timestamp in the
 last segment sorts, so "newest" is a `sort -V`.
 
-**Current integration build: `studio/v1.0.0/merge-20261211-2359`** — the newest tag on the fork,
-built on Hermes `v1.0.0`. This line is for orientation only, not the source of truth: the
+**Current integration build: `studio/v1.0.1/merge-20261212-1105`** — the newest tag on the fork,
+built on Hermes `v1.0.0`. It carries structured `statusKind` values on status frames and logs
+unknown toolset names requested by a cockpit; both replace silent prose/name guessing in older builds.
+This line is for orientation only, not the source of truth: the
 `TAG=$(…)` step below resolves the newest one on every run, so read it there if this sentence
 ever looks stale.
 
