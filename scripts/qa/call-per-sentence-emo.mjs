@@ -99,7 +99,7 @@ try {
   await ev(`(async () => {
     localStorage.setItem('agentus.voice', JSON.stringify({ autoRead: false, voiceURI: '', rate: 1, lang: 'zh-CN', serverTts: true, stt: 'auto' }));
     await fetch('/api/settings', { method: 'PUT', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ voice: ${JSON.stringify(stubVoice)}, prefs: { autoRead: false, serverTts: true, stt: "auto", rate: 1, voiceURI: "", lang: "zh-CN" }, call: { interruptMode: "button" } }) });
+      body: JSON.stringify({ voice: ${JSON.stringify(stubVoice)}, prefs: { autoRead: false, serverTts: true, stt: "auto", rate: 1, voiceURI: "", lang: "zh-CN" }, call: { interruptMode: "button", captionMoodLabel: true } }) });
     const s = await fetch('/api/sessions', { method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ backend: 'mock', cwd: '/tmp' }) }).then((r) => r.json());
     localStorage.setItem('hermes-studio.active', s.id);
@@ -113,6 +113,7 @@ try {
       try { Object.defineProperty(window, 'webkitAudioContext', { value: undefined, configurable: true }); } catch (e) {}
       window.__spokenMoods = [];
       window.__faceSeq = [];
+      window.__labelSeq = [];
       window.Audio = class FakeAudio {
         constructor(src) { this.src = src; this.onended = null; this.onerror = null; this._t = null; }
         play() { this._t = setTimeout(() => { const f = this.onended; if (f) f(); }, ${CLIP_MS}); return Promise.resolve(); }
@@ -130,8 +131,10 @@ try {
           // Tus-only and needs a real mic in this headless run, so it is recorded but not asserted.)
           const cur = JSON.stringify({ sm: el.dataset.spokenMood || null, m: el.dataset.mood || null, f: el.dataset.face || null });
           if (window.__faceSeq[window.__faceSeq.length - 1] !== cur) window.__faceSeq.push(cur);
+          const label = (document.querySelector('.call-mood-label')?.textContent ?? '').trim();
+          if (label && window.__labelSeq[window.__labelSeq.length - 1] !== label) window.__labelSeq.push(label);
         };
-        new MutationObserver(record).observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['data-spoken-mood', 'data-mood', 'data-face'] });
+        new MutationObserver(record).observe(document.documentElement, { subtree: true, attributes: true, childList: true, characterData: true, attributeFilter: ['data-spoken-mood', 'data-mood', 'data-face'] });
       };
       if (document.documentElement) startObs(); else document.addEventListener('DOMContentLoaded', startObs);
     })();
@@ -164,7 +167,7 @@ try {
   })()`);
   await sendOne('warmup');
   for (let i = 0; i < 60; i++) { await sleep(400); const ph = await ev(`document.querySelector('.call-mode')?.dataset.phase ?? null`); if (ph === 'listening' || ph === null) break; }
-  await ev(`window.__spokenMoods = []; window.__faceSeq = []; true`);
+  await ev(`window.__spokenMoods = []; window.__faceSeq = []; window.__labelSeq = []; true`);
 
   await sendOne('[emo-probe]');
   for (let i = 0; i < 90; i++) {
@@ -196,6 +199,11 @@ try {
   check("the face wiring (data-mood) followed happy → sad → calm",
     wired[0] === "happy" && wired.indexOf("sad") > 0 && wired.indexOf("calm") > wired.indexOf("sad"),
     JSON.stringify(faceMoods));
+  const labelSeq = JSON.parse(await ev(`JSON.stringify(window.__labelSeq || [])`));
+  check("the caption mood label followed 开心 → 难过 → 平静 in read order",
+    labelSeq.indexOf("开心") >= 0 && labelSeq.indexOf("难过") > labelSeq.indexOf("开心")
+      && labelSeq.indexOf("平静") > labelSeq.indexOf("难过"),
+    JSON.stringify(labelSeq));
 
 } catch (e) {
   fail++;

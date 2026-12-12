@@ -1003,12 +1003,16 @@ try {
   }
   check("the shared dictation really holds the operator's words before it is stopped", heldUp,
     "no .call-heard text: the trigger was never established");
+  const beforeMuteText = await ev2(`(document.querySelector('.call-heard')?.textContent ?? '').trim()`);
   await ev2(`document.querySelector('.call-btn[title="静音麦克风"]')?.click(); true`);   // → dictation.stop()
   await sleep(400);
   const held = await ev2(`(() => { const ta = document.querySelector('textarea');
     return { text: ta ? ta.value : null, focused: ta ? document.activeElement === ta : null }; })()`);
   check("stopping it mid-word never feeds the composer nor raises the keyboard for it",
     held.text === "" && held.focused === false, JSON.stringify(held));
+  const atMute = await ev2(`(document.querySelector('.call-heard')?.textContent ?? '').trim()`);
+  check("muting keeps the words already transcribed on screen",
+    !!beforeMuteText && atMute === beforeMuteText, JSON.stringify({ beforeMuteText, atMute }));
   await feed(0, "这句话在静音时不该发出去。");
   await sleep(2600);
   check("a muted microphone does not auto-send (the loop used to send the stale transcript)",
@@ -1016,7 +1020,20 @@ try {
     `prompts=${promptsBefore4} → ${await frameCount("prompt")} phase=${await phase2()}`);
   await feed(0, "");                         // clear BEFORE unmuting, or it sends on the way back
   await ev2(`document.querySelector('.call-btn[title="打开麦克风"]')?.click(); true`);
-  await sleep(400);
+  await sleep(700);
+  const afterUnmute = await ev2(`(() => {
+    const stage = document.querySelector('.call-heard');
+    const held = [...document.querySelectorAll('.msg.user.held .bubble')].map((e) => (e.textContent ?? '').trim());
+    return { stageText: (stage?.textContent ?? '').trim(), stageHeld: stage?.getAttribute('data-held') === 'true',
+      held, any: [...document.querySelectorAll('.call-cc-list, .call-lines')]
+        .map((e) => e.textContent ?? '').join(' ').includes(${JSON.stringify("这句话在静音时不该发出去。")}) };
+  })()`);
+  check("unmuting keeps the pre-mute words visible in the call",
+    afterUnmute.any && (afterUnmute.stageText === beforeMuteText || afterUnmute.held.some((t) => t === beforeMuteText)),
+    JSON.stringify({ beforeMuteText, afterUnmute }));
+  check("unmuting never resends the held transcript",
+    (await frameCount("prompt")) === promptsBefore4,
+    `prompts=${promptsBefore4} → ${await frameCount("prompt")}`);
 
   // hang up mid-answer: the queue must die with the call
   await ev2(`document.querySelector('.call-btn.hangup')?.click(); true`);

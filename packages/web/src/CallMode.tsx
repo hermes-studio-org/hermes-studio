@@ -35,7 +35,7 @@ import { MiniMarkdown } from "./MiniMarkdown";
 import { turnUsageText } from "./tokens";
 import { BriefPlanner, type Cue } from "./call-brief";
 import { TusFace } from "./TusFace";
-import { activityOf, deriveEmotion, moodGate, flushMoodGate, readEmoTags, splitEmoSentences, stripEmoTags, substateOf, toolIsTerminal, initialMoodGate, type MoodGateState, type TusMood, type ToolSubstate } from "./tusMood";
+import { activityOf, deriveEmotion, moodGate, flushMoodGate, readEmoTags, splitEmoSentences, stripEmoTags, substateOf, toolIsTerminal, initialMoodGate, TUS_MOOD_LABELS, type MoodGateState, type TusMood, type ToolSubstate } from "./tusMood";
 import { vadStep, newVad, type VadState } from "./vad";
 import { silero } from "./silero";
 import { beginSuspect, newSuspectState, suspectStep, type SuspectState } from "./barge-in";
@@ -208,6 +208,9 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
   const [muted, setMuted] = useState(false);
   const [err, setErr] = useState("");
   const [heard, setHeard] = useState("");     // what the recogniser has so far
+  /** 静音前的文字留在字幕里：静音只停采集，不能让已经转好的字凭空消失。它只是显示历史，
+   *  从不进 sendPrompt — 否则解除静音后陈旧文本会被静默计时器再发一遍。 */
+  const [held, setHeld] = useState("");
   /** When the wake phrase was last HEARD — the call has to answer 「我听见了」 or a working wake
    *  word is indistinguishable from a dead one (that was the operator's report). */
   const [wakeHit, setWakeHit] = useState(0);
@@ -716,6 +719,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
           // until told otherwise, and in 关键词 mode the next tick would read that leftover as
           // "the operator just said the wake phrase" and cancel the turn it just started.
           dictation.resetText();
+          setHeld("");   // 这句话已经发出去了，字幕里的临时行转为服务端历史，不再留一份
         }
       } else if (phaseRef.current === "speaking") {
         // barge-in: the operator talking over the reply takes the floor back. Two things have
@@ -844,6 +848,8 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
     if (tagged.length) return tagged[tagged.length - 1];
     return deriveEmotion(stripEmoTags(agentText));
   })();
+  /** 字幕表情名跟着小脸读同一路状态；小脸还没报第一帧时回落到 idle（不是 non-mood "neutral"）。 */
+  const captionMood: TusMood = faceMood ?? faceEmotion ?? "idle";
   /** 每帧向调用方要一次电平：说话时是播放，其余是麦克风。走 ref 不进 state（60 fps）。 */
   const faceLevel = (): number => {
     const v = phaseRef.current === "speaking" ? playbackLevel() : dictation.level();
@@ -1465,6 +1471,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
     setPhase(cfgRef.current.interruptMode === "button" ? "idle" : "listening");
     setReply("");
     setHeard("");
+    setHeld("");   // 一整轮结束 = 新的一段；这里的消失是显式的，不是静音偷抹的
     voiceAtRef.current = Date.now();
     // 回到「听」之前先把上一段识别任务扔掉：回答期间（关键词模式）它听到的是我们自己的
     // TTS，不换任务的话剩余句子会接着作为「他刚才说的」冒出来。关掉再开 = 新会话，
@@ -1513,6 +1520,10 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
       }
       return;
     }
+    // 静音只停采集：把已经转好的字移到显示历史，解除静音后仍看得见。start() 在解除时仍按原语义
+    // 清空活跃缓冲，所以这些字绝不进 sendPrompt，不会造成重复发送或陈旧转录自动投递。
+    const words = heardText().trim();
+    if (words) setHeld((prev) => (prev ? `${prev}${words}` : words));
     setMuted(true);
     dictation.stop();
   };
@@ -2251,6 +2262,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
       data-face={tus ? faceMood ?? undefined : undefined}
       data-substate={tus ? faceSubstate : undefined}
       data-caption={caption}
+      data-held={held ? "true" : "false"}
       data-unsent={unsent.length > 0 ? "true" : "false"}
       data-tus={tus ? "true" : "false"}
       role="dialog"
@@ -2270,6 +2282,14 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
       >
         <IconSettings size={18} />
       </button>
+
+      {/* 字幕表情名：纯文字、低对比、绝对定位在左上角。它跟小脸读同一个 captionMood，
+          但既不占字幕头的布局，也不挡球/正文；手机窄屏下不会挤压那排按钮。 */}
+      {caption && cfg.captionMoodLabel && !tus ? (
+        <div className="call-mood-label" data-mood={captionMood} aria-hidden="true">
+          {TUS_MOOD_LABELS[captionMood]}
+        </div>
+      ) : null}
 
       {/* 字幕视图的小脸：只有字幕视图、开关开着、非 Tus 时挂载。尺寸/top 复用字幕键
           的 CSS 变量，绝对定位不占流——关掉时整个节点消失，字幕键一像素都不动。 */}
@@ -2422,6 +2442,15 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
                   speaking: phase === "speaking",
                 })
                 : null}
+              {/* 静音前已经转好的字：只在这里留一份显示历史，不回灌识别器、不自动发送。 */}
+              {held && !(phase === "listening" && heard) ? (
+                <>
+                  <div className="msg user held" data-held="true">
+                    <div className="role">YOU</div>
+                    <div className="bubble">{held}</div>
+                  </div>
+                </>
+              ) : null}
               {/* What the recogniser has so far is not a message yet (it has not been sent), but in
                   this view it is the row the operator is watching — so it takes the user's shape,
                   down to the same YOU label. */}
@@ -2440,7 +2469,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
                   never during a call. A call that stops talking must say why. */}
               {!err && spoken.error ? <p className="call-err">{spoken.error}</p> : null}
               {!err && spoken.note ? <p className="call-note">{spoken.note}</p> : null}
-              {(!heard && !msgs.length) || tooShort ? <p className="call-hint">{hint}</p> : null}
+              {(!heard && !held && !msgs.length) || tooShort ? <p className="call-hint">{hint}</p> : null}
             </div>
           </div>
           {/* Floating, not in the toolbar: it only exists while the operator is reading back, and
@@ -2511,7 +2540,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
       ) : (
         <>
           <div className="call-lines">
-            {heard ? <p className="call-heard">{heard}</p> : null}
+            {heard || held ? <p className="call-heard" data-held={!heard && held ? "true" : undefined}>{heard || held}</p> : null}
             {reply ? <p className="call-reply">{reply}</p> : null}
             {err ? <p className="call-err">{err}</p> : null}
             {!err && spoken.error ? <p className="call-err">{spoken.error}</p> : null}
@@ -2651,6 +2680,20 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
                 </span>
               </span>
             </label>
+            <label className="call-knob">
+              <span>
+                <span className="call-knob-name">表情名</span>
+                <input
+                  type="checkbox"
+                  checked={cfg.captionMoodLabel}
+                  onChange={(e) => applyCfg({ captionMoodLabel: e.currentTarget.checked })}
+                  aria-label="字幕里显示表情名"
+                />
+              </span>
+              <span className="call-knob-hint">
+                在字幕模式左上角用小字显示当前表情的中文名，跟随表情实时变化；默认关。跟字幕开关一样存服务端。
+              </span>
+            </label>
             {cfg.captionFace ? (
               <label className="call-knob">
                 <span className="call-knob-top">
@@ -2667,7 +2710,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
                   aria-label="字幕表情大小"
                 />
                 <span className="call-knob-hint">
-                  100% 就是跟字幕按钮同大（最小），最高 500%；调大只放大字幕视图这张小脸，舞台大表情不变。
+                  100% 就是跟字幕键同大（最小），最高 500%；调大只放大字幕视图这张小脸，舞台大表情不变。
                 </span>
               </label>
             ) : null}
@@ -2713,7 +2756,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
               </label>
             ))}
             <div className="call-sheet-foot">
-              <button type="button" className="call-sheet-btn" onClick={() => applyCfg({ ...CALL_DEFAULT, caption: cfg.caption })}>恢复默认</button>
+              <button type="button" className="call-sheet-btn" onClick={() => applyCfg(CALL_DEFAULT)}>恢复默认</button>
               <button type="button" className="call-sheet-btn primary" onClick={() => setShowCfg(false)}>完成</button>
             </div>
           </div>

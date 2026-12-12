@@ -116,6 +116,8 @@ export interface CallSettings {
   caption: boolean;
   /** 字幕区里的小表情（默认开）：画面上方水平居中，跟字幕键同尺寸，是字幕视图里唯一持续活着的"它在回应"信号。 */
   captionFace: boolean;
+  /** 字幕视图左上角的表情中文名，默认关；跟字幕开关一样存服务端，不另开 localStorage key。 */
+  captionMoodLabel: boolean;
   /** 小表情相对字幕键的百分比。100 = 跟字幕键同大（最小），舞台大表情不跟这个值走。 */
   captionFaceScale: number;
 }
@@ -216,6 +218,7 @@ export const CALL_DEFAULT: CallSettings = {
   wakePhrase: "摇摇",
   caption: true,
   captionFace: true,
+  captionMoodLabel: false,
   captionFaceScale: 100,
 };
 
@@ -477,6 +480,8 @@ function callAtShippedDefaults(r: Record<string, unknown>): boolean {
   // 字幕是一个真选择：一整段其它旋钮都在出厂值、只有 caption=false 的行不能被当成"没人碰过"重置掉。
   const captionShipped = r.caption === undefined || typeof r.caption !== "boolean" || r.caption === CALL_DEFAULT.caption;
   const captionFaceShipped = r.captionFace === undefined || typeof r.captionFace !== "boolean" || r.captionFace === true;
+  const captionMoodLabelShipped = r.captionMoodLabel === undefined || typeof r.captionMoodLabel !== "boolean"
+    || r.captionMoodLabel === CALL_DEFAULT.captionMoodLabel;
   const captionFaceScaleShipped = r.captionFaceScale === undefined || Number(r.captionFaceScale) === CALL_DEFAULT.captionFaceScale;
   // Two generations of numbers count as untouched: the pre-rename row (bargeLevel 0.2 / 1200 / 1)
   // and the row that already holds what ships today (60 / 300 / 1500 / 3). Without the second one
@@ -484,7 +489,7 @@ function callAtShippedDefaults(r: Record<string, unknown>): boolean {
   // so it fails the fossil test and keeps the old value (that is how 「hi, Tus」 stayed inert).
   const silenceShipped = Number(r.silenceMs) === 1200 || Number(r.silenceMs) === CALL_DEFAULT.silenceMs;
   const minCharsShipped = Number(r.minChars) === 1 || Number(r.minChars) === CALL_DEFAULT.minChars;
-  return sens && modeShipped && wakeShipped && captionShipped && captionFaceShipped && captionFaceScaleShipped
+  return sens && modeShipped && wakeShipped && captionShipped && captionFaceShipped && captionMoodLabelShipped && captionFaceScaleShipped
     && Number(r.bargeMs) === 300 && silenceShipped && minCharsShipped;
 }
 
@@ -673,6 +678,9 @@ function pickCall(raw: unknown): CallSettings {
     }
     if (typeof (raw as Record<string, unknown>).captionFace === "boolean") {
       out.captionFace = (raw as Record<string, unknown>).captionFace as boolean;
+    }
+    if (typeof (raw as Record<string, unknown>).captionMoodLabel === "boolean") {
+      out.captionMoodLabel = (raw as Record<string, unknown>).captionMoodLabel as boolean;
     }
     for (const k of CALL_NUMERIC) {
       const v = Number((raw as Record<string, unknown>)[k]);
@@ -967,6 +975,10 @@ export function saveCall(patch: Record<string, unknown>): Settings {
   if ("captionFace" in patch) {
     if (typeof patch.captionFace !== "boolean") throw new Error("invalid captionFace: expected true/false");
     c.captionFace = patch.captionFace;
+  }
+  if ("captionMoodLabel" in patch) {
+    if (typeof patch.captionMoodLabel !== "boolean") throw new Error("invalid captionMoodLabel: expected true/false");
+    c.captionMoodLabel = patch.captionMoodLabel;
   }
   for (const key of CALL_NUMERIC) {
     if (!(key in patch)) continue;

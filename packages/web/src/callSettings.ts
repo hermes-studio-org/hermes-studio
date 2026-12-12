@@ -43,6 +43,9 @@ export interface CallSettings {
   /** 字幕视图里的小表情：默认开。字幕视图把球藏到玻璃后面，这张小脸是「它还在、它在回应」的
    *  唯一活信号；画面上方水平居中、跟字幕键同尺寸，不占布局。关掉就纯文字，跟其它通话偏好一样存服务端。 */
   captionFace: boolean;
+  /** 字幕视图左上角的小字表情名：默认关。表情本身会动，但图标读不出「它现在是哪种情绪」；
+   *  开关只影响这行文字，跟小脸开关彼此独立，同样存服务端（换设备不丢）。 */
+  captionMoodLabel: boolean;
   /** 小表情相对字幕键的百分比。100 = 跟字幕键同大（最小），往上只放大这张小脸；
    *  舞台大表情不跟这个值走。范围由 CALL_RANGE 和服务端共同约束。 */
   captionFaceScale: number;
@@ -58,6 +61,7 @@ export const CALL_DEFAULT: CallSettings = {
   wakePhrase: "摇摇",
   caption: true,
   captionFace: true,
+  captionMoodLabel: false,
   captionFaceScale: 100,
 };
 
@@ -77,7 +81,7 @@ const LEGACY_WAKE_PHRASE = "hi, Tus";
 
 /** The NUMERIC knobs (slider ends live here). `interruptMode` is a three-way choice and
  *  `wakePhrase` is text, so neither is a slider. */
-export type CallKnobKey = Exclude<keyof CallSettings, "interruptMode" | "wakePhrase" | "caption" | "captionFace">;
+export type CallKnobKey = Exclude<keyof CallSettings, "interruptMode" | "wakePhrase" | "caption" | "captionFace" | "captionMoodLabel">;
 
 /** The slider ends. The server validates against the same ranges (settings.ts CALL_RANGE). */
 export const CALL_RANGE: Record<CallKnobKey, [number, number]> = {
@@ -224,6 +228,7 @@ export function normalizeCall(raw: unknown): CallSettings {
   for (const k of NUMERIC) if (k in r) out[k] = clamp(k, r[k]);
   if (typeof r.caption === "boolean") out.caption = r.caption;
   if (typeof r.captionFace === "boolean") out.captionFace = r.captionFace;
+  if (typeof r.captionMoodLabel === "boolean") out.captionMoodLabel = r.captionMoodLabel;
   if ("wakePhrase" in r) {
     // Only the OLD shipped phrase is migrated; a phrase the operator actually typed survives.
     out.wakePhrase = r.wakePhrase === LEGACY_WAKE_PHRASE ? CALL_DEFAULT.wakePhrase : normalizeWakePhrase(r.wakePhrase);
