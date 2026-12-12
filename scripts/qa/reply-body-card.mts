@@ -17,7 +17,7 @@ import path from "node:path";
 import {
   REPLY_BODY_DEFAULT_MAX, clipBody, payloadText, replyBodyMax, truncationTail,
 } from "../../packages/server/src/acp/reply-body.ts";
-import { completionHeadline, completionOf, completionStatusText } from "../../packages/web/src/completion.ts";
+import { completionOf, completionRoleLine, completionStatusText } from "../../packages/web/src/completion.ts";
 
 let pass = 0;
 const ok = (name: string, fn: () => void) => () => {
@@ -58,7 +58,8 @@ const tests = [
       { type: "text", text: "第二段" },
     ] };
     assert.equal(payloadText(p), "第一段 第二段");
-    assert.equal(payloadText({ text: "  direct  " }), "direct");
+    assert.equal(payloadText({ type: "text", text: "  direct  " }), "direct");
+    assert.equal(payloadText({ text: "direct" }), "", "an untyped object is not a text block");
     assert.equal(payloadText(null), "");
   }),
   ok("the web parser accepts a well-formed receipt", () => {
@@ -66,7 +67,7 @@ const tests = [
     assert.ok(c);
     assert.equal(c!.body, "三个 sweep 全绿。");
     assert.equal(completionStatusText(c!), "跑完了");
-    assert.equal(completionHeadline(c!), "来自「梳理语音通话播报优化」 · 跑完了 · 13 秒");
+    assert.equal(completionRoleLine(c!), "完成回推 · 来自「梳理语音通话播报优化」· 跑完了 · 13 秒");
   }),
   ok("the web parser refuses what it cannot draw (→ plain text)",
     () => {
@@ -98,6 +99,19 @@ const tests = [
     const tailBlock = src.slice(at, at + 400);
     assert.match(tailBlock, /: `要看内容用 session messages/, "the no-body branch keeps the old sentence");
     assert.match(tailBlock, /\? truncationTail\(target, bodyChars\) : ""/, "a body-bearing receipt says nothing about 'not here'");
+  }),
+  ok("the card puts the source in the role line and keeps non-body fields out of the bubble", () => {
+    const app = fs.readFileSync(path.join(import.meta.dirname, "../../packages/web/src/App.tsx"), "utf8");
+    assert.ok(app.includes("{completionRoleLine(c)}"), "the .role line must render the source title");
+    assert.ok(!app.includes("completionHeadline"), "the old in-bubble headline is gone");
+    const from = app.indexOf("function CompletionBody");
+    const to = app.indexOf("function Bubble", from);
+    assert.ok(from > 0 && to > from);
+    const body = app.slice(from, to);
+    assert.ok(body.includes("completionFold(c.body)"), "the body fold must stay in CompletionBody");
+    assert.ok(!body.includes("completion-meta") && !body.includes("completion-when")
+      && !body.includes("completion-trunc") && !body.includes("doneWhen"),
+    "card body must contain正文 only");
   }),
 ];
 

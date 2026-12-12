@@ -4609,6 +4609,7 @@ html:has(.call-mode)::-webkit-scrollbar { display: none; }
   color: inherit; font: inherit; text-align: left; line-height: 1.45;
 }
 .completion-head.sub { margin-top: 2px; }
+.completion-head.static { cursor: default; }
 .completion-caret { flex: none; width: 1em; opacity: 0.65; font-size: 0.85em; }
 /* Two lines, not one: on a 390px phone a long session title pushes 「跑完了 · 13 秒」 off the row,
    and the state + duration are half of what the collapsed card exists to say. */
@@ -4628,6 +4629,7 @@ html:has(.call-mode)::-webkit-scrollbar { display: none; }
 
 .completion-inner { margin-top: 6px; }
 .completion-row { border-top: 1px dashed var(--line); padding-top: 6px; margin-top: 6px; }
+.completion-row-label { display: flex; align-items: center; gap: 6px; color: var(--accent); font-size: 0.86em; }
 .completion-when { font-size: 0.86em; opacity: 0.75; margin-bottom: 4px; }
 .completion-body { margin-top: 6px; font-size: 0.95em; }
 /* The 5-line fold is a text control, not a coloured status: it must still read as a link on a
