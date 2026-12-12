@@ -383,7 +383,7 @@ const eye = (mood: TusMood, o: Partial<Parameters<typeof eyeFrame>[0]> = {}) =>
       ["neutral", "idle"], ["happy", "happy"], ["surprised", "surprise"], ["inspecting", "curious"],
       ["sad", "sad"], ["sleepy", "drowsy"], ["squinted", "focus"], ["calm", "calm"], ["confused", "confused"],
       ["smile", "happy"], ["inspect", "curious"], ["strange", "curious"], ["squint", "focus"], ["idle", "idle"],
-      ["thinking", "sad"],
+      ["thinking", "focus"],
     ];
     const bad = want.filter(([tag, mood]) => readEmoTags(`[emo:${tag}]`)[0] !== mood).map(([t]) => t);
     return bad.length === 0;

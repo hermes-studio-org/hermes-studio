@@ -851,7 +851,9 @@ export const EMO_MOODS: Record<string, TusMood> = {
   sad: "sad", sleepy: "drowsy", squinted: "focus", calm: "calm", confused: "confused",
   // 官方别名里的六条（angry / sleep 两条见下）
   smile: "happy", inspect: "curious", strange: "curious", squint: "focus", idle: "idle",
-  thinking: "sad",
+  // 0.49.1: the call prompt advertises `thinking`, which our state table maps
+  // to focus (aora thinking → focus). The old Grok alias sent it to sad.
+  thinking: "focus",
   // 故意偏离官方的两条：
   //   · angry —— 官方 angry→neutral，我们的 strive 才是那张「顶住了/出问题了」的脸；
   //   · sleep —— 官方 sleep→sleepy(drowsy)，我们的 sleep 是真的闭眼睡着，sleepy 才是 drowsy。
