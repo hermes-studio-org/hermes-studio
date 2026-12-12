@@ -1195,6 +1195,11 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
   // own stand-in. So it is pulled out of the ordinary grouping here and drawn on ONE row at the very
   // top of the rail (see `renderMainBot`). Every other row is untouched: this is a carve-out for
   // `role === "main"`, not a new grouping rule.
+  const mainExists = useMemo(
+    () => [...railRows(sessions, cold), ...archived.map((s) => ({ s, cold: Boolean(s.cold) }))]
+      .some(({ s }) => s.role === "main"),
+    [sessions, cold, archived],
+  );
   const mainRow = useMemo(() => {
     const found = [...railRows(sessions, cold), ...archived.map((s) => ({ s, cold: Boolean(s.cold) }))]
       .find(({ s }) => s.role === "main");
@@ -1440,9 +1445,15 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
                             className={`main-star${busyNow(cockpit.byId.get(s.id)) ? " breathing" : ""}`}
                           />
                         ) : null}
-                        {s.role === "main" ? "Main Bot" : s.title}
+                        {s.role === "main" ? <span className="rail-main-name">Main Bot</span> : s.title}
                       </span>
                     )}
+                    {/* A standing control, not a workspace row: the label sits on the SAME line, to
+                        the right of the name. It is a sibling of `.title` (not a line above it), so
+                        it costs no extra height; on compact/phone widths CSS hides it. */}
+                    {s.role === "main" ? (
+                      <span className="rail-main-role" data-rail-main-role="1">常驻总控</span>
+                    ) : null}
                     {/* 它派出去的活在不在跑 (#84 follow-up). One dot per session the 主 agent is still
                         waiting on, colour fixed to the target so the same job keeps its colour, and all
                         of them pulse so 「有东西在动」 reads at a glance. The list comes from the reply
@@ -1655,6 +1666,28 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
         </button>
       </nav>
       <div className="rail-nav-divider" role="presentation" />
+      {/* ★ Main Bot (issue #84) — a standing control, NOT a session in the scrolling list.
+          It is an independent flex child between the nav and New Session, so it never scrolls away.
+          When a main bot exists but the search does not match it, hide the whole block — never fall
+          through to 「创建 Main Bot」 just because a search filtered it out. */}
+      {mainExists ? (mainRow ? (
+        <section className="rail-pinned" aria-label="常驻总控">
+          {renderGroups([{ path: MAIN_BOT_GROUP, label: "Main Bot", items: [mainRow] }], "main:")}
+        </section>
+      ) : null) : (
+        <section className="rail-pinned rail-pinned-create" aria-label="创建常驻总控">
+          <button
+            type="button"
+            className="rail-main-create"
+            data-main-create="1"
+            title="创建 Main Bot —— 一个常驻的助手，可以替你盯着别的 agent、派活"
+            onClick={() => void cockpit.createMainBot()}
+          >
+            <IconStar size={12} />
+            <span>创建 Main Bot</span>
+          </button>
+        </section>
+      )}
       <button className="new-btn" onClick={onNew} title="new session (pick a backend + working directory)">
         <IconPlus size={14} /> <span className="new-label">new session</span>
       </button>
@@ -1683,24 +1716,6 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
         {/* A section head is a fold control, not a label (AionUi's team section has exactly this
             chevron, and the state is remembered there too). Folding is what the operator asked for
             after comparing the two rails. */}
-        {/* ★ Main Bot — issue #84. ONE row, above everything, because it belongs to no workspace: it is
-            the cockpit's own stand-in, not a project. Drawn with the same row component (avatar,
-            status, name, ⋯ menu) so it behaves like every other session; only its identity differs.
-            No header, no fold, no 「+ 在这里新建」. */}
-        {mainRow ? (
-          renderGroups([{ path: MAIN_BOT_GROUP, label: "Main Bot", items: [mainRow] }], "main:")
-        ) : (
-          <button
-            type="button"
-            className="rail-main-create"
-            data-main-create="1"
-            title="创建 Main Bot —— 一个常驻的助手，可以替你盯着别的 agent、派活"
-            onClick={() => void cockpit.createMainBot()}
-          >
-            <IconStar size={12} />
-            <span>创建 Main Bot</span>
-          </button>
-        )}
         <button type="button" className={`rail-section ${teamOpen ? "open" : ""}`} data-section="team"
                 aria-expanded={teamOpen} aria-controls="rail-team"
                 title={teamOpen ? "折叠团队" : "展开团队"}

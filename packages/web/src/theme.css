@@ -1588,6 +1588,14 @@ code.inline {
   .sidebar.compact .new-btn .new-label { display: none; }
   .sidebar.compact .new-btn { margin: 0 auto 10px; width: 40px; height: 36px; padding: 0;
     display: flex; align-items: center; justify-content: center; }
+  /* The pinned control keeps its Star in the 60px strip (the ordinary title is hidden above). */
+  .sidebar.compact .rail-pinned { margin: 6px; padding: 4px 0; display: flex; justify-content: center; }
+  .sidebar.compact .rail-pinned .session-item { margin: 0; width: auto; }
+  .sidebar.compact .rail-pinned .session-item .title { display: block; flex: 0 0 auto; }
+  .sidebar.compact .rail-group-switch,
+  .sidebar.compact .rail-main-name,
+  .sidebar.compact [data-rail-main-role] { display: none; }
+  .sidebar.compact .rail-pinned .main-star { margin-right: 0; }
   .sidebar.compact .rail-section { justify-content: center; padding: 4px 0; min-height: 22px; }
   .sidebar.compact .rail-group-head { justify-content: center; padding-left: 0; padding-right: 0; }
   .sidebar.compact .rail-group-row { padding: 0 4px; }
@@ -2593,6 +2601,27 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
 /* Flush with the rail's left edge: it is a single line at the top, not a row nested in a directory. */
 .rail-main-bot .session-item { padding-left: 8px; }
 .rail-main-bot .session-item .title { font-size: 12px; font-weight: 600; letter-spacing: 0.1px; }
+/* Main Bot is now a STANDING control, not a member of the scrolling list. It is an independent
+   flex child of the sidebar between the nav divider and New Session (never position:sticky inside
+   the scroller). Solid tinted surface + solid edge; nav buttons are transparent and New Session is
+   dashed — three different levels at a glance. */
+.rail-pinned {
+  flex: 0 0 auto;
+  margin: 6px 8px 8px; padding: 4px 6px;
+  border: 1px solid var(--accent-dim); border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-raised));
+}
+.rail-pinned + .new-btn { margin-top: 0; }
+.rail-pinned .rail-main-bot { margin: 0; padding-bottom: 0; border-bottom: 0; }
+/* The hint is a sibling of `.title`, on the SAME row, to the right of the name. Never a second
+   line: it costs no row height and the row still measures like any other session row. */
+.rail-pinned .rail-main-role {
+  flex: 0 0 auto; margin-left: 6px;
+  font-size: 9px; font-weight: 400; letter-spacing: 0;
+  color: var(--text-dim); white-space: nowrap;
+}
+.rail-pinned .main-star { margin-right: 4px; }
+.rail-pinned-create .rail-main-create { width: 100%; margin: 0; }
 .main-star { color: #e8b544; margin-right: 6px; vertical-align: -1px; flex: none; }
 /* 「它自己正在干活」 (#84 follow-up): the star breathes while the 主 agent's turn runs. Opacity + a
    slight scale, slow on purpose — the rail is scanned, not stared at, and a fast blink would read as
@@ -4277,6 +4306,9 @@ html:has(.call-mode)::-webkit-scrollbar { display: none; }
 /* 手机：这两行是抽屉里最常用的一行入口，抬到 40px 的命中区，字号也回到正文大小。 */
 @media (max-width: 720px) {
   .rail-nav-item { padding: 10px 10px; font-size: 13px; }
+  /* The drawer is short: keep the pinned control to one compact row and drop the inline hint. */
+  .rail-pinned { margin: 4px 8px 6px; padding: 4px 6px; }
+  .rail-pinned [data-rail-main-role] { display: none; }
 }
 
 /* ── 拓扑：折叠与拖动（issue #95） ─────────────────────────────────────────────

@@ -98,6 +98,10 @@ try {
     if (!row) return { found: false };
     const av = row.querySelector('.be-avatar');
     const dot = row.querySelector('.be-dot');
+    // The pinned Main Bot control costs a fixed row of height above the scroller; in a short
+    // headless viewport the fixture row can start below the fold. Scroll it into view before
+    // asking whether the marking is visible — that is what the operator would do.
+    row.scrollIntoView({ block: "nearest" });
     const ar = av.getBoundingClientRect(), rr = row.getBoundingClientRect();
     return {
       found: true,

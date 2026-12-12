@@ -18,7 +18,7 @@
 //        PORT=8901 node scripts/qa/rail-contrast-sweep.mjs
 import fs from "node:fs";
 
-const CDP = "http://127.0.0.1:9222";
+const CDP = process.env.CDP ?? "http://127.0.0.1:9222";
 const PORT = Number(process.env.PORT || 8901);
 const BASE = `http://127.0.0.1:${PORT}`;
 const OPERATOR_BLUE = process.env.ACCENT || "#76bbdf";

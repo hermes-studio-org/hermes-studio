@@ -453,16 +453,14 @@ const CDP = process.env.CDP ?? "http://127.0.0.1:9223";
     // 行右端的位置，让行随着派活开始/结束左右跳。
     check("没有派活时不画点容器（行不会因为点出现而位移）",
       await ev(`!document.querySelector('.rail-main-bot .main-delegations')`));
-    // 操作者：「缩进也不对啊，不需要缩进啊，顶着左边就好」，随后给了判据：「对齐 Search sessions
-    // 那个搜索框吗，平齐」。所以量的是几何：行的盒左缘 vs 搜索框盒左缘，差 ≤ 1px。
-    // 只查 session-item 自己的 padding 是不够的 —— 真正的缩进来自父级 `.rail-group-body`
-    // 的 28px（它给所有目录里的行让出目录图标的宽度），主 agent 不属于任何目录。
+    // 操作者批准的新形态：Main Bot 已搬出滚动列表，进独立 pinned 容器。对齐判据跟着升级：
+    // 容器左右缘与搜索框平齐（同级固定块），行本身在容器里留少量内边距。
     const geo = await ev(`(() => {
       const row = document.querySelector('.rail-main-bot .session-item');
       const box = document.querySelector('.rail-search-wrap');
       if (!row || !box) return null;
       const r = row.getBoundingClientRect(), b = box.getBoundingClientRect();
-      const grp = document.querySelector('.rail-main-bot');
+      const grp = document.querySelector('.rail-pinned');
       const body = grp.querySelector('.rail-group-body');
       const gg = grp.getBoundingClientRect(), bb = body.getBoundingClientRect();
       const cs = getComputedStyle(grp);
@@ -476,12 +474,13 @@ const CDP = process.env.CDP ?? "http://127.0.0.1:9223";
                listPad: ls.padding, listId: listEl.id || listEl.className,
                grpML: cs.marginLeft, grpMR: cs.marginRight };
     })()`);
-    const g = geo ?? { rowL: NaN, rowR: NaN, boxL: NaN, boxR: NaN };
+    const g = geo ?? { rowL: NaN, rowR: NaN, boxL: NaN, boxR: NaN, grpL: NaN, grpR: NaN };
     const fmt = `row=${g.rowL}..${g.rowR} search=${g.boxL}..${g.boxR} `
       + `Δleft=${(g.rowL - g.boxL).toFixed(1)} Δright=${(g.rowR - g.boxR).toFixed(1)} `
       + `margins=${g.grpML}/${g.grpMR} grp=${g.grpL}..${g.grpR} body=${g.bodyL}..${g.bodyR} list=${g.listL}..${g.listR} listPad=${g.listPad} (${g.listId})`;
-    check("左缘与「Search sessions」平齐（≤1px）", !!geo && Math.abs(g.rowL - g.boxL) <= 1, fmt);
-    check("右缘也与「Search sessions」平齐（≤1px，两侧一样的留白）", !!geo && Math.abs(g.rowR - g.boxR) <= 1, fmt);
+    check("左缘与「Search sessions」平齐（pinned 容器 ≤1px）", !!geo && Math.abs(g.grpL - g.boxL) <= 1, fmt);
+    check("右缘与「Search sessions」平齐（pinned 容器 ≤1px）", !!geo && Math.abs(g.grpR - g.boxR) <= 1, fmt);
+    check("Main Bot 行在 pinned 容器内，不贴边", !!geo && g.rowL > g.grpL && g.rowR < g.grpR, fmt);
     check("这一行不画后端头像（只有 ★ 和名字）", await ev(`!document.querySelector('.rail-main-bot .be-avatar')`));
     check("★ 就在名字前", await ev(`(() => {
       const t = document.querySelector('.rail-main-bot .session-item .title');
