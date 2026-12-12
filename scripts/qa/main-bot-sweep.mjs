@@ -491,10 +491,10 @@ const CDP = process.env.CDP ?? "http://127.0.0.1:9223";
       const t = document.querySelector('.rail-main-bot .session-item .title');
       return !!t && t.firstElementChild?.classList.contains('main-star') === true;
     })()`));
-    check("它排在「团队」之前（真·最上面一行）", await ev(`(() => {
+    check("它在「会话」段之前（真·最上面一行）", await ev(`(() => {
       const row = document.querySelector('.rail-main-bot');
-      const team = document.querySelector('[data-section="team"]');
-      return !!row && !!team && Boolean(row.compareDocumentPosition(team) & Node.DOCUMENT_POSITION_FOLLOWING);
+      const sessions = document.querySelector('.rail-section[data-section="workspaces"]');
+      return !!row && !!sessions && Boolean(row.compareDocumentPosition(sessions) & Node.DOCUMENT_POSITION_FOLLOWING);
     })()`));
     check("它没有同时出现在工作空间分组里（同一个东西只出现一次）", await ev(
       `document.querySelectorAll('.rail-group:not(.rail-main-bot) .session-item[data-session="${mainId}"]').length === 0`));

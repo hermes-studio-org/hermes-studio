@@ -1572,7 +1572,6 @@ code.inline {
   .sidebar.compact .rail-error,
   .sidebar.compact .rail-empty,
   .sidebar.compact .rail-section span,
-  .sidebar.compact .rail-placeholder,
   .sidebar.compact footer,
   .sidebar.compact .rail-group-name,
   .sidebar.compact .rail-group-count,
@@ -1593,8 +1592,7 @@ code.inline {
   .sidebar.compact .rail-pinned .session-item { margin: 0; width: auto; }
   .sidebar.compact .rail-pinned .session-item .title { display: block; flex: 0 0 auto; }
   .sidebar.compact .rail-group-switch,
-  .sidebar.compact .rail-main-name,
-  .sidebar.compact [data-rail-main-role] { display: none; }
+  .sidebar.compact .rail-main-name { display: none; }
   .sidebar.compact .rail-pinned .main-star { margin-right: 0; }
   .sidebar.compact .rail-section { justify-content: center; padding: 4px 0; min-height: 22px; }
   .sidebar.compact .rail-group-head { justify-content: center; padding-left: 0; padding-right: 0; }
@@ -2449,7 +2447,7 @@ body.pane-dragging-row * { cursor: row-resize !important; }
   .composer-bar .send-btn { width: 36px; }
 }
 
-/* ---- rail: the two sections (团队, 工作空间) --------------------------------- */
+/* ---- rail: the 会话 and 已归档 sections ------------------------------------- */
 /* A section head is a fold control: a full-width button so the whole row is the target, with the
    chevron the eye reads as one (same shape as the per-workspace head below).
    INDENT LADDER (the operator: 「子段落都在外面…工作空间里面的子目录稍微缩进一点点」): every level's
@@ -2469,16 +2467,6 @@ body.pane-dragging-row * { cursor: row-resize !important; }
    fold and forget. Pushed to the right edge, in the section's own (dim) weight. */
 .rail-section-count { margin-left: auto; letter-spacing: 0; font-variant-numeric: tabular-nums; }
 .rail-section:first-child { margin-top: 3px; }
-/* 团队 is a placeholder with no backend behind it, so its row is inert by construction: a div
-   (nothing to tab into, nothing to click) with a dashed edge, and it says what it is. A row that
-   looks pressable and does nothing is worse than a row that admits it is not ready. */
-.rail-placeholder {
-  display: flex; align-items: center; gap: 6px; margin: 0 10px 2px; padding: 5px 7px; border-radius: 6px;
-  border: 1px dashed var(--line); color: var(--text-dim); font-size: 11px; cursor: default;
-}
-.rail-placeholder-name { color: var(--text); opacity: 0.75; }
-.rail-placeholder-note { margin-left: auto; font-size: 11px; }
-
 /* ---- rail: 「会话」段的分组开关（工作空间 / 标签） ------------------------------ */
 /* The section head and the two chips share ONE row: the section is still 「会话」, and the chips
    only choose HOW its rows are grouped. Nested buttons would be invalid, hence the wrapper. */
@@ -2608,15 +2596,6 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
 }
 .rail-pinned + .new-btn { margin-top: 0; }
 .rail-pinned .rail-main-bot { margin: 0; padding-bottom: 0; border-bottom: 0; }
-/* The hint is a sibling of `.title`, on the SAME row, to the right of the name. Never a second
-   line: it costs no row height and the row still measures like any other session row. */
-.rail-pinned .rail-main-role {
-  flex: 0 0 auto; flex-shrink: 0; margin-left: 10px;
-  font-size: 10px; font-weight: 500; letter-spacing: 0.2px;
-  /* Same blue as the completion card's role line: reuse --accent directly so the two
-     supporting labels cannot drift apart. Theme-tuned in both palettes; never a raw hex. */
-  color: var(--accent); white-space: nowrap;
-}
 .rail-pinned-create .rail-main-create { width: 100%; margin: 0; }
 .main-star { color: #e8b544; margin-right: 6px; vertical-align: -1px; flex: none; }
 /* 「它自己正在干活」 (#84 follow-up): the star breathes while the 主 agent's turn runs. Opacity + a
@@ -3855,7 +3834,6 @@ html:has(.call-mode)::-webkit-scrollbar { display: none; }
   .rail-section { font-size: 12px; min-height: 34px; }
   .rail-group-name { font-size: 13px; }
   .rail-group-count { font-size: 12px; }
-  .rail-placeholder { font-size: 12.5px; min-height: 34px; }
   .session-item { min-height: 42px; padding-top: 6px; padding-bottom: 6px; }
   .session-item .title { font-size: 14.5px; }
   .session-item .meta { font-size: 12px; }
@@ -4304,10 +4282,6 @@ html:has(.call-mode)::-webkit-scrollbar { display: none; }
   .rail-nav-item { padding: 10px 10px; font-size: 13px; }
   /* The drawer is short: keep the pinned control to one compact row. */
   .rail-pinned { margin: 4px 8px 6px; padding: 0 0 4px; }
-  /* The phone drawer is a full rail, not the 60px compact strip: keep the standing-role hint.
-     It never wraps; the name next to it is the part allowed to ellipsise. */
-  .rail-pinned [data-rail-main-role],
-  .sidebar.compact [data-rail-main-role] { display: inline; }
 }
 
 /* ── 拓扑：折叠与拖动（issue #95） ─────────────────────────────────────────────

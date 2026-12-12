@@ -59,7 +59,7 @@ import { describeSpeakable } from "./speakable";
 import { settledReplies, type SpeakMode } from "./autoRead";
 import { createHoldToTalk, finePointer, holdHintText, HOLD_HINT_KEY, type HoldToTalk } from "./holdToTalk";
 import { hotkeyAllowed, hotkeyOf, HOT_KEY_HOLD_MS, isHotkeyDown, isHotkeyUp } from "./voiceHotkey";
-import { IconActivity, IconArrowDown, IconArrowLeft, IconArrowUp, IconArchive, IconCheck, IconChevronDown, IconChevronRight, IconClose, IconCopy, IconDot, IconDotsV, IconDownload, IconEye, IconFile, IconFolder, IconFolderOpen, IconGauge, IconChip, IconFork, IconHome, IconMenu, IconMic, IconPaperclip, IconPencil, IconPhone, IconPlus, IconPower, IconRefresh, IconResume, IconSearch, IconSend, IconSettings, IconShield, IconStop, IconVolume, IconVolumeOff, IconBrain, IconUsers, IconStar, IconClock, IconWorkflow, IconMemory } from "./Icons";
+import { IconActivity, IconArrowDown, IconArrowLeft, IconArrowUp, IconArchive, IconCheck, IconChevronDown, IconChevronRight, IconClose, IconCopy, IconDot, IconDotsV, IconDownload, IconEye, IconFile, IconFolder, IconFolderOpen, IconGauge, IconChip, IconFork, IconHome, IconMenu, IconMic, IconPaperclip, IconPencil, IconPhone, IconPlus, IconPower, IconRefresh, IconResume, IconSearch, IconSend, IconSettings, IconShield, IconStop, IconVolume, IconVolumeOff, IconBrain, IconStar, IconClock, IconWorkflow, IconMemory } from "./Icons";
 import { PANES, headPanes, readPair, useIdeStatus, useWide, type ViewTab } from "./panes";
 import { stripEmoTags } from "./tusMood";
 import type { ClientCommand, PermissionDecision, PermissionDiff, PermissionRequestView, PromptAttachment, SessionInfo, SessionStage, StatusNoteItem, TurnTrace, UsageView } from "../../shared/src/index";
@@ -948,7 +948,7 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
   useEffect(() => {
     try { localStorage.setItem(RAIL_MORE_KEY, JSON.stringify(more)); } catch { /* same */ }
   }, [more]);
-  // ---- section folding: 团队 / 工作空间 / 已归档 ---------------------------------------
+  // ---- section folding: 工作空间 / 已归档 ---------------------------------------------
   // A folded SECTION is a layout preference too: it survives the reload in localStorage, like the
   // palette and the voice prefs. A search query always opens them — a result you cannot see is not
   // a result.
@@ -1233,7 +1233,6 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
     [archived, needle]
   );
 
-  const teamOpen = Boolean(needle) || !folded.team;
   const workspacesOpen = Boolean(needle) || !folded.workspaces;
   const archivedOpen = Boolean((needle && archivedGroups.length) || !folded.archived);
 
@@ -1448,12 +1447,6 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
                         {s.role === "main" ? <span className="rail-main-name">Main Bot</span> : s.title}
                       </span>
                     )}
-                    {/* A standing control, not a workspace row: the label sits on the SAME line, to
-                        the right of the name. It is a sibling of `.title` (not a line above it), so
-                        it costs no extra height; on compact/phone widths CSS hides it. */}
-                    {s.role === "main" ? (
-                      <span className="rail-main-role" data-rail-main-role="1">常驻总控</span>
-                    ) : null}
                     {/* 它派出去的活在不在跑 (#84 follow-up). One dot per session the 主 agent is still
                         waiting on, colour fixed to the target so the same job keeps its colour, and all
                         of them pulse so 「有东西在动」 reads at a glance. The list comes from the reply
@@ -1671,11 +1664,11 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
           When a main bot exists but the search does not match it, hide the whole block — never fall
           through to 「创建 Main Bot」 just because a search filtered it out. */}
       {mainExists ? (mainRow ? (
-        <section className="rail-pinned" aria-label="常驻总控">
+        <section className="rail-pinned" aria-label="Main Bot">
           {renderGroups([{ path: MAIN_BOT_GROUP, label: "Main Bot", items: [mainRow] }], "main:")}
         </section>
       ) : null) : (
-        <section className="rail-pinned rail-pinned-create" aria-label="创建常驻总控">
+        <section className="rail-pinned rail-pinned-create" aria-label="创建 Main Bot">
           <button
             type="button"
             className="rail-main-create"
@@ -1708,28 +1701,9 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
         </div>
       ) : null}
       <div className={`session-list ${railGroup === "stage" ? "rail-stage-mode" : ""}`}>
-        {/* Two sections, in this order: 团队 above 工作空间 (AionUi's sider puts its team section
-            immediately above the project groups, and that is the shape the operator asked for).
-            团队 has no backend yet, so its row is a `div` with aria-disabled — nothing to click,
-            nothing to tab into — and it says 「还没做」 instead of pretending to work. When the
-            feature lands, this row becomes the entry point and the label stays. */}
-        {/* A section head is a fold control, not a label (AionUi's team section has exactly this
+        {/* A section head is a fold control, not a label (AionUi's rail has exactly this
             chevron, and the state is remembered there too). Folding is what the operator asked for
             after comparing the two rails. */}
-        <button type="button" className={`rail-section ${teamOpen ? "open" : ""}`} data-section="team"
-                aria-expanded={teamOpen} aria-controls="rail-team"
-                title={teamOpen ? "折叠团队" : "展开团队"}
-                onClick={() => setFolded((f) => ({ ...f, team: !f.team }))}>
-          <IconChevronRight size={11} className={`rail-section-chev ${teamOpen ? "open" : ""}`} />
-          <span>团队</span>
-        </button>
-        {teamOpen ? (
-          <div className="rail-placeholder" data-placeholder="team" id="rail-team" aria-disabled="true"
-               title="团队 — 还没有实现，先占个位（现在的驾驶舱一条会话就是一个 agent，没有团队/成员的概念）">
-            <IconUsers size={13} />
-            <span className="rail-placeholder-name">还没做，先占个位</span>
-          </div>
-        ) : null}
         {/* The workspaces themselves are the menu: each row below is one, and its sessions are
             nested inside it. The label exists so the rail reads as a list of sections rather than
             an undifferentiated pile of group headers. */}
