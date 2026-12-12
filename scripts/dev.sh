@@ -157,6 +157,11 @@ case "${1:-}" in
     if [ "${DEV_PROMOTE_DETACHED:-0}" != "1" ]; then
       mkdir -p "$DEV_DATA"
       plog="$DEV_DATA/promote.log"
+      # 老日志先归档再清空：/tmp 下的 promote.log 每次覆盖，挂掉后查不到上一次是怎么死的。
+      if [ -s "$plog" ]; then
+        mkdir -p "$DEV_DATA/promote-archive" 2>/dev/null || true
+        cp -p "$plog" "$DEV_DATA/promote-archive/$(date -u '+%Y%m%dT%H%M%SZ').log" 2>/dev/null || true
+      fi
       : > "$plog"
       DEV_PROMOTE_DETACHED=1 DEV_LOG_PATH="$plog" DEV_PROMOTE_SELF="$0" DEV_PROMOTE_SLUG="${2:-}" node -e '
         const { spawn } = require("node:child_process");
@@ -250,15 +255,35 @@ case "${1:-}" in
     if [ "${web_changed:-0}" != "0" ] && [ "$asset_before" = "$asset_after" ]; then
       echo "[promote] WARNING: the web sources changed but the served asset hash did not — check the build" >&2
     fi
+    resume_failed=0
     for id in $live_sessions; do
       code="$(curl -s --noproxy '*' -m 90 -o /dev/null -w '%{http_code}' -X POST -H "$(auth_hdr "$token_file")" \
         "http://127.0.0.1:$LIVE_PORT/api/sessions/$id/resume" || true)"
       echo "[promote] resumed $id -> HTTP $code"
+      case "$code" in 2*) ;; *) resume_failed=$((resume_failed+1)) ;; esac
     done
     if [ "${web_changed:-0}" != "0" ]; then
       echo "[promote] done — hard-refresh the cockpit tab (the asset hash changed)"
     else
       echo "[promote] done"
+    fi
+    # 落档：往 promote 索引表追加一行，失败也别让 promote 本身失败（用 || true 兜住）
+    health_ok="no"
+    case "$(curl -s --noproxy '*' -m 5 "http://127.0.0.1:$LIVE_PORT/healthz" 2>/dev/null)" in *'"ok":true'*) health_ok="yes" ;; esac
+    if [ "$resume_failed" = "0" ] && [ "$health_ok" = "yes" ]; then p_result="✅ 完成"; else p_result="⚠️ 完成但有异常（未恢复 ${resume_failed} 个会话 / healthz=${health_ok}）"; fi
+    p_commit="$(printf '%s' "${asset_after:-}" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(JSON.parse(s).commit||"?")}catch{console.log("?")}})' 2>/dev/null)"
+    # 补「这次在干什么 / 该读哪份文档」：优先取调用方显式给的 PROMOTE_NOTE / PROMOTE_TASK，
+    # 否则从目标提交的 subject 里取一行。挂了之后外部 agent 靠这两列去找当时的上下文。
+    p_note="${PROMOTE_NOTE:-$(git -C "$LIVE" log -1 --pretty=%s "$tip" 2>/dev/null | tr '|' '/')}"
+    p_task="${PROMOTE_TASK:-—}"
+    p_index="${PROMOTE_INDEX:-/Users/liang/Workspace/agent-dev-workspace/records/promote-index.md}"
+    if [ -f "$p_index" ]; then
+      printf '| %s | `%s` | `%s` | %s | 健康 %s，未恢复 %s | %s | %s |\n' \
+        "$(date '+%Y-%m-%d %H:%M')" "$tip" "${p_commit:-?}" "$p_result" "$health_ok" "$resume_failed" "$p_note" "$p_task" \
+        >> "$p_index" || true
+      echo "[promote] 已追加到索引：$p_index"
+    else
+      echo "[promote] 注意：索引文件不存在，未落档（$p_index）" >&2
     fi
     ;;
   *) sed -n '2,10p' "$0"; exit 2 ;;
