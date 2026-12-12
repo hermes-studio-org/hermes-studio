@@ -94,38 +94,18 @@ const assets = await ev(`(async () => { const r = {};
 check("both brand icons are served", Object.values(assets).every((s) => s.startsWith("200")), JSON.stringify(assets));
 check("every row has a settings (⋯) button", rail.menuButtons === rail.rows, `buttons=${rail.menuButtons}`);
 
-// --- the rail reads as two sections, and 团队 is an honest placeholder -------------------
-// 团队 is deliberately not implemented: the assertions below pin the two things that would make
-// it a lie — a row that can be clicked/keyboard-focused, or one that does not say what it is.
+// --- 团队 is gone: no section head, no placeholder, no empty gap in the rail --------------
 const sections = await ev(`(() => {
   const labels = [...document.querySelectorAll('.rail-section')].map((e) => ({ text: e.textContent.trim(), y: Math.round(e.getBoundingClientRect().top) }));
-  const team = document.querySelector('[data-placeholder="team"]');
-  const r = team?.getBoundingClientRect();
-  const g = document.querySelector('.rail-group')?.getBoundingClientRect();
-  return {
-    labels,
-    tag: team?.tagName ?? null,
-    ariaDisabled: team?.getAttribute('aria-disabled') ?? null,
-    focusables: team ? team.querySelectorAll('button, a, input, select, textarea, [tabindex]').length : -1,
-    text: team?.textContent?.trim() ?? '',
-    teamY: r ? Math.round(r.top) : null,
-    groupsTop: g ? Math.round(g.top) : null,
-    inside: r ? r.left >= 0 && r.right <= window.innerWidth : false,
-  };
+  const rail = document.querySelector('.sidebar');
+  return { labels, team: !!document.querySelector('[data-section="team"], [data-placeholder="team"], .rail-placeholder'),
+    mention: /团队|还没做/.test(rail?.textContent || '') };
 })()`);
-// 团队 over 工作空间 is the shape; 已归档 is a THIRD section below them (its own round and its own
-// suite, `archive-state-sweep.mjs`). This check used to demand exactly two `.rail-section` elements,
-// which went stale the moment 已归档 landed and has been red on main ever since.
-check("the rail names 团队 above 工作空间 (已归档 is a section of its own below)",
-  sections.labels.length >= 2 && sections.labels[0].text === "团队" && sections.labels[1].text === "工作空间"
-    && sections.labels[0].y < sections.labels[1].y,
-  JSON.stringify(sections.labels));
-check("团队 sits above the first workspace",
-  sections.teamY !== null && (sections.groupsTop === null || sections.teamY < sections.groupsTop),
-  JSON.stringify({ teamY: sections.teamY, groupsTop: sections.groupsTop }));
-check("the 团队 row is inert and says so (a div, nothing focusable, aria-disabled)",
-  sections.tag === "DIV" && sections.focusables === 0 && sections.ariaDisabled === "true" && sections.text.includes("还没做") && sections.inside,
+check("the 团队 section and its placeholder are gone", sections.team === false && sections.mention === false,
   JSON.stringify(sections));
+check("会话 is the first section head (已归档 stays a separate section below)",
+  sections.labels.length >= 2 && sections.labels[0].text === "会话" && sections.labels[0].y < sections.labels[1].y,
+  JSON.stringify(sections.labels));
 
 // --- both sections FOLD (the operator asked for it after comparing the two rails) --------------
 // What has to hold: the head IS the control (a real button, aria-expanded), folding really empties
@@ -138,7 +118,6 @@ const snapshot = `(() => {
     tag: document.querySelector('.rail-section')?.tagName ?? null,
     groups: document.querySelectorAll('.rail-group').length,
     rows: document.querySelectorAll('.session-item').length,
-    placeholder: !!document.querySelector('[data-placeholder="team"]'),
     stored: JSON.parse(localStorage.getItem('agentus.railSections') || '{}'),
   };
 })()`;
@@ -148,8 +127,8 @@ const foldAfter = await ev(`(async () => {
   await new Promise((r) => setTimeout(r, 300));
   return ${snapshot};
 })()`);
-check("both section heads are fold controls (a button that reports aria-expanded)",
-  foldBefore.tag === "BUTTON" && foldBefore.expanded.team === "true" && foldBefore.expanded.workspaces === "true",
+check("会话 section head is a fold control (a button that reports aria-expanded)",
+  foldBefore.tag === "BUTTON" && foldBefore.expanded.workspaces === "true",
   JSON.stringify({ tag: foldBefore.tag, expanded: foldBefore.expanded }));
 check("folding 工作空间 really empties it (groups gone, the choice stored)",
   foldAfter.groups === 0 && foldAfter.rows === 0 && foldAfter.expanded.workspaces === "false" && foldAfter.stored.workspaces === true,
@@ -178,14 +157,7 @@ const foldSearch = await ev(`(async () => {
   await new Promise((r) => setTimeout(r, 300));
   const restored = { groups: document.querySelectorAll('.rail-group').length,
     expanded: document.querySelector('.rail-section[data-section="workspaces"]').getAttribute('aria-expanded') };
-  // and prove the 团队 section folds too, then leave it open
-  document.querySelector('.rail-section[data-section="team"]').click();
-  await new Promise((r) => setTimeout(r, 250));
-  const teamFolded = { placeholder: !!document.querySelector('[data-placeholder="team"]'),
-    expanded: document.querySelector('.rail-section[data-section="team"]').getAttribute('aria-expanded') };
-  document.querySelector('.rail-section[data-section="team"]').click();
-  await new Promise((r) => setTimeout(r, 250));
-  return { searching, restored, teamFolded, teamBack: !!document.querySelector('[data-placeholder="team"]') };
+  return { searching, restored };
 })()`);
 check("a search opens a folded section (and does not overwrite the preference)",
   foldSearch.searching.groups > 0 && foldSearch.searching.rows > 0 && foldSearch.searching.expanded === "true"
@@ -193,9 +165,6 @@ check("a search opens a folded section (and does not overwrite the preference)",
   JSON.stringify(foldSearch.searching));
 check("unfolding restores the rail for the rest of the sweep", foldSearch.restored.groups > 0 && foldSearch.restored.expanded === "true",
   JSON.stringify(foldSearch.restored));
-check("团队 folds too — its placeholder row goes away and comes back",
-  foldSearch.teamFolded.placeholder === false && foldSearch.teamFolded.expanded === "false" && foldSearch.teamBack === true,
-  JSON.stringify(foldSearch.teamFolded));
 
 // --- the chat header carries the auto-read switch, LEFT of the folder/panel pair
 const headToggle = await ev(`(() => {

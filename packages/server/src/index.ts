@@ -16,7 +16,8 @@ import { routeForModel, type SpeechRoute } from "./speech/route.js";
 import { createGatewayController } from "./gateway.js";
 import { readIncidents, readJobs, readRuns, isCronVerb, runCronVerb, type CronTarget } from "./cron/jobs.js";
 import { exportFilename, renderJson, renderMarkdown, type ExportSessionHeader } from "./store/export.js";
-import { IMAGE_UNSUPPORTED, SURFACE_UNSUPPORTED, SessionManager, SessionUnavailable, briefOf } from "./acp/session-manager.js";
+import { IMAGE_UNSUPPORTED, SURFACE_UNSUPPORTED, SessionManager, SessionUnavailable, briefOf, MAIN_BOT_AGENTS_MD, MAIN_BOT_PRESET_DATE, MAIN_BOT_PRESET_VERSION } from "./acp/session-manager.js";
+import { unifiedDiff } from "./cockpit/preset-diff.js";
 import { describeAcpError, explainAcpError } from "./acp/errors.js";
 import { dispatchSurface } from "./acp/surface.js";
 import { WorkflowEngine } from "./workflow/engine.js";
@@ -1239,6 +1240,27 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const sendOk = sendAllowed(agentSettings().cockpitSend);
       if (url.pathname === "/api/cockpit/capabilities" && req.method === "GET") {
         return send(res, 200, capabilities(sendOk));
+      }
+      // `main-bot preset` — read-only window onto the shipped default. Same cockpit credential as
+      // every other CLI command (agent token or operator machine token); no new auth door, and no
+      // verb that writes the operator's own AGENTS.md.
+      if (url.pathname === "/api/cockpit/main-bot-preset" && req.method === "GET") {
+        const currentPath = path.join(DATA_DIR, "main-bot", "AGENTS.md");
+        const exists = fs.existsSync(currentPath);
+        const current = exists ? fs.readFileSync(currentPath, "utf8") : null;
+        const wantDiff = url.searchParams.get("diff") === "1";
+        return send(res, 200, {
+          schema_version: COCKPIT_SCHEMA_VERSION,
+          version: MAIN_BOT_PRESET_VERSION,
+          date: MAIN_BOT_PRESET_DATE,
+          preset: MAIN_BOT_AGENTS_MD,
+          currentPath,
+          currentExists: exists,
+          current,
+          diff: wantDiff && current !== null
+            ? unifiedDiff(current, MAIN_BOT_AGENTS_MD, currentPath, `官方预设 v${MAIN_BOT_PRESET_VERSION}`)
+            : null,
+        });
       }
       // ---- 语音识别热词（ASR hotwords）的 CLI 数据面（0.35.0）----
       // 和网页设置页写同一份 settings.voice.hotwords，ASR 引擎只读这一处。放在 cockpit 闸门内，

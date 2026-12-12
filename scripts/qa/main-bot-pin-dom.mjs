@@ -1,6 +1,6 @@
 // QA: Main Bot is a pinned, always-visible control above New Session — not a row in the scrolling
-// session list. The 「常驻总控」 hint lives on the SAME line, to the right of the name; it must not
-// add a second row of height. Three postures: wide expanded, wide compact (60px), phone drawer.
+// session list. There is NO inline role hint any more: the row is just avatar/name/menu like any
+// other session row. Three postures: wide expanded, wide compact (60px), phone drawer.
 //
 //   CDP=http://127.0.0.1:9223 BASE=http://127.0.0.1:8901 node scripts/qa/main-bot-pin-dom.mjs
 import { readFileSync } from "node:fs";
@@ -28,8 +28,8 @@ const check = (name, ok, detail = "") => {
   const listAt = app.indexOf('className={`session-list');
   check("source: rail-pinned is an aside child before new-btn and session-list",
     pinnedAt > 0 && newAt > pinnedAt && listAt > newAt);
-  check("source: inline role hint is data-rail-main-role, not a standalone label",
-    app.includes('data-rail-main-role="1"') && !app.includes('rail-pinned-label'));
+  check("source: no standing-role hint markup or CSS left",
+    !app.includes('data-rail-main-role') && !app.includes('rail-main-role') && !css.includes('rail-main-role'));
   check("source: pinned container is flex-none (not sticky)",
     /\.rail-pinned\s*\{[^}]*flex:\s*0\s+0\s+auto/.test(css) && !/\.rail-pinned\s*\{[^}]*position:\s*sticky/.test(css));
 }
@@ -98,7 +98,6 @@ try {
     const q = s => document.querySelector(s);
     const aside = q('.sidebar'), pinned = q('.rail-pinned'), list = q('.session-list');
     const row = pinned?.querySelector('.session-item');
-    const hint = pinned?.querySelector('[data-rail-main-role]');
     const title = pinned?.querySelector('.session-item .title');
     const normal = list?.querySelector('.session-item');
     const nameEl = pinned?.querySelector('.rail-main-name');
@@ -110,24 +109,24 @@ try {
       beforeNew: pinned && q('.new-btn') ? pinned.compareDocumentPosition(q('.new-btn')) & Node.DOCUMENT_POSITION_FOLLOWING : 0,
       afterNav: pinned && q('.rail-nav-divider') ? pinned.compareDocumentPosition(q('.rail-nav-divider')) & Node.DOCUMENT_POSITION_PRECEDING : 0,
       inList: !!list?.contains(row), rowData: row?.getAttribute('data-session'),
-      row: r(row), title: r(title), hint: r(hint), normal: r(normal), name: nameBox,
-      hintText: hint?.textContent || '', hintTag: hint?.tagName || '',
-      hintInTitle: !!title?.contains(hint)
+      row: r(row), title: r(title), normal: r(normal), name: nameBox,
+      hintNowhere: !document.querySelector('[data-rail-main-role]'),
+      rowChildren: row ? [...row.children].map((c) => c.className) : []
     };
   })()`);
   check("wide: pinned is a direct aside child between nav divider and new-btn",
     dom.directChild && Boolean(dom.beforeNew) && Boolean(dom.afterNav), JSON.stringify(dom));
   check("wide: Main Bot row is NOT inside .session-list", !dom.inList && dom.rowData === ids.main, String(dom.rowData));
-  check("wide: hint is to the right of the name, on the same line, inside the row",
-    Boolean(dom.hint) && !dom.hintInTitle && dom.hint.left >= dom.title.right - 1
-      && dom.hint.top >= dom.row.top - 1 && dom.hint.bottom <= dom.row.bottom + 1,
-    `title=${JSON.stringify(dom.title)} hint=${JSON.stringify(dom.hint)}`);
-  check("wide: inline hint adds no row height (<= ordinary session row + 2px)",
+  check("wide: no standing-role hint anywhere in the rail", dom.hintNowhere, JSON.stringify(dom.rowChildren));
+  check("wide: a pinned row is one line tall (<= ordinary session row + 2px)",
     dom.row && dom.normal && dom.row.height <= dom.normal.height + 2,
     `pinned=${dom.row?.height} normal=${dom.normal?.height}`);
-  check("wide: hint text is 常驻总控", dom.hintText === "常驻总控", dom.hintText);
-  check("wide: Main Bot name is not clipped by the inline hint",
-    Boolean(dom.name) && dom.name.right <= dom.title.right + 1,
+  check("wide: pinned row keeps the ordinary row anatomy (title, menu, no hint)",
+    Array.isArray(dom.rowChildren) && dom.rowChildren.includes("title")
+      && dom.rowChildren.some((c) => c.includes("row-menu"))
+      && !dom.rowChildren.some((c) => c.includes("rail-main-role")),
+    JSON.stringify(dom.rowChildren));
+  check("wide: Main Bot name is not clipped", Boolean(dom.name) && dom.name.right <= dom.title.right + 1,
     `name=${JSON.stringify(dom.name)} title=${JSON.stringify(dom.title)}`);
 
   const scroll = await ev(`(() => {
@@ -158,7 +157,7 @@ try {
   check("search miss hides pinned block and never shows create", searchMiss.pinned === false && searchMiss.create === false,
     JSON.stringify(searchMiss));
 
-  // Compact: 60px strip, no text overflow, star still visible, hint hidden.
+  // Compact: 60px strip, no text overflow, star still visible.
   await ev(`localStorage.setItem('hermes-studio.rail-mode','compact')`);
   await send("Page.reload"); await sleep(2200);
   await ev(`(() => { const s=document.createElement('style'); s.id='qa-no-anim';
@@ -166,17 +165,17 @@ try {
   const compact = await ev(`(() => {
     const side=document.querySelector('.sidebar'), pin=document.querySelector('.rail-pinned');
     if(!side||!pin) return {err:'missing'};
-    const star=pin.querySelector('.main-star'), hint=pin.querySelector('[data-rail-main-role]');
+    const star=pin.querySelector('.main-star');
     return {mode:side.className, pinnedW:+pin.getBoundingClientRect().width.toFixed(1),
       sideW:+side.getBoundingClientRect().width.toFixed(1),
       overflow:side.scrollWidth>side.clientWidth+1,
       starVisible:!!star && getComputedStyle(star).display!=='none',
-      hintVisible:!!hint && getComputedStyle(hint).display!=='none'};
+      hintNowhere:!document.querySelector('[data-rail-main-role]')};
   })()`);
   check("compact: pinned fits 60px strip without horizontal overflow",
     compact.mode?.includes('compact') && !compact.overflow && compact.pinnedW <= compact.sideW,
     JSON.stringify(compact));
-  check("compact: star stays visible, inline hint hidden", compact.starVisible && !compact.hintVisible, JSON.stringify(compact));
+  check("compact: star stays visible, no role hint", compact.starVisible && compact.hintNowhere, JSON.stringify(compact));
 
   // Phone drawer: rail is fixed/translated; pinned stays at its top while the list scrolls.
   await send("Emulation.setTouchEmulationEnabled", { enabled: true });
@@ -189,17 +188,20 @@ try {
   const phone = await ev(`(() => {
     const q=s=>document.querySelector(s), side=q('.sidebar'), pin=q('.rail-pinned'), list=q('.session-list');
     const y=e=>e?+e.getBoundingClientRect().top.toFixed(1):null;
+    const r=e=>e?(({top,left,right,bottom})=>({top:+top.toFixed(1),left:+left.toFixed(1),right:+right.toFixed(1),bottom:+bottom.toFixed(1)}))(e.getBoundingClientRect()):null;
     if(!side||!pin||!list) return {err:'missing'};
-    const before=y(pin), hint=q('[data-rail-main-role]');
+    const before=y(pin), row=pin?.querySelector('.session-item');
     list.scrollTop=160;
     return {open:side.classList.contains('open'), before, after:y(pin),
-      inList:list.contains(pin), hintVisible:!!hint&&getComputedStyle(hint).display!=='none',
+      inList:list.contains(pin), row:row?r(row):null,
+      hintNowhere:!document.querySelector('[data-rail-main-role]'),
       listH:+list.getBoundingClientRect().height.toFixed(1)};
   })()`);
   check("phone: drawer open, pinned visible at top and outside the scroller",
     phone.open && !phone.inList && phone.before > 0 && phone.listH > 40, JSON.stringify(phone));
   check("phone: pinned top unchanged when the list scrolls", Math.abs(phone.before - phone.after) <= 1, JSON.stringify(phone));
-  check("phone: inline hint hidden to save vertical space", phone.hintVisible === false, JSON.stringify(phone));
+  check("phone: no role hint, pinned row stays one line",
+    phone.hintNowhere === true && Boolean(phone.row) && (phone.row.bottom - phone.row.top) <= 45, JSON.stringify(phone));
 } finally {
   await close();
 }

@@ -1,9 +1,9 @@
 ---
 name: hermes-studio-cockpit
-description: "Use when you need to see other sessions in the Hermes Studio cockpit — their state, transcript, or plan — or to hand a message to one of them, or to drive Agent工作流 (templates, instances, DAG nodes, human gates), or to manage speech recognition (ASR) voice hotwords (correct words the recogniser gets wrong). Backend rows' new-session default mode is operator-only and refused for in-session agents. Runs as a CLI; read this before your first call."
+description: "Use when you need to see other sessions in the Hermes Studio cockpit — their state, transcript, or plan — or to hand a message to one of them, or to drive Agent工作流 (templates, instances, DAG nodes, human gates), or to manage speech recognition (ASR) voice hotwords (correct words the recogniser gets wrong), or to read the shipped Main Bot preset and diff it with the operator's copy. Backend rows' new-session default mode is operator-only and refused for in-session agents. Runs as a CLI; read this before your first call."
 author: Hermes Studio
 license: MIT
-version: 1.3.0
+version: 1.4.0
 platforms: [macos, linux]
 metadata:
   hermes:
@@ -46,6 +46,7 @@ commands that are *not* about a session sit at the top level.
 ```bash
 "$HERMES_STUDIO_COCKPIT_BIN" capabilities                          # the contract: commands, fields, sizes, is send on?
 "$HERMES_STUDIO_COCKPIT_BIN" skill [--path]                        # this document, straight from the package
+"$HERMES_STUDIO_COCKPIT_BIN" main-bot preset [--diff]              # official Main Bot preset; --diff compares it with <data>/main-bot/AGENTS.md (READ-ONLY)
 
 "$HERMES_STUDIO_COCKPIT_BIN" session list [flags]                  # who you are (self) + the sessions in scope
 "$HERMES_STUDIO_COCKPIT_BIN" session rename <id> "…name…" | --auto # name a session (attributed to you)
