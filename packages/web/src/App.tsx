@@ -30,7 +30,7 @@ const PANEL_MAX_KEY = "hermes-studio.panel-maximized";
 import { MIN_CHAT, usePaneWidth } from "./paneWidth";
 import { onOpenLocalFile, openLocalFile } from "./fileBus";
 import { diffLines, mergeChanges, type DiffLine, type FileChange, type ToolChange } from "./changes";
-import { completionHeadline, completionSeconds, completionStatusText, type CompletionReceipt } from "./completion";
+import { completionFold, completionHeadline, completionSeconds, completionStatusText, type CompletionReceipt } from "./completion";
 import { delegationColor, groupByStage, MAIN_BOT_GROUP, nextRailLimit, RAIL_ALL, RAIL_LIMIT_MAX, RAIL_RECENT, railRows, splitRecent } from "./rail";
 import {
   backspaceToken, caretInsideToken, insertToken, mentionChoices, mentionWorkspaces, stripToken,
@@ -3413,9 +3413,24 @@ function CompletionRow({ r }: { r: CompletionReceipt }): JSX.Element {
 }
 
 function CompletionBody({ c }: { c: CompletionReceipt }): JSX.Element {
+  // Fold on the RAW line count, not on rendered height: font size, viewport width and markdown
+  // quirks must not decide whether a card is collapsible. Five lines or fewer stay open, with no
+  // button at all.
+  const fold = completionFold(c.body);
+  const [expanded, setExpanded] = useState(false);
   return (
     <div className="completion-body">
-      <Markdown text={c.body} />
+      <Markdown text={fold.canFold && !expanded ? fold.preview : c.body} />
+      {fold.canFold ? (
+        <button
+          type="button"
+          className="completion-fold"
+          onClick={() => setExpanded((v) => !v)}
+          aria-expanded={expanded}
+        >
+          {expanded ? "收起" : `展开全部 ${fold.lineCount} 行`}
+        </button>
+      ) : null}
       {c.truncated ? (
         <div className="completion-trunc">
           已截断，共 {c.bodyChars} 字 —— 全文用 <code>session messages {c.source}</code> 看

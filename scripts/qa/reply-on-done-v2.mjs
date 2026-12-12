@@ -7,7 +7,7 @@
 // Run: node scripts/qa/reply-on-done-v2.mjs
 import { execFileSync, spawn } from "node:child_process";
 import { createServer as createTcp } from "node:net";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -47,6 +47,27 @@ proc.stderr.on("data", (d) => { log += String(d); });
 const BASE = `http://127.0.0.1:${PORT}`;
 for (let i = 0; i < 120 && !log.includes(`0.0.0.0:${PORT}`); i += 1) await sleep(150);
 const token = () => readFileSync(path.join(DATA, "auth.token"), "utf8").trim();
+const dbFile = () => {
+  for (const name of ["hermes-studio.sqlite", "agentslot.sqlite", "agentus.sqlite"]) {
+    const p = path.join(DATA, name);
+    if (existsSync(p)) return p;
+  }
+  throw new Error("no cockpit sqlite in isolated data dir");
+};
+// Read the DATA PLANE, not the CLI's text-only view: the card is rendered from payload.completion,
+// and the frozen body is on turn_replies.body. Both must carry the target's actual answer.
+const dbJson = (sql) => {
+  try {
+    const out = execFileSync("sqlite3", ["-json", dbFile(), sql], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    return JSON.parse(out || "[]");
+  } catch { return []; }
+};
+const receiptPayloads = (needle) => dbJson(
+  `select seq, payload from messages where kind='user' and payload like '%${needle}%' order by seq desc limit 20`,
+).map((r) => { try { return { seq: r.seq, payload: JSON.parse(r.payload) }; } catch { return null; } }).filter(Boolean);
+const replyRow = (needle) => dbJson(
+  `select id, brief, body, target, origin_title from turn_replies where brief like '%${needle}%' order by at desc limit 1`,
+)[0] ?? null;
 const api = async (p, init = {}) => {
   const r = await fetch(`${BASE}${p}`, {
     ...init,
@@ -123,6 +144,27 @@ try {
   check("…and the '跑完了' receipt arrives AFTER the subagent finishes + quiet period", late != null, String(late).slice(0, 140));
   check("…with wall-clock duration (≥3s, not the short ~0.5s dispatch turn)",
     late != null && /（[3-9]\d* 秒）/.test(late), String(late).slice(0, 140));
+
+  // ---- #133 真正兑现：回推数据面带正文，卡片头是目标会话而不是发起方 --------------------------
+  const rowB = replyRow(brief);
+  check("turn_replies.body is non-empty and carries the target's answer (the old payloadText read it as '')",
+    Boolean(rowB?.body && rowB.body.includes("Mock echo")), JSON.stringify(rowB).slice(0, 240));
+  const payloadB = receiptPayloads(brief).map((r) => r.payload?.completion).find(Boolean);
+  check("payload.completion.body carries the target's answer",
+    Boolean(payloadB?.body && payloadB.body.includes("Mock echo")), JSON.stringify(payloadB).slice(0, 240));
+  check("completion.sourceTitle is the TARGET session's title, not the dispatcher's",
+    payloadB?.sourceTitle === "子代理B" && payloadB.sourceTitle !== "总管A_v2", JSON.stringify(payloadB?.sourceTitle));
+
+  // The ordinary `waiting-idle → retire` path is the one that silently lost e.id, so the body
+  // never reached turn_replies even when the card itself read fine. Guard it with a plain dispatch.
+  const I = await mkSession("空闲路径I");
+  const briefI = "普通空闲路径正文";
+  cli(asA, ["session", "send", I.id, briefI, "--reply-on-done"]);
+  const noticeI = await waitNotice(A.id, briefI, 6000, (t) => /跑完了/.test(t));
+  const rowI = replyRow(briefI);
+  check("normal idle path: receipt arrives", noticeI != null, String(noticeI).slice(0, 140));
+  check("normal idle path: turn_replies.body is frozen (regression for retired entry losing its id)",
+    Boolean(rowI?.body && rowI.body.includes("Mock echo")), JSON.stringify(rowI).slice(0, 240));
 
   // ---- 2. 防抖/链：子代理 completion 唤醒新回合 → 静默期重置，不误判中途空隙 -------------------
   // [hold-delegation:2] 的 completion 在 2s 唤醒一轮新回合（echo）。回执应等那一轮也结束 + 静默期。

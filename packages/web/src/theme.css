@@ -4630,6 +4630,14 @@ html:has(.call-mode)::-webkit-scrollbar { display: none; }
 .completion-row { border-top: 1px dashed var(--line); padding-top: 6px; margin-top: 6px; }
 .completion-when { font-size: 0.86em; opacity: 0.75; margin-bottom: 4px; }
 .completion-body { margin-top: 6px; font-size: 0.95em; }
+/* The 5-line fold is a text control, not a coloured status: it must still read as a link on a
+   phone and keep enough of a tap target without growing the collapsed card. */
+.completion-fold {
+  display: inline-block; margin-top: 4px; padding: 2px 0;
+  border: 0; background: none; cursor: pointer;
+  color: var(--accent, #6ea8fe); font: inherit; font-size: 0.86em;
+}
+.completion-fold:hover { text-decoration: underline; }
 .completion-trunc { font-size: 0.82em; opacity: 0.75; margin-top: 4px; }
 .completion-meta { font-size: 0.8em; opacity: 0.6; margin-top: 4px; }
 /* ---- 设置·版本（只读一行，settings-version） ------------------------------------------------

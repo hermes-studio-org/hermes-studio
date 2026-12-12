@@ -82,6 +82,15 @@ export function completionSeconds(c: CompletionReceipt): string {
   return `${Math.max(1, Math.round(c.durationMs / 1000))} 秒`;
 }
 
+/** The 5-line fold is decided by RAW lines, never by rendered height: font size and viewport width
+ *  must not change whether a card is collapsible. Five lines or fewer are shown whole, with no
+ *  button at all. */
+export function completionFold(body: string): { canFold: boolean; lineCount: number; preview: string } {
+  const lines = body.split("\n");
+  const canFold = lines.length > 5;
+  return { canFold, lineCount: lines.length, preview: canFold ? lines.slice(0, 5).join("\n") : body };
+}
+
 /** The one line the collapsed card shows: who · what · how long. */
 export function completionHeadline(c: CompletionReceipt): string {
   const who = c.sourceTitle || c.source;
