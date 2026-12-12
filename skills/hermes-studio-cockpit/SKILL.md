@@ -3,7 +3,7 @@ name: hermes-studio-cockpit
 description: "Use when you need to see other sessions in the Hermes Studio cockpit — their state, transcript, or plan — or to hand a message to one of them, or to drive Agent工作流 (templates, instances, DAG nodes, human gates), or to manage speech recognition (ASR) voice hotwords (correct words the recogniser gets wrong), or to read the shipped Main Bot preset and diff it with the operator's copy. Backend rows' new-session default mode is operator-only and refused for in-session agents. Runs as a CLI; read this before your first call."
 author: Hermes Studio
 license: MIT
-version: 1.4.0
+version: 1.4.1
 platforms: [macos, linux]
 metadata:
   hermes:
@@ -265,9 +265,12 @@ builds a slot he can see and click into — that is the right shape, not a subag
 
 **Never `session send` a long brief without `--reply-on-done`.** The call returns at once either way
 (the old blocking wait is gone); with the flag the cockpit drops a 【完成回推】 into your session and
-wakes you. Read the result with `session messages <id>` — the notice carries the duration and id,
-never the answer body. **Only the row count is capped** (default and current cap 40, overridable
-by `HERMES_STUDIO_MESSAGES_TAIL_MAX`; `--tail N` only asks for FEWER rows);
+wakes you. The notice now carries the answer itself: the target's last agent text of that turn
+(default 5000 chars, `HERMES_STUDIO_REPLY_BODY_MAX` overrides it, truncation marked). Read the
+result from the notice first; re-read with `session messages <id>` only when you need the full
+stream or the notice says its body was truncated. **On that re-read, only the row count is capped**
+(default and current cap 40, overridable by `HERMES_STUDIO_MESSAGES_TAIL_MAX`; `--tail N` only asks
+for FEWER rows);
 **each returned message is COMPLETE — it is not cut mid-sentence**. Still treat what you get as a
 pointer and verify the claim against the artifact — the files on disk, the tests it claims to have run,
 the service actually answering on its port — before repeating any of it to the operator.
@@ -281,7 +284,8 @@ turn where the agent merely said "i dispatched them". Three consequences:
   29-second "done" while sub-agents were still running for seven more minutes. A longer wait is correct.
 - **If the chain never goes fully idle**, a neutral notice arrives after 30 min ("still working — not
   a failure") and a stop-waiting notice after 2 h. Neither claims success. Close/failure/interrupt
-  report immediately. For the actual outcome always read `session messages <id>`.
+  report immediately. The notice carries the outcome; read its body first. Re-read with
+  `session messages <id>` only for the full stream or when the body was marked truncated.
 - **Track or abandon it**: `session replies list` shows your pending receipts (id / state / brief /
   elapsed) and survives a server restart; `session replies cancel <id>` abandons one (your own only;
   the operator can cancel any) and posts a 【完成回推】(已取消) back to you. **If you interrupt a turn
