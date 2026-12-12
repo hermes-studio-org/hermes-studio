@@ -10,6 +10,7 @@
 import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import path from "node:path";
+import { assertSqliteColumns, warnSqliteUnavailable } from "./sqlite-schema.js";
 
 export interface BusyTurnEta {
   /** 租约到期还剩多少毫秒（>= 0，已经过期就是 0）。 */
@@ -57,38 +58,55 @@ function pidAlive(pid: number): boolean {
  *
  *  `home` 是该后端自己的 HERMES_HOME；`conversationIds` 按「最可能命中」的顺序给（ACP 会话 id、
  *  它的压缩链根、行 id）。租约键是 conversation（= 谱系根），本地会话通常就是 ACP id 本身。 */
-export function busyTurnEta(home: string | null, conversationIds: (string | null | undefined)[]): BusyTurnEta | null {
+/** A read that FAILED is not the same as a read that found NO ROW. `unavailable` names the reason;
+ *  `eta:null` with `unavailable:null` means "no lease row". Callers that need to distinguish the two
+ *  (the watchdog, #115) must use this shape instead of the legacy `busyTurnEta()` wrapper. */
+export interface BusyTurnState {
+  eta: BusyTurnEta | null;
+  unavailable: string | null;
+}
+
+export function busyTurnState(
+  home: string | null,
+  conversationIds: (string | null | undefined)[],
+): BusyTurnState {
   const ids = conversationIds.filter((id): id is string => typeof id === "string" && id.length > 0);
-  if (!home || !ids.length) return null;
+  if (!home || !ids.length) return { eta: null, unavailable: "no home or conversation id" };
   const dbPath = path.join(home, "state.db");
-  if (!fs.existsSync(dbPath)) return null;
+  if (!fs.existsSync(dbPath)) return { eta: null, unavailable: `no state.db at ${dbPath}` };
   let db: DatabaseSync | null = null;
   try {
-    // 只读：另开一个写者会和 gateway 抢 SQLite（WAL 下读是安全的）。
-    // `timeout` 而不是默认的 0：默认值下一个瞬时 SQLITE_BUSY 就抛，而这里的 catch 会把它变成
-    // 「没有租约」——那正是停/恢复会误判的方向。250ms 足够让一次 checkpoint 走开。
     db = new DatabaseSync(dbPath, { readOnly: true, timeout: 250 });
+    // #136: validate ONCE at open time. A renamed column is a schema drift, NOT an empty result.
+    assertSqliteColumns(db, dbPath, "session_turn_leases", ["conversation_id", "holder", "expires_at"]);
     const placeholders = ids.map(() => "?").join(",");
     const row = db
       .prepare(`SELECT holder, expires_at FROM session_turn_leases WHERE conversation_id IN (${placeholders})`)
       .get(...ids) as { holder?: string; expires_at?: number } | undefined;
-    if (!row || typeof row.expires_at !== "number") return null;
+    if (!row || typeof row.expires_at !== "number") return { eta: null, unavailable: null };
     const holder = String(row.holder ?? "");
     const pid = holderPid(holder);
     return {
-      remainingMs: Math.max(0, Math.round(row.expires_at * 1000 - Date.now())),
-      held: true,
-      holder,
-      expiresAt: Math.round(row.expires_at * 1000),
-      // pid 是我们自己（同一个进程里另一轮的租约）时不算死 —— 与 gateway 的判据一致。
-      holderAlive: pid > 0 && pid !== process.pid ? pidAlive(pid) : null,
+      eta: {
+        remainingMs: Math.max(0, Math.round(row.expires_at * 1000 - Date.now())),
+        held: true,
+        holder,
+        expiresAt: Math.round(row.expires_at * 1000),
+        holderAlive: pid > 0 && pid !== process.pid ? pidAlive(pid) : null,
+      },
+      unavailable: null,
     };
-  } catch {
-    // 库被锁、schema 还没迁移、字段名换了：都当「不知道」，不要因此让 resume 失败。
-    return null;
+  } catch (err) {
+    warnSqliteUnavailable("busyTurnEta", err);
+    return { eta: null, unavailable: err instanceof Error ? err.message : String(err) };
   } finally {
     try { db?.close(); } catch { /* already closed */ }
   }
+}
+
+/** Backwards-compatible wrapper for callers that only need "is a turn running". */
+export function busyTurnEta(home: string | null, conversationIds: (string | null | undefined)[]): BusyTurnEta | null {
+  return busyTurnState(home, conversationIds).eta;
 }
 
 /** 残留租约：行还在，但 holder 的进程确定已经没了（容器整体 SIGKILL / 换镜像重建后的现场，#117）。

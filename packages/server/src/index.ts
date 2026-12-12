@@ -3164,15 +3164,43 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
       if (req.method === "POST" && sub === "/prompt") {
         const body = await readJson(req);
         const text = String(body.text ?? "").trim();
-        const attachments = Array.isArray(body.attachments) ? (body.attachments as PromptAttachment[]) : [];
-        if (!text && !attachments.length) return send(res, 400, { error: "empty prompt" });
-        // fire & forget: stream arrives via WS; client watches turn-start/end
+        const attachments = Array.isArray(body.attachments) ? body.attachments as PromptAttachment[] : [];
+        if (!text && !attachments.length) return send(res, 400, { error: "empty prompt", code: "empty_prompt" });
+        // #138: a stored row is not a live session. Wake FIRST, wait until it can really accept a
+        // turn, then hand the words over. Every failure here is explicit and non-2xx — the old
+        // fire-and-forget 202 {"ok":true} made a discarded prompt look delivered.
+        const wasLive = mgr.isLive(id);
+        if (!wasLive) {
+          try {
+            await mgr.resume(id);
+          } catch (e) {
+            const msg = describeAcpError(e);
+            const code = e instanceof SessionUnavailable ? e.code
+              : /no such session|unknown session|not_found/i.test(msg) ? "session_not_found"
+              : "session_wake_failed";
+            const status = code === "session_not_found" ? 404 : 409;
+            emit(sessionsEvent());
+            return send(res, status, { ok: false, code, error: msg, id });
+          }
+          if (!mgr.isLive(id)) {
+            emit(sessionsEvent());
+            return send(res, 409, {
+              ok: false, code: "session_not_ready",
+              error: `session ${id} was woken but is not ready to accept a turn`, id,
+            });
+          }
+        }
+        // fire & forget after the liveness/wake gate: stream arrives via WS; the client watches
+        // turn-start/end. `delivered` says WHICH path took the words, never just "ok".
         void runPrompt(
           id, text, attachments, body.interrupt === true,
           typeof body.pid === "string" ? body.pid : undefined,
           typeof body.rowId === "string" ? body.rowId : undefined,
         );
-        return send(res, 202, { ok: true });
+        return send(res, 202, {
+          ok: true,
+          delivered: wasLive ? "direct" : "after_wake",
+        });
       }
       if (req.method === "POST" && sub === "/workspace") {
         const body = await readJson(req);

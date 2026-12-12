@@ -52,6 +52,7 @@
     "session-model-context-e2e": "node scripts/qa/session-model-context-cli-e2e.mjs",
     "smoke": "node scripts/smoke.mjs",
     "backend-smoke": "node scripts/backend-registry-smoke.mjs",
+    "silent-failure-sweep": "tsx scripts/qa/silent-failure-sweep.mts",
     "backend-mode-cli-e2e": "node scripts/qa/backend-mode-cli-sweep.mjs",
     "auth-smoke": "node scripts/auth-smoke.mjs",
     "workspace-smoke": "node scripts/workspace-smoke.mjs",
