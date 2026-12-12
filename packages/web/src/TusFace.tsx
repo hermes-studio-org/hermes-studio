@@ -11,8 +11,8 @@
 //   · 会低头干活（working）、会抬眼等你（asking）—— 这两张 OpenNomi 没有，是我们自己的，因为
 //     我们的 agent 会跑工具、会停下来等人授权，这些时候一个字都不输出，而且往往以分钟计。
 import {
-  AORA_EYE_TOPOLOGIES, AORA_STATE_EYES,
-  eyeExtras, eyeOutline, type AoraEyeId,
+  AORA_EYE_TOPOLOGIES, aoraEyeFor,
+  eyeExtras, eyeOutline, type AoraState,
 } from "./aoraStrokes";
 import { useEffect, useRef } from "react";
 import type { CallPhase } from "./CallMode";
@@ -497,8 +497,8 @@ export function TusFace({ phase, activity, substate = "idle", emotion = null, ti
         // ---- aora-bot curved strokes, fitted into the SAME projected eye box ----
         // `eyeFrame` still supplies blink/squash/gaze/glow/offset — we only replace
         // the primitive: capsule → a five-number bowed stroke (+ brow / ✕ / star).
-        const eyeId: AoraEyeId = AORA_STATE_EYES[mood] ?? "dot";
-        const pair = AORA_EYE_TOPOLOGIES[eyeId] ?? AORA_EYE_TOPOLOGIES.dot;
+        const render = aoraEyeFor(mood as AoraState);
+        const pair = AORA_EYE_TOPOLOGIES[render.top] ?? AORA_EYE_TOPOLOGIES.dot;
         for (const eye of [left, right]) {
           const side: -1 | 1 = eye === right ? 1 : -1;
           const se = side === 1 ? pe.right : pe.left;
@@ -515,12 +515,12 @@ export function TusFace({ phase, activity, substate = "idle", emotion = null, ti
             ? Math.max(BLINK_CLOSED_SCALE, 1 - BLINK_OVERSHOOT * blink) : 1;
           const moodSquash = mood === "drowsy" || mood === "sleep" ? eye.yScale : 1;
           const baseEh = Math.max(1, eye.h * k * Math.min(moodSquash, blinkSquash));
-          const radius = Math.min(se.w / (2 * maxX), baseEh / (2 * maxY)) * 0.9;
+          const radius = Math.min(se.w / (2 * maxX), baseEh / (2 * maxY)) * 0.9 * (render.scale ?? 1);
           const jx = eye.jitter ? Math.sin(t * 24) * eye.jitter * k : 0;
           const jy = eye.jitter ? Math.cos(t * 19) * eye.jitter * k : 0;
           g.save();
           g.translate(cx + se.x + mx + jx, cy + se.y + breathe * 0.4 + my + jy);
-          g.rotate((eye.rot * Math.PI) / 180 * 0.35);
+          g.rotate((eye.rot * Math.PI) / 180 * 0.35 + ((render.tilt ?? 0) * Math.PI) / 180);
           g.globalAlpha = Math.max(0, Math.min(1, eye.alpha)) * (1 - st.dots);
           g.fillStyle = `rgba(${tone},1)`;
           g.shadowColor = `rgba(${tone},${Math.min(0.42, 0.1 + st.level * 0.18 + warmth * 0.12)})`;

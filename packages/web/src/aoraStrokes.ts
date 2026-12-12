@@ -263,6 +263,72 @@ export const AORA_STATE_EYES = Object.fromEntries(
   AORA_STATES.map((s) => [s, AORA_STATE_EYE_SEQUENCES[s][0]]),
 ) as Record<AoraState, AoraEyeId>;
 
+/**
+ * Render-time framing for the static face. aora's own state table often starts
+ * several states with the same `dot` / `arch` preset, which is invisible on a
+ * 39px caption face. Every entry here is still one of aora's 18 native strokes;
+ * only scale and tilt differ, so each `[emo:…]` reads as a different face while
+ * the geometry stays native.
+ */
+export interface AoraEyeRender {
+  top: AoraEyeId;
+  scale?: number;
+  tilt?: number; // degrees, added to the eye rotation
+}
+export const AORA_STATE_RENDER: Record<AoraState, AoraEyeRender> = {
+  idle: { top: "dot", scale: 1, tilt: 0 },
+  talking: { top: "dotLeft", scale: 1, tilt: 0 },
+  loading: { top: "dot", scale: 0.82, tilt: -12 },
+  sleep: { top: "curve", scale: 1, tilt: 0 },
+  lookLeft: { top: "dotLeft", scale: 0.9, tilt: -14 },
+  lookRight: { top: "dotRight", scale: 0.9, tilt: 14 },
+  scan: { top: "dotLeft", scale: 1.1, tilt: 0 },
+  strive: { top: "mad", scale: 1, tilt: 0 },
+  focus: { top: "dotLook", scale: 1, tilt: 0 },
+  drowsy: { top: "curveSleepy", scale: 1, tilt: 0 },
+  happy: { top: "arch", scale: 1, tilt: 0 },
+  sad: { top: "sad", scale: 1, tilt: 0 },
+  surprise: { top: "dotWide", scale: 1, tilt: 0 },
+  curious: { top: "dotWide", scale: 0.82, tilt: -14 },
+  wink: { top: "wink", scale: 1, tilt: 0 },
+  error: { top: "cross", scale: 1, tilt: 0 },
+  working: { top: "dotDown", scale: 1, tilt: 0 },
+  asking: { top: "dot", scale: 1.15, tilt: 12 },
+  calm: { top: "dotLeft", scale: 1.15, tilt: 0 },
+  confused: { top: "dotSuspicious", scale: 1, tilt: 0 },
+  bored: { top: "dotHalf", scale: 1, tilt: 0 },
+  waking: { top: "curve", scale: 0.82, tilt: -14 },
+  "powering-down": { top: "dotSmall", scale: 1, tilt: 0 },
+  reading: { top: "curveSleepy", scale: 0.95, tilt: -12 },
+  writing: { top: "dotSuspicious", scale: 0.9, tilt: 0 },
+  progress: { top: "arch", scale: 0.9, tilt: -10 },
+  radar: { top: "wink", scale: 0.9, tilt: -10 },
+  orbit: { top: "mad", scale: 1.1, tilt: 0 },
+  uploading: { top: "arch", scale: 0.95, tilt: -8 },
+  sending: { top: "wink", scale: 1.05, tilt: 8 },
+  receiving: { top: "wink", scale: 1.15, tilt: -4 },
+  messaging: { top: "dotSuspicious", scale: 0.9, tilt: -12 },
+  spawning: { top: "dotSuspicious", scale: 1.25, tilt: -10 },
+  composing: { top: "wink", scale: 0.95, tilt: 0 },
+  dragging: { top: "mad", scale: 0.9, tilt: -8 },
+  excited: { top: "archWide", scale: 1.25, tilt: -10 },
+  laughing: { top: "archWide", scale: 1, tilt: 0 },
+  playful: { top: "wink", scale: 0.85, tilt: 12 },
+  proud: { top: "arch", scale: 1.15, tilt: 14 },
+  celebrate: { top: "star", scale: 1.25, tilt: -8 },
+  bouncing: { top: "archWide", scale: 1.1, tilt: 8 },
+  suspicious: { top: "dotSuspicious", scale: 0.82, tilt: -14 },
+  scared: { top: "dotSmall", scale: 1.15, tilt: 14 },
+  humming: { top: "curve", scale: 1.15, tilt: 14 },
+  alerting: { top: "dotSuspicious", scale: 1.1, tilt: 20 },
+  notifying: { top: "archWide", scale: 1.35, tilt: 0 },
+  refusing: { top: "cross", scale: 0.82, tilt: -14 },
+};
+
+export function aoraEyeFor(state: AoraState): AoraEyeRender {
+  return AORA_STATE_RENDER[state] ?? { top: AORA_STATE_EYES[state] ?? "dot", scale: 1, tilt: 0 };
+}
+
 export const AORA_STATE_MOUTHS: Record<AoraState, AoraMouthId> = {
   idle: "none", sleep: "none", drowsy: "none", bored: "flat", waking: "dot", "powering-down": "none",
   calm: "none", focus: "flat", scan: "dot", reading: "none", writing: "none", working: "none",

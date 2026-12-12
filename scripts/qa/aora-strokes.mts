@@ -4,8 +4,10 @@
 import { readFileSync } from "node:fs";
 import {
   AORA_STATES, AORA_STATE_LABELS, AORA_STATE_EYES, AORA_STATE_MOUTHS,
-  AORA_EYE_TOPOLOGIES, AORA_MOUTHS, eyeOutline, mouthOutline,
+  AORA_STATE_RENDER, AORA_EYE_TOPOLOGIES, AORA_MOUTHS, aoraEyeFor,
+  eyeOutline, mouthOutline,
 } from "../../packages/web/src/aoraStrokes.js";
+import { readEmoTags } from "../../packages/web/src/tusMood.js";
 
 let pass = 0, fail = 0;
 const check = (ok: boolean, label: string, detail = ""): void => {
@@ -101,6 +103,26 @@ const check = (ok: boolean, label: string, detail = ""): void => {
     "the aora renderer decouples shape height from the old per-mood yScale");
   check(/legacyMode/.test(src) && /dataset\.renderer/.test(src),
     "the legacy renderer is still reachable behind a flag");
+}
+
+// 6) Static faces must actually differ: aora's first frame reuses `dot`/`arch`
+//    across many late states, which reads as no change on a 39px caption face.
+{
+  const sig = (s: string) => {
+    const r = aoraEyeFor(s as (typeof AORA_STATES)[number]);
+    return `${r.top}|${r.scale ?? 1}|${r.tilt ?? 0}`;
+  };
+  const sigs = new Set(AORA_STATES.map(sig));
+  check(sigs.size === AORA_STATES.length, "all 47 states have a distinct static render signature",
+    `${sigs.size}/${AORA_STATES.length}`);
+  check(AORA_STATES.every((s) => !!AORA_STATE_RENDER[s]), "every state has a render entry");
+  check(AORA_STATES.every((s) => !!AORA_EYE_TOPOLOGIES[aoraEyeFor(s).top]),
+    "every render top is one of aora's native strokes");
+  check(["uploading", "sending", "receiving", "messaging", "spawning", "composing",
+    "dragging", "excited", "laughing", "playful", "proud", "alerting", "notifying"]
+    .every((s, i, all) => all.indexOf(s) === i && new Set(all.map(sig)).size === all.length),
+  "the late 13 states no longer collapse into one dot face");
+  check(readEmoTags("[emo:thinking]")[0] === "focus", "thinking tag reaches focus, not the old sad alias");
 }
 
 console.log(`${pass} passed, ${fail} failed`);
