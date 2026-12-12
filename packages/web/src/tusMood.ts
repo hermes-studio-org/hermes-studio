@@ -33,7 +33,18 @@ export type TusMood =
   | "asking"    // 等你授权 —— 直视你，眼睛微微不对称（"你看这里"）
   // ── Grok Bot 官方九表情里我们原先缺的两张（2026-10-24 移植）────────────────────────────
   | "calm"      // 宽椭圆、半阖：平静地在场（官方 calm）
-  | "confused"; // 竖胶囊整对左移：没听懂 / 在想你刚才那句（官方 confused）
+  | "confused"  // 竖胶囊整对左移：没听懂 / 在想你刚才那句（官方 confused）
+  // ── 2026-12-12：aora-bot 的 44 动画状态全量对齐 ──────────────────────────────
+  // 只加它没有对应 id 的 27 个；dictating/sleeping/searching/angry/thinking/
+  // shy/waiting/listening/surprised 直接复用我们已有的 talking/sleep/scan/
+  // strive/focus/wink/asking/calm/surprise。lookLeft/lookRight/error 是它
+  // 没有状态、但我们必须保留的三张，所以最终 47 态。
+  | "bored" | "waking" | "powering-down"
+  | "reading" | "writing" | "progress" | "radar" | "orbit"
+  | "uploading" | "sending" | "receiving" | "messaging" | "spawning"
+  | "composing" | "dragging"
+  | "excited" | "laughing" | "playful" | "proud" | "celebrate" | "bouncing"
+  | "suspicious" | "scared" | "humming" | "alerting" | "notifying" | "refusing";
 
 /** 现在这一轮里，agent 到底在干什么（比通话相位更细）。 */
 export type AgentActivity = "none" | "thinking" | "tools" | "asking";
@@ -95,9 +106,14 @@ export const MOODS: TusMood[] = [
   "idle", "talking", "loading", "sleep", "lookLeft", "lookRight", "scan", "strive",
   "focus", "drowsy", "happy", "sad", "surprise", "curious", "wink", "error",
   "working", "asking", "calm", "confused",
+  // aora-bot's other 27 states (the nine above already carry its other ids).
+  "bored", "waking", "powering-down", "reading", "writing", "progress", "radar", "orbit",
+  "uploading", "sending", "receiving", "messaging", "spawning", "composing", "dragging",
+  "excited", "laughing", "playful", "proud", "celebrate", "bouncing",
+  "suspicious", "scared", "humming", "alerting", "notifying", "refusing",
 ];
 
-/** 字幕标签上的中文名。只按上面这 20 个 id 命名，不另造情绪词 —— 表情叫什么，字幕就写什么。
+/** 字幕标签上的中文名。按上面这批 id 命名，不另造情绪词 —— 表情叫什么，字幕就写什么。
  *  官方九表情沿用本文件里已有的读法（surprised→惊讶、inspecting→好奇、sleepy→困倦、
  *  squinted→专注）；我们自己的两张按代码注释写（working 工具中、asking 等授权）。 */
 export const TUS_MOOD_LABELS: Record<TusMood, string> = {
@@ -106,6 +122,15 @@ export const TUS_MOOD_LABELS: Record<TusMood, string> = {
   focus: "专注", drowsy: "困倦", happy: "开心", sad: "难过",
   surprise: "惊讶", curious: "好奇", wink: "眨眼", error: "出错",
   working: "工具中", asking: "等授权", calm: "平静", confused: "困惑",
+  // aora-bot 新增 27 态；中文沿用现有 2–3 字口语词，不造抽象大类。
+  bored: "无聊", waking: "回神", "powering-down": "关机",
+  reading: "阅读", writing: "书写", progress: "进度", radar: "雷达", orbit: "环绕",
+  uploading: "上传", sending: "发送", receiving: "接收", messaging: "消息",
+  spawning: "生成", composing: "撰写", dragging: "拖拽",
+  excited: "兴奋", laughing: "大笑", playful: "调皮", proud: "得意",
+  celebrate: "庆祝", bouncing: "蹦跳",
+  suspicious: "怀疑", scared: "害怕", humming: "哼唱", alerting: "提醒",
+  notifying: "通知", refusing: "拒绝",
 };
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -834,6 +859,14 @@ export const EMO_MOODS: Record<string, TusMood> = {
   // OpenNomi 时代的同义词，继续认（老提示词/老会话里还会出现）
   joy: "happy", love: "happy", surprise: "surprise", curious: "curious",
   strive: "strive", shy: "wink", wink: "wink",
+  // aora-bot 新增状态：LLM 写 [emo:<id>] 就能触发；中文名也认，大小写宽容。
+  bored: "bored", waking: "waking", "powering-down": "powering-down",
+  reading: "reading", writing: "writing", progress: "progress", radar: "radar", orbit: "orbit",
+  uploading: "uploading", sending: "sending", receiving: "receiving", messaging: "messaging",
+  spawning: "spawning", composing: "composing", dragging: "dragging",
+  excited: "excited", laughing: "laughing", playful: "playful", proud: "proud",
+  celebrate: "celebrate", bouncing: "bouncing", suspicious: "suspicious", scared: "scared",
+  humming: "humming", alerting: "alerting", notifying: "notifying", refusing: "refusing",
 };
 
 /** ONLY `[emo:x]` / `[emotion: x]` — never a bare bracket, so ordinary text cannot be eaten.

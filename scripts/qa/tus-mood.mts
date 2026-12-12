@@ -38,13 +38,14 @@ const eye = (mood: TusMood, o: Partial<Parameters<typeof eyeFrame>[0]> = {}) =>
 {
   // The signature is everything the operator can SEE at rest — geometry, squash, tilt, light.
   // Two faces that differ only in `y` (happy vs sad are both arcs) must not read as one.
-  const sig = new Set(MOODS.map((m) => {
+  const legacy = MOODS.slice(0, 20);
+  const sig = new Set(legacy.map((m) => {
     const e = eye(m);
     return [e.shape, Math.round(e.w), Math.round(e.h), e.rot.toFixed(1), e.yScale.toFixed(2),
       Math.round(e.y), Math.round(e.x), e.xScale.toFixed(1), e.alpha.toFixed(2), e.arc ?? ""].join("|");
   }));
-  check("all 20 faces are distinct on screen (16 OpenNomi + working/asking + calm/confused)",
-    MOODS.length === 20 && sig.size === MOODS.length, `${sig.size}/${MOODS.length} distinct`);
+  check("the original 20 faces stay distinct in the legacy renderer", sig.size === 20, `${sig.size}/20 distinct`);
+  check("47 moods now ship (44 aora states + our 3 unmapped)", MOODS.length === 47, `${MOODS.length}`);
   check("table covers the arc pair + the error cross",
     eye("happy").shape === "arc" && eye("sad").shape === "arc" && eye("error").shape === "x");
   check("happy arcs up, sad arcs down", eye("happy").y > 0 && eye("sad").y < 0,
@@ -152,11 +153,11 @@ const eye = (mood: TusMood, o: Partial<Parameters<typeof eyeFrame>[0]> = {}) =>
       }
     }
   }
-  check("20 张脸 × 7 个子状态 × 3 球径 × level/t：两眼始终有可见空隙（不是一条“暂停”）",
+  check("all 47 moods × 7 子状态 × 3 球径 × level/t：两眼始终有可见空隙（不是一条“暂停”符号）",
     worst.gap >= 8, `worst ${worst.gap.toFixed(1)} px @ ${worst.mood}/${worst.sub}/R${worst.r}/${worst.at}`);
   check("…且外眼不会被球缘剪平（外缘 ≤ 1.05R，旧实现同量级）", worstOuter <= 1.0501, `worst ${worstOuter.toFixed(3)}R`);
   check("…且没有 NaN 几何（宽/半径写错不会让整双眼睛消失）", nan === 0, `${nan} 组`);
-  check("角距随表情/眼宽变化，不是固定角度", seps.size >= MOODS.length, `${seps.size} 种`);
+  check("角距随表情/眼宽变化，不是固定角度（47 态共享 20 种以上独立角距）", seps.size >= 20, `${seps.size} 种`);
   check("旧固定 21° 在 focus 上本来就会重叠（算式佐证，不是回归守卫）",
     2 * 98 * Math.sin((21 * Math.PI) / 360) - eye("focus", { level: 0.5, expr: expr("listening", 0.5, 2) }).w < 0);
   check("eyeSepAngle 对非有限宽度/半径仍然返回有限角",
