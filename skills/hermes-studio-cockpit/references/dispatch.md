@@ -1,0 +1,65 @@
+# Cross-session handoff
+
+`session send` is the gated write. The operator can disable it (`sends_disabled`); do not
+work around that.
+
+```bash
+"$HERMES_STUDIO_COCKPIT_BIN" session create <cwd> --title "…" [--backend <id>]
+"$HERMES_STUDIO_COCKPIT_BIN" session send <id> "…message…" [--reply-on-done] [--wake] [--interrupt]
+"$HERMES_STUDIO_COCKPIT_BIN" session wake <id>
+"$HERMES_STUDIO_COCKPIT_BIN" session stop <id> [--close]
+"$HERMES_STUDIO_COCKPIT_BIN" session replies list [--all] [--table]
+"$HERMES_STUDIO_COCKPIT_BIN" session replies cancel <replyId>
+```
+
+## Handing off a whole task
+
+Use `session create` when the operator wants a visible slot he can click into, not a hidden
+subagent.
+
+1. **Create in the same cwd as the work.** The new session inherits that workspace's
+   `AGENTS.md`, so standing rules arrive with it.
+2. **Write the brief to a file and pipe it** (`session send <id> --wake < brief.txt`). A long
+   inline brief gets mangled by quoting and shell history.
+3. **Wait for `ready` before the first send.** A fresh slot is `starting` for a few seconds and
+   refuses with `session not ready`; nothing was delivered. Check `session show` every ~8s until
+   `ready`; do not rewrite or resend the brief while it boots.
+4. **The brief carries everything.** The child shares nothing with your conversation: findings
+   already established, exact deliverables, hard exclusions, and how to report back.
+5. **Tell it to build its own plan card** (`update_plan` / `todo_list`) and mark steps as it goes.
+
+The auto-title reads the first line of the delivered message and can overwrite `--title`;
+either make that line a good name, or rename once after sending.
+
+## `--reply-on-done`
+
+Use it for any long brief. The call returns at once; the cockpit later drops a 【完成回推】
+into your session and wakes you. The notice carries the target's last agent text (default
+5000 chars, `HERMES_STUDIO_REPLY_BODY_MAX` overrides, truncation marked). Read the notice
+first; re-read with `session messages` only for the full stream or a truncated body.
+
+The receipt means the **whole dispatch chain is idle**: no running turn, queued completion,
+in-flight subagent, or background job that would wake the target. If the chain never goes
+fully idle, a neutral notice arrives after 30 minutes and a stop-waiting notice after 2 hours;
+neither claims success. Close/failure/interrupt reports immediately.
+
+Track or abandon receipts with `session replies list` / `session replies cancel <id>`. If you
+interrupt a turn you were waiting on, cancel its receipt too. No push-back does not mean no
+work was done — read `session messages` proactively.
+
+If `--reply-on-done` was omitted and the call hangs past your timeout, the message was still
+delivered and the child is working. Do not re-send; confirm with `session show` and read
+`session messages --tail 5`.
+
+## Busy and cold
+
+`target_busy` means the target is mid-turn and saw **nothing**. Wait for its completion notice
+or ask the operator before interrupting; an interrupt throws away work in flight. `target_cold`
+means no process: pass `--wake` or call `session wake` first.
+
+## Clearing a plan card
+
+`update_plan` refuses an empty `items` array: an empty list is not a plan. There is no delete
+verb. To close a stale plan, push every step to a terminal status in one call — e.g. one
+`cancelled` row with the reason, or one `completed` row summing up the outcome. Then say the
+card shows a closed item, not nothing.
