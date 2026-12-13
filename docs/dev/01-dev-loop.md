@@ -25,7 +25,7 @@ kills his agent children (see [03-release.md](./03-release.md) for the release p
 First move of any round: check where you are.
 
 ```bash
-git -C worktrees/agentus      branch --show-current && git -C worktrees/agentus      status --short
+git -C worktrees/hermes-studio branch --show-current && git -C worktrees/hermes-studio status --short
 git -C worktrees/agentus-dev  branch --show-current && git -C worktrees/agentus-dev  status --short
 ```
 

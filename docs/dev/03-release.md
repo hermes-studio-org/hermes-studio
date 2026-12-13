@@ -137,7 +137,7 @@ file, because the write-time secret masker rewrites it to `***` and breaks the s
 Assemble the header at runtime.
 
 ```bash
-TOK=$(cat /tmp/agentus-qa-account/auth.token)          # dev;  live: worktrees/agentus/packages/server/.data/auth.token
+TOK=$(cat /tmp/agentus-qa-account/auth.token)          # dev;  live: worktrees/hermes-studio/packages/server/.data/auth.token
 curl -s --noproxy '*' -H "Authorization: Bearer $TOK" http://127.0.0.1:8901/api/sessions | head -c 300
 ```
 
@@ -167,7 +167,7 @@ needs no credentials: rebuild the same source in the live tree and confirm the p
 asset filename is **identical** to the one the live instance is serving.
 
 ```bash
-cd worktrees/agentus && npm run build
+cd worktrees/hermes-studio && npm run build
 ls packages/web/dist/assets/          # index-<hash>.js must match what /api/version reports
 ```
 
@@ -198,7 +198,7 @@ refs/heads/main` must equal the commit live is actually serving.
 > **Do not merge into the live tree before promoting.** `promote` decides whether to restart by
 > diffing **the live tree's old tip** against the commit it is promoting. If the live tree already
 > sits on that commit (e.g. someone ran `git merge --ff-only <dev-branch>` inside
-> `worktrees/agentus`), the diff is empty: promote prints `no server-side change`, ships the new web
+> `worktrees/hermes-studio`), the diff is empty: promote prints `no server-side change`, ships the new web
 > bundle, and **leaves the old server process running** — a half release that looks green. Restart
 > detection is only as good as the tree it reads, so move `main` through the ref (`git push
 > origin <dev-branch>:main`), never by checking it out in the live worktree.

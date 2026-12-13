@@ -35,7 +35,7 @@ const U = process.env.QA_USER ?? "scratch", P = process.env.QA_PASS ?? "scratch-
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const cp = await import("node:child_process");
 
-if (process.env.HERMES_STUDIO_DATA?.includes("/worktrees/agentus/")) {
+if (/\/worktrees\/[^/]+\/packages\/server\//.test(process.env.HERMES_STUDIO_DATA ?? "")) {
   console.log(`[permission-echo] note: your shell's HERMES_STUDIO_DATA points at the LIVE tree; this run`
     + ` talks to ${BASE} with the QA login and ignores it.`);
 }

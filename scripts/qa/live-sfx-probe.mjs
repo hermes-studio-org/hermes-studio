@@ -17,7 +17,7 @@ const BASE = process.env.HERMES_STUDIO_BASE ?? "http://127.0.0.1:8788";
 // live 的口令用户改过，不猜；用实例自己的 machine token（Bearer）冒充已登录的页面。
 // token 只在这个进程里用，不打印。
 const TOKEN_FILE = process.env.HERMES_STUDIO_TOKEN_FILE
-  ?? "/Users/liang/Workspace/agent-dev-workspace/worktrees/agentus/packages/server/.data/auth.token";
+  ?? "/Users/liang/Workspace/agent-dev-workspace/worktrees/hermes-studio/packages/server/.data/auth.token";
 const TOKEN = readFileSync(TOKEN_FILE, "utf8").trim();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 

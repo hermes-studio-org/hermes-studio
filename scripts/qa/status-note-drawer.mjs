@@ -16,9 +16,9 @@ const CDP = process.env.CDP ?? "http://127.0.0.1:9222";
 const BASE = process.env.BASE ?? `http://127.0.0.1:${process.env.PORT ?? 8901}`;
 const U = process.env.QA_USER ?? "scratch", P = process.env.QA_PASS ?? "scratch-pass-1";
 const DATA_RAW = process.env.HERMES_STUDIO_DATA ?? "/tmp/agentus-qa-account";
-// 环境里常残留 live 树的 HERMES_STUDIO_DATA（`worktrees/agentus/packages/server/.data`）：读它不会写坏什么，
+// 环境里常残留 live 树的 HERMES_STUDIO_DATA（`worktrees/hermes-studio/packages/server/.data`）：读它不会写坏什么，
 // 但那库里的会话在 dev 实例上根本不存在，测出来的「找不到按钮」是假红。QA 只认 QA 账号目录。
-const DATA = /worktrees\/agentus\//.test(DATA_RAW) ? "/tmp/agentus-qa-account" : DATA_RAW;
+const DATA = /\/worktrees\/[^/]+\/packages\/server\//.test(DATA_RAW) ? "/tmp/agentus-qa-account" : DATA_RAW;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let pass = 0, fail = 0;
