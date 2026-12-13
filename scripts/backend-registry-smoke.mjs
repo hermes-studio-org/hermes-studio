@@ -192,6 +192,15 @@ async function main() {
     check("a row carries cmd + home + kind + plan fields",
       Boolean(hermes0?.cmd && hermes0?.home && hermes0?.kind) && Array.isArray(hermes0?.warnings),
       `cmd=${hermes0?.cmd} home=${hermes0?.home}`);
+    // 0.49.8: Studio's official runtime starts NEW sessions with no prompts. The other builtin rows
+    // keep "send nothing" — this is a Hermes product default, not a cockpit-wide policy.
+    check("the builtin Hermes row seeds new sessions in dont_ask",
+      hermes0?.defaultMode === "dont_ask", `defaultMode=${JSON.stringify(hermes0?.defaultMode)}`);
+    check("other builtin rows keep no default permission",
+      ["qoder", "mock"].every((id) => {
+        const row = (list0.json ?? []).find((b) => b.id === id);
+        return row?.defaultMode === null || row?.defaultMode === undefined;
+      }), ["qoder", "mock"].map((id) => `${id}=${JSON.stringify((list0.json ?? []).find((b) => b.id === id)?.defaultMode)}`).join(","));
 
     // 1b. health snapshot: the boot sweep is cheap evidence, so rows are never all "unchecked"
     let swept = null;

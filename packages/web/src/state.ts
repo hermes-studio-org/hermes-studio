@@ -1862,7 +1862,7 @@ export class Cockpit {
    *  directory and must not gain the cross-session write exemption by being renamed. This route is
    *  the only door — the server owns the directory, seeds `AGENTS.md`, and writes `role='main'` once.
    *  Idempotent server-side: pressing it twice returns the existing session, never a second one. */
-  async createMainBot(): Promise<void> {
+  async createMainBot(seed?: (id: string, created: boolean) => void): Promise<{ id: string; created: boolean } | null> {
     const out = await this.#req<{ session: SessionInfo; created: boolean; cwd: string }>(
       "/api/main-bot",
       { method: "POST" },
@@ -1873,9 +1873,15 @@ export class Cockpit {
     );
     if (out.session?.id) {
       await this.refreshRows();
+      // Seed BEFORE setActive: the composer's first render reads this map, and setting it after the
+      // new session mounts would leave the greeting invisible.
+      seed?.(out.session.id, Boolean(out.created));
       this.setActive(out.session.id);
+      this.bump();
+      return { id: out.session.id, created: Boolean(out.created) };
     }
     this.bump();
+    return null;
   }
 
   /** Pull the two ON-DISK lists: cold rows (no process, not archived) and the operator's archive.

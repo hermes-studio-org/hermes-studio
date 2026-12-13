@@ -477,12 +477,13 @@ export interface CompletionBlock {
 const MAIN_BOT_TITLE = "Main Bot";
 
 /** Stamped into `hermes-studio main-bot preset` so a reader knows WHICH shipped default they have. */
-export const MAIN_BOT_PRESET_VERSION = "0.47.0";
-export const MAIN_BOT_PRESET_DATE = "2026-12-12";
+export const MAIN_BOT_PRESET_VERSION = "0.49.8";
+export const MAIN_BOT_PRESET_DATE = "2026-12-14";
 
 /** The 0.47.0 default. Kept as an array of exact lines so the operator's approved copy is not
- *  mangled by template-literal escaping; the trailing empty line is part of the file. */
-export const MAIN_BOT_AGENTS_MD = [
+ *  mangled by template-literal escaping; the trailing empty line is part of the file.
+ *  Kept ONLY so an untouched copy can be upgraded after 0.49.8 adds the workspace entry point. */
+export const MAIN_BOT_AGENTS_MD_V3 = [
   "# Main Bot",
   "",
   "你是 **Main Bot**。身份常驻，不随回合或重启改变；不要自称别的角色。",
@@ -539,6 +540,22 @@ export const MAIN_BOT_AGENTS_MD = [
   "",
 ].join("\n");
 
+/** The 0.49.8 default: the 0.47.0 contract plus one short workspace entry point. The detailed
+ *  procedure belongs in the bundled `hermes-studio-cockpit` skill, not in this brief. */
+export const MAIN_BOT_AGENTS_MD = MAIN_BOT_AGENTS_MD_V3.replace(
+  "## 能做什么",
+  [
+    "## 工作空间",
+    "",
+    "用户要创建工作空间、整理目录或清理旧 worktree 时，按内置 `hermes-studio-cockpit` skill 的",
+    "`references/workspace.md` 做——细节以那份 skill 为准，这里只留入口。",
+    "",
+    "创建完工作空间后，要在该目录发起一个会话，它才会出现在 Studio 里；只建目录不建会话，用户看不到。",
+    "",
+    "## 能做什么",
+  ].join("\n"),
+);
+
 /** The brief shipped in 0.46.x (the four-section, 29-line copy). Kept ONLY so an untouched copy can
  *  be upgraded — a file the operator has edited never matches this string and is never rewritten. */
 export const MAIN_BOT_AGENTS_MD_V2 = `# Main Bot
@@ -574,6 +591,7 @@ export const MAIN_BOT_AGENTS_MD_V2 = `# Main Bot
 /** Pure upgrade decision: exact byte match with a shipped default, nothing heuristic. */
 export function mainBotBriefUpgrade(current: string): string | null {
   return current === MAIN_BOT_AGENTS_MD_V1 || current === MAIN_BOT_AGENTS_MD_V2
+    || current === MAIN_BOT_AGENTS_MD_V3
     ? MAIN_BOT_AGENTS_MD
     : null;
 }

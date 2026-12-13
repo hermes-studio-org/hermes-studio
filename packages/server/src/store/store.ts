@@ -759,6 +759,7 @@ export class Store {
       this.#db.exec("alter table backends add column last_check_latency_ms integer");
     }
     this.#migrateLegacyRepairVersions();
+    this.#upgradeHermesDefaultMode();
     this.#foldStreamedChunks();
     // …then the one-time removal of what the REPLAYS already wrote (see #dedupeReplayedRows), and the
     // clock for a store that predates the column — computed after the cleanup, so a session's time is
@@ -841,6 +842,26 @@ export class Store {
     ins.run("fold", Math.min(uv, 2), Date.now());
     ins.run("dedupe", uv >= 4 ? 4 : 0, Date.now());
     ins.run("per-pass-rows", 1, Date.now());
+  }
+
+  /**
+   * 0.49.8: Studio's official Hermes runtime starts NEW sessions in `dont_ask`.
+   *
+   * Fresh installs get it from `seedRows()`; this one-time repair covers an existing row. It only
+   * touches the builtin Hermes row whose value is NULL/empty — an operator who explicitly chose
+   * another mode is never overwritten. It runs once, not on every boot, so clearing the setting
+   * later stays cleared.
+   */
+  #upgradeHermesDefaultMode(): void {
+    if (this.repairRan("hermes-default-mode", 1)) return;
+    const info = this.#db.prepare(
+      "update backends set default_mode = 'dont_ask', updated_at = ? " +
+      "where id = 'hermes' and builtin = 1 and (default_mode is null or trim(default_mode) = '')",
+    ).run(Date.now());
+    if (Number(info.changes ?? 0) > 0) {
+      console.log("[store] 内置 Hermes 新会话默认权限 -> dont_ask（只改未显式选择过的行）");
+    }
+    this.markRepair("hermes-default-mode", 1);
   }
 
   #setRepairVersion(name: string, version: number): void {

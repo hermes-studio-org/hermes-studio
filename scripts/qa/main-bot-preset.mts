@@ -10,6 +10,7 @@ import {
   MAIN_BOT_AGENTS_MD,
   MAIN_BOT_AGENTS_MD_V1,
   MAIN_BOT_AGENTS_MD_V2,
+  MAIN_BOT_AGENTS_MD_V3,
   MAIN_BOT_PRESET_VERSION,
   MAIN_BOT_PRESET_DATE,
 } from "../../packages/server/src/acp/session-manager.ts";
@@ -114,6 +115,11 @@ check("用户改过的文件一个字节都不动", readBrief() === `${MAIN_BOT_
 check("V2 与现行旧版不同（旧版真的留了一份）", MAIN_BOT_AGENTS_MD_V2 !== MAIN_BOT_AGENTS_MD
   && /## 你能做什么/.test(MAIN_BOT_AGENTS_MD_V2));
 
+check("V3 是 0.47.0 的完整旧稿（不是新稿的片段）", MAIN_BOT_AGENTS_MD_V3 !== MAIN_BOT_AGENTS_MD
+  && /## 你是什么位置/.test(MAIN_BOT_AGENTS_MD_V3)
+  && /## 工作空间/.test(MAIN_BOT_AGENTS_MD)
+  && /references\/workspace\.md/.test(MAIN_BOT_AGENTS_MD));
+
 writeBrief(MAIN_BOT_AGENTS_MD_V1);
 await postMainBot();
 check("精确等于 V1 → 升到新预设", readBrief() === MAIN_BOT_AGENTS_MD);
@@ -121,6 +127,10 @@ check("精确等于 V1 → 升到新预设", readBrief() === MAIN_BOT_AGENTS_MD)
 writeBrief(MAIN_BOT_AGENTS_MD_V2);
 await postMainBot();
 check("精确等于 V2 → 升到新预设", readBrief() === MAIN_BOT_AGENTS_MD);
+
+writeBrief(MAIN_BOT_AGENTS_MD_V3);
+await postMainBot();
+check("精确等于 V3 → 升到新预设", readBrief() === MAIN_BOT_AGENTS_MD);
 
 // ---- ② CLI：main-bot preset / --diff ---------------------------------------------------
 const full = cli(["main-bot", "preset"]);
