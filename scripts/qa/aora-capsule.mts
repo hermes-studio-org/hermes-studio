@@ -81,6 +81,9 @@ const src = readFileSync(new URL("../../packages/web/src/TusFace.tsx", import.me
 check(/capsuleMode/.test(src) && /dataset\.renderer = legacyMode \? "legacy" : capsuleMode \? "capsule" : "aora"/.test(src),
   "TusFace switches to the capsule renderer by default");
 check(/CAPSULE\.SEPARATION \/ 2\) \* dotR/.test(src), "TusFace places the two capsules 4.4 radii apart");
+const capsuleBranch = src.slice(src.indexOf("} else if (capsuleMode) {"), src.indexOf("// ---- aora-bot curved strokes"));
+check(!/shadowBlur|shadowColor/.test(capsuleBranch),
+  "the capsule face is a flat solid feature layer, with no glow");
 check(/AORA_STATE_RENDER\[state\]/.test(readFileSync(new URL("../../packages/web/src/aoraCapsule.ts", import.meta.url), "utf8")),
   "capsule expressions reuse the 47-state topology table");
 

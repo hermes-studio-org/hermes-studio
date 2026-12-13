@@ -556,8 +556,6 @@ export function TusFace({ phase, activity, substate = "idle", emotion = null, ti
           g.globalAlpha = Math.max(0, Math.min(1, eye.alpha)) * (1 - st.dots);
           g.fillStyle = `rgba(${tone},1)`;
           g.strokeStyle = `rgba(${tone},1)`;
-          g.shadowColor = `rgba(${tone},${Math.min(0.42, 0.1 + st.level * 0.18 + warmth * 0.12)})`;
-          g.shadowBlur = Math.min(dotR * 3.2, eye.glow * k);
           if (shape.body.length) trace(shape.body.map(put));
           for (const line of shape.cross) {
             g.lineWidth = Math.max(1.5 * k, dotR * 0.6);
