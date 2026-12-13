@@ -11,10 +11,11 @@
 //   · 会低头干活（working）、会抬眼等你（asking）—— 这两张 OpenNomi 没有，是我们自己的，因为
 //     我们的 agent 会跑工具、会停下来等人授权，这些时候一个字都不输出，而且往往以分钟计。
 import {
-  AORA_EYE_TOPOLOGIES, aoraDotBoost, aoraEyeFor,
+  AORA_EYE_TOPOLOGIES, aoraDotBoost, aoraEyeFor, type Point,
   eyeExtras, eyeOutline, type AoraState,
 } from "./aoraStrokes";
 import { aoraBlinkMsFor, aoraBodyTarget, aoraEyeForAt } from "./aoraMotion";
+import { CAPSULE, capsulePairFor, capsuleShape } from "./aoraCapsule";
 import { useEffect, useRef } from "react";
 import type { CallPhase } from "./CallMode";
 import {
@@ -44,6 +45,8 @@ export interface TusFaceProps {
   onMood?: (mood: TusMood) => void;
   /** 一键回退到旧的 capsule 画法。URL `?tus=legacy` 也能强制回退，方便线上对比。 */
   legacy?: boolean;
+  /** 强制官方 `capsule` 脸（默认）；`false` 只对 aora 笔画画法有意义。 */
+  capsule?: boolean;
 }
 
 /** 一帧里所有会衰减的东西。全部放进 ref：它们只在帧循环里读写。 */
@@ -116,10 +119,10 @@ const fresh = (now: number): Mutable => ({
   askingSince: 0, wakeUntil: 0, dots: 0,
 });
 
-export function TusFace({ phase, activity, substate = "idle", emotion = null, ticks = 0, toolStatus = "", getLevel, onMood, legacy = false }: TusFaceProps): JSX.Element {
+export function TusFace({ phase, activity, substate = "idle", emotion = null, ticks = 0, toolStatus = "", getLevel, onMood, legacy = false, capsule }: TusFaceProps): JSX.Element {
   const ref = useRef<HTMLCanvasElement | null>(null);
-  const props = useRef({ phase, activity, substate, emotion, ticks, toolStatus, legacy });
-  props.current = { phase, activity, substate, emotion, ticks, toolStatus, legacy };
+  const props = useRef({ phase, activity, substate, emotion, ticks, toolStatus, legacy, capsule });
+  props.current = { phase, activity, substate, emotion, ticks, toolStatus, legacy, capsule };
   const levelOf = useRef(getLevel);
   levelOf.current = getLevel;
   const moodOf = useRef(onMood);
@@ -131,10 +134,13 @@ export function TusFace({ phase, activity, substate = "idle", emotion = null, ti
     const g = canvas.getContext("2d");
     if (!g) return;
     // Rollback seam: ?tus=legacy (or the legacy prop in the QA harness) keeps
-    // the old capsule renderer byte-for-byte; no settings row, no persisted key.
-    const legacyMode = props.current.legacy
-      || (typeof location !== "undefined" && /(?:[?&])tus=legacy(?:&|$)/.test(location.search));
-    canvas.dataset.renderer = legacyMode ? "legacy" : "aora";
+    // the old capsule renderer byte-for-byte; ?tus=aora picks the curved-stroke
+    // face. The shipped default is aora's own `capsule` face.
+    const search = typeof location !== "undefined" ? location.search : "";
+    const legacyMode = props.current.legacy || /(?:[?&])tus=legacy(?:&|$)/.test(search);
+    const asked = search.match(/(?:[?&])tus=(capsule|aora)(?:&|$)/);
+    const capsuleMode = !legacyMode && (props.current.capsule ?? (asked ? asked[1] === "capsule" : true));
+    canvas.dataset.renderer = legacyMode ? "legacy" : capsuleMode ? "capsule" : "aora";
     /** A phone with a 3× screen does not need 3× of a soft glowing shape; 1.5 is indistinguishable. */
     const dpr = Math.min(1.5, window.devicePixelRatio || 1);
     const st = fresh(performance.now());
@@ -523,6 +529,50 @@ export function TusFace({ phase, activity, substate = "idle", emotion = null, ti
             g.lineWidth = 1;
             g.strokeStyle = `rgba(${tone},0.5)`;
             g.stroke();
+          }
+          g.restore();
+        }
+      } else if (capsuleMode) {
+        // ---- aora's `capsule` drawn face: tall pills, official proportions ----
+        // Dot radius is the same "cute" radius upstream measures from the body:
+        // min(7.8% of the width at eye height, 8% of the height), floor 5%.
+        const eyeLine = (pe.left.y + pe.right.y) / 2;
+        const rowHalf = Math.sqrt(Math.max(1, R * R - eyeLine * eyeLine));
+        const dotR = Math.max(
+          Math.min(2 * rowHalf * 0.078, 2 * R * 0.08),
+          2 * R * 0.05,
+        );
+        const pair = capsulePairFor(mood as AoraState, moodElapsed);
+        for (const eye of [left, right]) {
+          const side: -1 | 1 = eye === right ? 1 : -1;
+          const se = side === 1 ? pe.right : pe.left;
+          const s = pair[side === 1 ? 1 : 0];
+          const shape = capsuleShape(s, blink);
+          const ex = cx + side * (CAPSULE.SEPARATION / 2) * dotR + s.px * dotR;
+          const ey = cy + se.y + breathe * 0.4 + my
+            - CAPSULE.LIFT * dotR + s.py * dotR;
+          const put = ([x, y]: Point): Point => [ex + x * dotR, ey + y * dotR * shape.squash];
+          g.save();
+          g.globalAlpha = Math.max(0, Math.min(1, eye.alpha)) * (1 - st.dots);
+          g.fillStyle = `rgba(${tone},1)`;
+          g.strokeStyle = `rgba(${tone},1)`;
+          g.shadowColor = `rgba(${tone},${Math.min(0.42, 0.1 + st.level * 0.18 + warmth * 0.12)})`;
+          g.shadowBlur = Math.min(dotR * 3.2, eye.glow * k);
+          if (shape.body.length) trace(shape.body.map(put));
+          for (const line of shape.cross) {
+            g.lineWidth = Math.max(1.5 * k, dotR * 0.6);
+            g.lineCap = "round";
+            g.beginPath();
+            g.moveTo(...put(line[0] as Point));
+            g.lineTo(...put(line[1] as Point));
+            g.stroke();
+          }
+          if (shape.star.length) trace(shape.star.map(put));
+          if (shape.tear) {
+            const [tx, ty] = put(shape.tear);
+            g.beginPath();
+            g.ellipse(tx, ty, dotR * 0.34, dotR * 0.5, 0, 0, Math.PI * 2);
+            g.fill();
           }
           g.restore();
         }
