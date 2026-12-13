@@ -248,6 +248,7 @@ export function App(): JSX.Element {
           onMenu={onMenu}
           settingsOpen={settings}
           onCloseSettings={() => setSettings(false)}
+          onLogout={() => void cockpit.logout()}
           onPermClick={() => { if (pendingPerm) setPermReopened(pendingPerm.requestId); }}
           panelWidth={panel.width}
           panelHandle={panel.handle}
@@ -278,6 +279,7 @@ export function App(): JSX.Element {
               onMenu={onMenu}
               settingsOpen={false}
               onCloseSettings={() => undefined}
+              onLogout={() => void cockpit.logout()}
               onPermClick={() => { if (pendingPerm) setPermReopened(pendingPerm.requestId); }}
               panelWidth={panel.width}
               panelHandle={panel.handle}
@@ -834,7 +836,7 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
   /** A rail row is navigation: App closes the full-area surfaces before the session changes. */
   onNavigate: () => void;
 }): JSX.Element {
-  const { sessions, cold, archived, activeId, conn, net, netError, authInfo } = useSyncExternalStore(cockpit.subscribe, cockpit.getSnapshot);
+  const { sessions, cold, archived, activeId, conn, net, netError } = useSyncExternalStore(cockpit.subscribe, cockpit.getSnapshot);
   // 中文用户改会话名时第一下回车是「选词」(#29)，不是「确认重命名」。
   const ime = useImeGuard();
   // ---- presence: tell the server which session is on screen, so the phone can stay quiet while
@@ -1853,26 +1855,15 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
             <div className="row"><button className="cancel" onClick={() => setPickFor("")}>取消</button></div>
           </div>
         </div>, document.body) : null}
-      <footer>
-        <span className={`conn ${conn}`}>{conn === "online" ? "● online" : conn}</span>
-        {authInfo ? <span className="who" title={`signed in as ${authInfo.username ?? "?"}`}>{authInfo.username}</span> : null}
-        <button
-          className="logout-btn"
-          title={`signed in as ${authInfo?.username ?? "?"} — sign out`}
-          aria-label="sign out"
-          onClick={() => void cockpit.logout()}
-        >
-          <IconPower size={14} />
-        </button>
-      </footer>
     </aside>
   );
 }
 
-function Main({ onMenu, settingsOpen, onCloseSettings, onPermClick, panelWidth, panelHandle }: {
+function Main({ onMenu, settingsOpen, onCloseSettings, onLogout, onPermClick, panelWidth, panelHandle }: {
   onMenu: () => void;
   settingsOpen: boolean;
   onCloseSettings: () => void;
+  onLogout: () => void;
   /** Reopen the approval dialog for the request waiting on this session (the ⚿ chip). */
   onPermClick: () => void;
   /** Resizable workspace panel (`paneWidth.tsx`): width in px, and the handle for its LEFT edge. */
@@ -1973,7 +1964,7 @@ function Main({ onMenu, settingsOpen, onCloseSettings, onPermClick, panelWidth, 
   useBriefSpeak(lastBrief(active), Boolean(active), speak.mode);
 
   if (settingsOpen) {
-    return <SettingsPage onClose={onCloseSettings} sessionId={active?.info.id} />;
+    return <SettingsPage onClose={onCloseSettings} onLogout={onLogout} sessionId={active?.info.id} />;
   }
   if (!active) {
     return (

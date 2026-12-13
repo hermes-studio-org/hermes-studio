@@ -126,8 +126,9 @@ function PasswordField({ value, onChange, label, placeholder, onEnter }: {
   );
 }
 
-export function AccountPanels({ account, onChanged }: {
+export function AccountPanels({ account, onLogout, onChanged }: {
   account: AccountInfo | null;
+  onLogout: () => void;
   onChanged: (next: Partial<AccountInfo> & { username?: string }) => void;
 }): JSX.Element {
   const [sessions, setSessions] = useState<SessionRow[]>([]);
@@ -277,6 +278,7 @@ export function AccountPanels({ account, onChanged }: {
             <span className="acct-name">{account?.configuredUsername ?? "—"}</span>
             <button className="set-mini" onClick={() => { setErr(""); setUserOpen(true); }}>改用户名</button>
             <button className="set-mini" onClick={() => { setErr(""); setPassOpen(true); }}>改密码</button>
+            <button className="set-mini danger" onClick={onLogout} title="退出当前浏览器的登录；不会停 agent 或服务">退出登录</button>
             {msg ? <span className="set-toast">{msg}</span> : null}
             {err && !userOpen && !passOpen ? <span className="set-inline-err">{err}</span> : null}
           </div>

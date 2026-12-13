@@ -350,8 +350,6 @@ button { font: inherit; }
   .bg-hint { display: none; }
   .bg-text { font-size: 12px; }
 }
-.sidebar footer { padding: 10px 14px; font-size: 11.5px; color: var(--text-dim); border-top: 1px solid var(--line); }
-.sidebar footer .conn.off { color: var(--err); }
 
 /* ---- main ---- */
 .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
@@ -1563,7 +1561,7 @@ code.inline {
    8px column. `hidden` gives the transcript the whole window; the same button brings it back.
    BOTH states are wide-screen only (#47). On a phone the rail IS the drawer, and the same-origin
    localStorage that a tablet/foldable set to `compact` used to follow the user into the 320px
-   drawer: every row shrank to a 40x36 square, titles/search/footer (logout included) were hidden,
+   drawer: every row shrank to a 40x36 square, titles/search were hidden,
    and the drawer opened as an empty shell — #47's acceptance criterion 3. `hidden` was worse: it
    removed the drawer from the render tree entirely, so the hamburger set drawer=true, the scrim
    painted, and the list never appeared. Both are scoped to the breakpoint that defines them; the
@@ -1578,7 +1576,6 @@ code.inline {
   .sidebar.compact .rail-error,
   .sidebar.compact .rail-empty,
   .sidebar.compact .rail-section span,
-  .sidebar.compact footer,
   .sidebar.compact .rail-group-name,
   .sidebar.compact .rail-group-count,
   .sidebar.compact .group-add,
@@ -1667,13 +1664,6 @@ code.inline {
 }
 
 /* ---- auth (login / splash) ---- */
-.sidebar footer { display: flex; align-items: center; gap: 6px; }
-.sidebar footer .logout-btn {
-  margin-left: auto; background: transparent; border: 1px solid var(--line);
-  color: var(--text-dim); border-radius: 6px; padding: 2px 8px; cursor: pointer;
-  line-height: 1.4;
-}
-.sidebar footer .logout-btn:hover { color: var(--err); border-color: var(--err); }
 
 .auth-wrap {
   min-height: 100%; display: flex; align-items: center; justify-content: center;
@@ -1709,7 +1699,6 @@ code.inline {
 
 @media (max-width: 480px) {
   .auth-card { padding: 20px 16px 16px; }
-  .sidebar footer .logout-btn { min-height: 44px; padding: 2px 12px; }
 }
 
 /* ---- workspace picker (new slot) ----
