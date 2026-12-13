@@ -255,9 +255,10 @@ export function seedRows(now = Date.now()): BackendRow[] {
       home: null,
       profile: null,
       cwd: null,
-      // Nothing is sent: a freshly seeded row behaves exactly as the pre-feature cockpit did, and
-      // the operator opts a row in from the settings page.
-      defaultMode: null,
+      // A NEW session from this row starts in `dont_ask` for Hermes: Studio's product default is
+      // "don't ask" for the official runtime. Other rows keep "send nothing" (the agent's own
+      // default) until the operator opts in.
+      defaultMode: id === "hermes" ? "dont_ask" : null,
       notes: notes[id] ?? "",
       builtin: true,
       health: emptyHealth(),

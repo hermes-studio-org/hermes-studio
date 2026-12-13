@@ -21,12 +21,15 @@ export function WorkspaceButton({
   value,
   onChange,
   locked = false,
+  attention = false,
   testId = "ws-pill",
 }: {
   value: string;
   onChange: (path: string) => void;
   /** The directory came from the rail's 「+」: it is already decided, so this is a label, not a control. */
   locked?: boolean;
+  /** The operator tried to send without one — the pill itself must say what is missing. */
+  attention?: boolean;
   testId?: string;
 }): JSX.Element {
   const [open, setOpen] = useState(false);
@@ -38,9 +41,10 @@ export function WorkspaceButton({
     <>
       <button
         type="button"
-        className={`ws-pill ${value ? "" : "empty"} ${locked ? "locked" : ""}`}
+        className={`ws-pill ${value ? "" : "empty"} ${locked ? "locked" : ""} ${attention && !value ? "needs-attention" : ""}`}
         data-testid={testId}
         aria-label="工作空间"
+        aria-invalid={attention && !value ? true : undefined}
         title={value || "选择这个会话在哪个目录里跑"}
         disabled={locked}
         onClick={() => {

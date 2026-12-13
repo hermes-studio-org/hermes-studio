@@ -1224,6 +1224,19 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
     return found && match(found.s) ? found : null;
   }, [sessions, cold, archived, needle]);
 
+  /** The rail's two Main Bot doors: create it (seeding the first prompt), or open the existing one. */
+  const startMainBot = (): void => {
+    // This function only runs when the rail has no Main Bot row, so the POST either creates it or
+    // adopts a cold one. Seed unconditionally: the greeting belongs to the first open of a Main Bot,
+    // and relying on the response's `created` flag left the box empty in the field.
+    void cockpit.createMainBot((id) => seedDraft(id, MAIN_BOT_GREETING))
+      .catch((e) => setErr(`创建 Main Bot 失败：${String((e as Error)?.message ?? e)}`));
+  };
+  const openMainBot = (): void => {
+    if (mainRow) cockpit.setActive(mainRow.s.id);
+    else startMainBot();
+  };
+
   const groups = useMemo(
     () => {
       const rows = railRows(sessions, cold)
@@ -1696,7 +1709,7 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
             className="rail-main-create"
             data-main-create="1"
             title="创建 Main Bot —— 一个常驻的助手，可以替你盯着别的 agent、派活"
-            onClick={() => void cockpit.createMainBot()}
+            onClick={startMainBot}
           >
             <IconStar size={12} />
             <span>创建 Main Bot</span>
@@ -1768,7 +1781,15 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
         {workspacesOpen ? renderGroups(groups, "ws:") : null}
         {workspacesOpen && !groups.length && (
           <div className="rail-empty">
-            {needle ? "no session matches that search." : "No sessions yet — create one."}
+            {needle ? "no session matches that search." : (
+              <>
+                <p>还没有任何工作空间下的会话。</p>
+                <p>找 Main Bot 创建一个工作空间并发起会话吧。</p>
+                <button type="button" className="rail-empty-cta" onClick={openMainBot}>
+                  {mainExists ? "去 Main Bot" : "创建 Main Bot"}
+                </button>
+              </>
+            )}
           </div>
         )}
         </div>
@@ -5356,6 +5377,23 @@ function SettingsPopover({ v, prefs, setPrefs, onClose, panelRef }: {
  *  dropping it is AionUi's behaviour too (its store is a plain Map). */
 const draftsBySession = new Map<string, string>();
 
+/** The first thing a brand-new Main Bot says — pre-filled, never auto-sent. */
+const MAIN_BOT_GREETING = "hello，介绍下studio和你自己！";
+
+/** Seed a composer draft without clobbering words the operator already put there.
+ *
+ *  The session can mount BEFORE the create response lands: the server's session event may make it
+ *  active, and the composer's mount effect writes `""` into this map first. So an empty entry is not
+ *  a draft to protect — overwrite it, and tell a composer that is already mounted to pick it up. */
+function seedDraft(sessionId: string, text: string, overwrite = false): void {
+  const current = draftsBySession.get(sessionId);
+  if (!overwrite && current !== undefined && current !== "") return;
+  draftsBySession.set(sessionId, text);
+  window.dispatchEvent(new CustomEvent("hermes-studio:seed-draft", {
+    detail: { sessionId, text },
+  }));
+}
+
 function Composer({ v, call, tus, onCloseCall }: { v: SessionView; call: boolean; tus: boolean; onCloseCall: () => void }): JSX.Element {
   const [text, setText] = useState(() => draftsBySession.get(v.info.id) ?? "");
   // ASR original kept just long enough to learn from an operator correction. `prefix` is the
@@ -5437,6 +5475,18 @@ function Composer({ v, call, tus, onCloseCall }: { v: SessionView; call: boolean
     setPaletteHidden(false);
     setPick(0);
   }, [v.info.id, text]);
+  // A seeded draft can arrive while this box is already mounted (new Main Bot: the server's session
+  // event wins the race with the POST response). Never replace words the operator typed; only fill
+  // an empty box.
+  useEffect(() => {
+    const onSeed = (ev: Event) => {
+      const d = (ev as CustomEvent<{ sessionId: string; text: string }>).detail;
+      if (!d || d.sessionId !== v.info.id) return;
+      setText((cur) => (cur.trim() ? cur : d.text));
+    };
+    window.addEventListener("hermes-studio:seed-draft", onSeed);
+    return () => window.removeEventListener("hermes-studio:seed-draft", onSeed);
+  }, [v.info.id]);
   const [drafts, setDrafts] = useState<Draft[]>([]);
   // which queued prompt is open in the inline editor (the ✎ button), and its working copy
   const [editingQ, setEditingQ] = useState<{ id: string; text: string } | null>(null);
@@ -6663,6 +6713,10 @@ function StartPage({ cwd: initialCwd, onClose, onSubmit, showAttachments = true,
   const [attachErr, setAttachErr] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  // A send with no directory used to return silently (or leave a dead disabled button), which reads
+  // as "the product is broken". This flag is what turns that into a highlighted workspace pill plus
+  // one sentence saying what to do next.
+  const [needWorkspace, setNeedWorkspace] = useState(false);
   const [loading, setLoading] = useState(true);
   const [rows, setRows] = useState<BackendRow[]>([]);
   // The instance's own answer to "am I a dev instance", read next to the bundle hash: /api/version
@@ -6725,6 +6779,11 @@ function StartPage({ cwd: initialCwd, onClose, onSubmit, showAttachments = true,
       .finally(() => setLoading(false));
   };
   useEffect(load, []);
+
+  // Choosing a directory is the answer to the warning; remove it as soon as one exists.
+  useEffect(() => {
+    if (dir.trim()) setNeedWorkspace(false);
+  }, [dir]);
 
   // While this dialog is up, THIS box is the one that takes the words: the chat page behind it is
   // still mounted with a sink of its own and its effect runs first (it is earlier in the tree). A
@@ -6814,7 +6873,14 @@ function StartPage({ cwd: initialCwd, onClose, onSubmit, showAttachments = true,
       if (corrected !== null) void learnVoiceCorrections(undefined, snap.original, corrected);
     }
     // An attachment alone is a message: the same bargain the chat composer makes.
-    if ((!msg && !drafts.length) || !backend || !dir.trim()) return;
+    if ((!msg && !drafts.length) || !backend) return;
+    if (!dir.trim()) {
+      // Never a silent return: the tip under the pill and the red outline are the answer.
+      setNeedWorkspace(true);
+      setErr("");
+      return;
+    }
+    setNeedWorkspace(false);
     setBusy(true); setErr("");
     try {
       if (listening) dictation.stop();
@@ -6843,8 +6909,13 @@ function StartPage({ cwd: initialCwd, onClose, onSubmit, showAttachments = true,
           <h3>{title}</h3>
           {/* The workspace is a BUTTON with a dialog behind it, not a section of this page
               (「搞一个按钮，然后弹一个框去选择」). Locked when the rail's 「+」 already decided it. */}
-          <WorkspaceButton value={fixedDir || dir} onChange={setDir} locked={Boolean(fixedDir)} />
+          <WorkspaceButton value={fixedDir || dir} onChange={setDir} locked={Boolean(fixedDir)} attention={needWorkspace} />
         </div>
+        {needWorkspace && !dir.trim() ? (
+          <div className="start-ws-tip" role="alert">
+            请选择工作空间再发起会话。也可以让 Main Bot 直接创建工作空间并发起会话。
+          </div>
+        ) : null}
         {hint ? <div className="start-hint">{hint}</div> : null}
         {/* The chat page's own input card and bar — same classes on purpose: same box, same buttons,
             same gaps. A reduced copy, not a lookalike. */}
@@ -7029,7 +7100,7 @@ function StartPage({ cwd: initialCwd, onClose, onSubmit, showAttachments = true,
                 <button
                   className="send-btn"
                   onClick={() => void send()}
-                  disabled={busy || (!text.trim() && !drafts.length) || !dir.trim()}
+                  disabled={busy || (!text.trim() && !drafts.length)}
                   title={busy ? "创建中…" : submitLabel}
                   aria-label="send"
                 >
