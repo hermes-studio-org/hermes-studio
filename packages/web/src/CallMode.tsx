@@ -225,14 +225,14 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
   const [histOpen, setHistOpen] = useState(false);
   const [histAtBottom, setHistAtBottom] = useState(true);
   const histRef = useRef<HTMLDivElement | null>(null);
-  // 字幕 (captions) — the transcript view. A call now opens here by default: the ball drops behind a
-  // frosted panel and the transcript takes the layout, and the corner toggle flips back to the orb.
-  // Modelled on Gemini Live's
-  // captions button (top-right corner, sticky setting) and on ChatGPT's move to voice-inside-the-chat
-  // — both keep the immersive shape as an option and let the words take over on request.
-  // 2026-11-29: the choice lives in callSettings (server + first-frame mirror), not in a separate
-  // localStorage key here — a per-origin key meant coming back through another entry lost it.
-  const caption = cfg.caption;
+  // 字幕 (captions) — the transcript view. A call ALWAYS opens here: the ball drops behind a
+  // frosted panel and the transcript takes the layout, and the corner toggle flips to the orb
+  // for the rest of THIS call. It is session state on purpose: the old server-backed value meant
+  // one manual "hide captions" made every later call open without the face and transcript, which
+  // the operator read as "it forgot". A new call starts captioned again.
+  // Modelled on Gemini Live's captions button and on ChatGPT's voice-inside-the-chat: both keep
+  // the immersive shape as an option and let the words take over by default.
+  const [caption, setCaption] = useState(true);
   const captionRef = useRef(caption);
   captionRef.current = caption;
   /** 干活期间要不要出声报进度（#58）。默认开：盲操时沉默 = 掉线。 */
@@ -2090,9 +2090,8 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, tus
   const toggleCaption = (): void => {
     const next = !caption;
     if (next) setCcAtBottom(true);             // opening lands on the newest line
-    // 走 callSettings：写服务端 + 首帧镜像。以前只写本页的 localStorage 键，换一个入口进来
-    // （不同 origin / 另一台设备 / WebView）就回到没字幕，操作者读作"没记住"。
-    applyCfg({ caption: next });
+    // Session-only: this call's view flips, and the next call starts captioned again.
+    setCaption(next);
   };
   const onCcScroll = (): void => {
     const el = ccRef.current;

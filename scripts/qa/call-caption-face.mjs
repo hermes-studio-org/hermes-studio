@@ -141,7 +141,7 @@ try {
     return e ? getComputedStyle(e, '::before').backgroundImage : ''; })()`);
   check("the stage glow is pure white and does not follow the phase tone",
     !!idleGlow && String(idleGlow).includes("255, 255, 255")
-      && String(idleGlow).includes("rgba(255, 255, 255, 0.14) 0%")
+      && String(idleGlow).includes("rgba(255, 255, 255, 0.2) 0%")
       && String(idleGlow).includes("rgba(255, 255, 255, 0.12) 30%")
       && !String(idleGlow).includes("0.509804") && loudGlow === idleGlow,
     JSON.stringify({ idle: idleGlow, loud: loudGlow }));
@@ -393,13 +393,22 @@ try {
   const badScale = await ev(`(async()=>{const r=await fetch('/api/settings',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({call:{captionFaceScale:550}})});return r.status})()`);
   check("the server rejects a caption-face size outside 100–500", badScale === 400, String(badScale));
 
-  // 恢复默认必须把 caption 一并复位：先真关掉字幕（顶部按钮写服务端），再点恢复默认。
+  // 字幕是「每次通话重新从字幕视图开始」的会话状态：手动关掉只影响这次通话，
+  // 不能把下一次通话也留在球视图。这里先关掉，再挂断重进，确认新通话又带字幕和小脸。
   await ev(`document.querySelector('.call-sheet-x')?.click(), 1`);
   await sleep(250);
   await ev(`(document.querySelector('.call-cc-btn')?.click(), 1)`);
   if (!(await waitFor(`!document.querySelector('.call-cc')`, 6000))) throw new Error("caption did not turn off");
+  check("the captions toggle still turns the current call into the stage view",
+    (await ev(`document.querySelector('.call-mode')?.dataset.caption`)) === "false");
   const captionOff = await ev(`(async()=>{const r=await fetch('/api/settings');const j=await r.json();return Boolean(j.call?.caption)})()`);
-  check("caption is really OFF before the restore-default check", captionOff === false, String(captionOff));
+  check("turning captions off does not persist into the next call", captionOff === true, String(captionOff));
+  await ev(`(document.querySelector('button[aria-label="挂断"]')?.click(), 1)`);
+  if (!(await waitFor(`!document.querySelector('.call-mode')`, 8000))) throw new Error("call did not close");
+  await ev(`(document.querySelector('button[aria-label="开始语音通话"]')?.click(), 1)`);
+  if (!(await waitFor(`document.querySelector('.call-mode') ? 1 : 0`, 12000))) throw new Error("call did not reopen");
+  check("a new call opens in the caption view again, with the face",
+    (await ev(`document.querySelector('.call-mode')?.dataset.caption === 'true' && !!document.querySelector('.call-cc-face')`)) === true);
   await ev(`document.querySelector('button[aria-label="通话设置"]')?.click(), 1`);
   await waitFor(`document.querySelector('.call-sheet') ? 1 : 0`, 6000);
   await ev(`([...document.querySelectorAll('.call-sheet-btn')].find(b=>b.textContent.trim()==='恢复默认')?.click(), 1)`);
