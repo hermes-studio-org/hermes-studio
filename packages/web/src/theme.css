@@ -185,15 +185,17 @@ button { font: inherit; }
   flex: 1 1 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .new-btn {
-  margin: 0 12px 10px; padding: 9px; border-radius: 8px; cursor: pointer;
+  margin: 0; padding: 0 9px; border-radius: 8px; cursor: pointer;
   border: 1px dashed var(--accent-dim); background: transparent; color: var(--accent-text);
+  flex: 0 0 auto; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px;
+  font-size: 12.5px;
 }
 .new-btn:hover { background: rgba(var(--accent-rgb), 0.08); }
 /* rail search (M4): find a slot by title/backend/cwd without opening it */
 .rail-search {
   margin: 0 8px 6px; padding: 7px 9px; border-radius: 8px;
   background: var(--bg-raised); color: var(--text); border: 1px solid var(--line);
-  font-size: 12.5px; font-family: var(--mono);
+  font-size: 10px; font-family: var(--mono);
 }
 .rail-search:focus { outline: none; border-color: var(--accent-dim); }
 /* Without this the browser paints the placeholder itself — a reduced-opacity version of the input's
@@ -676,9 +678,13 @@ button { font: inherit; }
   position: absolute; top: 3px; right: 3px; width: 7px; height: 7px;
   border-radius: 50%; background: var(--accent); animation: pulse 1.2s infinite;
 }
-.rail-search-wrap { position: relative; margin: 0 8px 6px; display: flex; align-items: center; }
+.rail-search-wrap { position: relative; margin: 0; display: flex; align-items: center; flex: 1 1 auto; min-width: 0; }
 .rail-search-wrap > svg { position: absolute; left: 9px; color: var(--text-dim); pointer-events: none; }
-.rail-search-wrap .rail-search { margin: 0; padding-left: 27px; width: 100%; }
+.rail-search-wrap .rail-search { margin: 0; padding-left: 27px; width: 100%; height: 100%; box-sizing: border-box; }
+/* Search (left, flexible) + new session (right, intrinsic) on ONE line, so the rail stops
+   spending two stacked rows on them. The vertical rhythm that the two rows used to carry
+   (`margin: 0 8px 6px` / `0 12px 10px`) moves onto the row itself. */
+.rail-search-row { display: flex; align-items: stretch; gap: 6px; margin: 0 8px 6px; min-height: 31px; }
 .cold-resume {
   background: transparent; border: 1px solid transparent; color: var(--text-dim);
   padding: 2px 4px; border-radius: 5px; cursor: pointer; line-height: 1;
@@ -1585,8 +1591,11 @@ code.inline {
   .sidebar.compact .session-item .unread-dot,
   .sidebar.compact .session-item .row-menu,
   .sidebar.compact .new-btn .new-label { display: none; }
-  .sidebar.compact .new-btn { margin: 0 auto 10px; width: 40px; height: 36px; padding: 0;
+  .sidebar.compact .new-btn { margin: 0 auto; width: 40px; height: 36px; padding: 0;
     display: flex; align-items: center; justify-content: center; }
+  /* One-line row at 60px: the search half is gone, so the row must not keep its gap or
+     margins — the square new-session button centres exactly where it used to sit. */
+  .sidebar.compact .rail-search-row { margin: 0 auto 10px; justify-content: center; gap: 0; }
   /* The pinned control keeps its Star in the 60px strip (the ordinary title is hidden above). */
   .sidebar.compact .rail-pinned { margin: 4px 6px 6px; padding: 0 0 4px; display: flex; justify-content: center; }
   .sidebar.compact .rail-pinned .session-item { margin: 0; width: auto; }

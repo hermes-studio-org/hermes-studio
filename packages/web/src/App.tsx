@@ -1701,18 +1701,24 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
           </button>
         </section>
       )}
-      <button className="new-btn" onClick={onNew} title="new session (pick a backend + working directory)">
-        <IconPlus size={14} /> <span className="new-label">new session</span>
-      </button>
-      <div className="rail-search-wrap">
-        <IconSearch size={13} />
-        <input
-          className="rail-search"
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          placeholder="search sessions…"
-          aria-label="search sessions"
-        />
+      {/* Search and new-session share ONE row (the operator: two stacked controls cost the
+          rail vertical space it does not have). Search keeps the flexible half and sits on the
+          LEFT — it is what you do to the list that is already open; new session is a single
+          action on the right. At 60px (compact) the search is hidden by CSS, leaving the square. */}
+      <div className="rail-search-row">
+        <div className="rail-search-wrap">
+          <IconSearch size={13} />
+          <input
+            className="rail-search"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder="search sessions…"
+            aria-label="search sessions"
+          />
+        </div>
+        <button className="new-btn" onClick={onNew} title="new session (pick a backend + working directory)">
+          <IconPlus size={14} /> <span className="new-label">new session</span>
+        </button>
       </div>
       {err ? (
         <div className="rail-error" title={err}>
