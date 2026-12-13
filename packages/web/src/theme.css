@@ -185,15 +185,17 @@ button { font: inherit; }
   flex: 1 1 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .new-btn {
-  margin: 0 12px 10px; padding: 9px; border-radius: 8px; cursor: pointer;
+  margin: 0; padding: 0 9px; border-radius: 8px; cursor: pointer;
   border: 1px dashed var(--accent-dim); background: transparent; color: var(--accent-text);
+  flex: 0 0 auto; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px;
+  font-size: 12.5px;
 }
 .new-btn:hover { background: rgba(var(--accent-rgb), 0.08); }
 /* rail search (M4): find a slot by title/backend/cwd without opening it */
 .rail-search {
   margin: 0 8px 6px; padding: 7px 9px; border-radius: 8px;
   background: var(--bg-raised); color: var(--text); border: 1px solid var(--line);
-  font-size: 12.5px; font-family: var(--mono);
+  font-size: 10px; font-family: var(--mono);
 }
 .rail-search:focus { outline: none; border-color: var(--accent-dim); }
 /* Without this the browser paints the placeholder itself — a reduced-opacity version of the input's
@@ -348,8 +350,6 @@ button { font: inherit; }
   .bg-hint { display: none; }
   .bg-text { font-size: 12px; }
 }
-.sidebar footer { padding: 10px 14px; font-size: 11.5px; color: var(--text-dim); border-top: 1px solid var(--line); }
-.sidebar footer .conn.off { color: var(--err); }
 
 /* ---- main ---- */
 .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
@@ -676,9 +676,13 @@ button { font: inherit; }
   position: absolute; top: 3px; right: 3px; width: 7px; height: 7px;
   border-radius: 50%; background: var(--accent); animation: pulse 1.2s infinite;
 }
-.rail-search-wrap { position: relative; margin: 0 8px 6px; display: flex; align-items: center; }
+.rail-search-wrap { position: relative; margin: 0; display: flex; align-items: center; flex: 1 1 auto; min-width: 0; }
 .rail-search-wrap > svg { position: absolute; left: 9px; color: var(--text-dim); pointer-events: none; }
-.rail-search-wrap .rail-search { margin: 0; padding-left: 27px; width: 100%; }
+.rail-search-wrap .rail-search { margin: 0; padding-left: 27px; width: 100%; height: 100%; box-sizing: border-box; }
+/* Search (left, flexible) + new session (right, intrinsic) on ONE line, so the rail stops
+   spending two stacked rows on them. The vertical rhythm that the two rows used to carry
+   (`margin: 0 8px 6px` / `0 12px 10px`) moves onto the row itself. */
+.rail-search-row { display: flex; align-items: stretch; gap: 6px; margin: 0 8px 6px; min-height: 31px; }
 .cold-resume {
   background: transparent; border: 1px solid transparent; color: var(--text-dim);
   padding: 2px 4px; border-radius: 5px; cursor: pointer; line-height: 1;
@@ -1557,7 +1561,7 @@ code.inline {
    8px column. `hidden` gives the transcript the whole window; the same button brings it back.
    BOTH states are wide-screen only (#47). On a phone the rail IS the drawer, and the same-origin
    localStorage that a tablet/foldable set to `compact` used to follow the user into the 320px
-   drawer: every row shrank to a 40x36 square, titles/search/footer (logout included) were hidden,
+   drawer: every row shrank to a 40x36 square, titles/search were hidden,
    and the drawer opened as an empty shell — #47's acceptance criterion 3. `hidden` was worse: it
    removed the drawer from the render tree entirely, so the hamburger set drawer=true, the scrim
    painted, and the list never appeared. Both are scoped to the breakpoint that defines them; the
@@ -1572,7 +1576,6 @@ code.inline {
   .sidebar.compact .rail-error,
   .sidebar.compact .rail-empty,
   .sidebar.compact .rail-section span,
-  .sidebar.compact footer,
   .sidebar.compact .rail-group-name,
   .sidebar.compact .rail-group-count,
   .sidebar.compact .group-add,
@@ -1585,8 +1588,11 @@ code.inline {
   .sidebar.compact .session-item .unread-dot,
   .sidebar.compact .session-item .row-menu,
   .sidebar.compact .new-btn .new-label { display: none; }
-  .sidebar.compact .new-btn { margin: 0 auto 10px; width: 40px; height: 36px; padding: 0;
+  .sidebar.compact .new-btn { margin: 0 auto; width: 40px; height: 36px; padding: 0;
     display: flex; align-items: center; justify-content: center; }
+  /* One-line row at 60px: the search half is gone, so the row must not keep its gap or
+     margins — the square new-session button centres exactly where it used to sit. */
+  .sidebar.compact .rail-search-row { margin: 0 auto 10px; justify-content: center; gap: 0; }
   /* The pinned control keeps its Star in the 60px strip (the ordinary title is hidden above). */
   .sidebar.compact .rail-pinned { margin: 4px 6px 6px; padding: 0 0 4px; display: flex; justify-content: center; }
   .sidebar.compact .rail-pinned .session-item { margin: 0; width: auto; }
@@ -1658,13 +1664,6 @@ code.inline {
 }
 
 /* ---- auth (login / splash) ---- */
-.sidebar footer { display: flex; align-items: center; gap: 6px; }
-.sidebar footer .logout-btn {
-  margin-left: auto; background: transparent; border: 1px solid var(--line);
-  color: var(--text-dim); border-radius: 6px; padding: 2px 8px; cursor: pointer;
-  line-height: 1.4;
-}
-.sidebar footer .logout-btn:hover { color: var(--err); border-color: var(--err); }
 
 .auth-wrap {
   min-height: 100%; display: flex; align-items: center; justify-content: center;
@@ -1700,7 +1699,6 @@ code.inline {
 
 @media (max-width: 480px) {
   .auth-card { padding: 20px 16px 16px; }
-  .sidebar footer .logout-btn { min-height: 44px; padding: 2px 12px; }
 }
 
 /* ---- workspace picker (new slot) ----

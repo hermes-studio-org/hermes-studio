@@ -272,7 +272,7 @@ function VersionCard(): JSX.Element {
   );
 }
 
-export function SettingsPage({ onClose, sessionId }: { onClose: () => void; sessionId?: string }): JSX.Element {
+export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => void; onLogout: () => void; sessionId?: string }): JSX.Element {
   const theme = useTheme();
   const [view, setView] = useState<SettingsView | null>(null);
   const [draft, setDraft] = useState<Draft | null>(() => readStoredDraft());
@@ -890,6 +890,7 @@ export function SettingsPage({ onClose, sessionId }: { onClose: () => void; sess
         {/* ---------- 账号 / 登录会话 / 登录失败锁定 ---------- */}
         <AccountPanels
           account={acc}
+          onLogout={onLogout}
           onChanged={(next) => setAcc((cur) => (cur ? { ...cur, ...next } : cur))}
         />
 
