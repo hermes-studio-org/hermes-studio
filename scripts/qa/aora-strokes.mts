@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import {
   AORA_STATES, AORA_STATE_LABELS, AORA_STATE_EYES, AORA_STATE_MOUTHS,
-  AORA_STATE_RENDER, AORA_EYE_TOPOLOGIES, AORA_MOUTHS, aoraEyeFor,
+  AORA_STATE_RENDER, AORA_EYE_TOPOLOGIES, AORA_MOUTHS, aoraDotBoost, aoraEyeFor,
   eyeOutline, mouthOutline,
 } from "../../packages/web/src/aoraStrokes.js";
 import { readEmoTags } from "../../packages/web/src/tusMood.js";
@@ -123,6 +123,18 @@ const check = (ok: boolean, label: string, detail = ""): void => {
     .every((s, i, all) => all.indexOf(s) === i && new Set(all.map(sig)).size === all.length),
   "the late 13 states no longer collapse into one dot face");
   check(readEmoTags("[emo:thinking]")[0] === "focus", "thinking tag reaches focus, not the old sad alias");
+}
+
+// 7) Pure dots must stay readable at caption size. The fit box is the old
+//    capsule's 30×59 slot; an unboosted round dot only gets 27 px of it.
+{
+  check(aoraDotBoost("dot") >= 1.5 && aoraDotBoost("dotLeft") >= 1.5,
+    "the pure-dot family is enlarged for readability");
+  check(aoraDotBoost("arch") === 1 && aoraDotBoost("cross") === 1 && aoraDotBoost("sad") === 1,
+    "arcs, crosses and brows keep their native size");
+  check(/aoraDotBoost\(render\.top\)/.test(readFileSync(
+    new URL("../../packages/web/src/TusFace.tsx", import.meta.url), "utf8")),
+  "the aora renderer applies the dot boost");
 }
 
 console.log(`${pass} passed, ${fail} failed`);

@@ -11,7 +11,7 @@
 //   · 会低头干活（working）、会抬眼等你（asking）—— 这两张 OpenNomi 没有，是我们自己的，因为
 //     我们的 agent 会跑工具、会停下来等人授权，这些时候一个字都不输出，而且往往以分钟计。
 import {
-  AORA_EYE_TOPOLOGIES, aoraEyeFor,
+  AORA_EYE_TOPOLOGIES, aoraDotBoost, aoraEyeFor,
   eyeExtras, eyeOutline, type AoraState,
 } from "./aoraStrokes";
 import { aoraBlinkMsFor, aoraBodyTarget, aoraEyeForAt } from "./aoraMotion";
@@ -548,7 +548,7 @@ export function TusFace({ phase, activity, substate = "idle", emotion = null, ti
             ? Math.max(BLINK_CLOSED_SCALE, 1 - BLINK_OVERSHOOT * blink) : 1;
           const moodSquash = mood === "drowsy" || mood === "sleep" ? eye.yScale : 1;
           const baseEh = Math.max(1, eye.h * k * Math.min(moodSquash, blinkSquash));
-          const radius = Math.min(se.w / (2 * maxX), baseEh / (2 * maxY)) * 0.9 * (render.scale ?? 1);
+          const radius = Math.min(se.w / (2 * maxX), baseEh / (2 * maxY)) * 0.9 * (render.scale ?? 1) * aoraDotBoost(render.top);
           const jx = eye.jitter ? Math.sin(t * 24) * eye.jitter * k : 0;
           const jy = eye.jitter ? Math.cos(t * 19) * eye.jitter * k : 0;
           g.save();

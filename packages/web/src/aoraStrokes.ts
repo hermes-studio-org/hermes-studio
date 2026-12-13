@@ -74,6 +74,18 @@ export const AORA_EYE_TOPOLOGIES = {
 } as const;
 export type AoraEyeId = keyof typeof AORA_EYE_TOPOLOGIES;
 
+/**
+ * Pure-dot eyes need a readability boost. aora fits every stroke into the old
+ * capsule's eye box; a round dot then gets the box's *short* side (~27 px at a
+ * 220 px face), while the old capsule used the full height (~59 px). Scale the
+ * dot family back up without touching arcs, brows, crosses or stars.
+ */
+const DOT_BOOST: Partial<Record<AoraEyeId, number>> = {
+  dot: 1.65, dotSmall: 1.35, dotWide: 1.5,
+  dotLeft: 1.65, dotRight: 1.65, dotUp: 1.65, dotDown: 1.65, dotLook: 1.65,
+};
+export const aoraDotBoost = (id: AoraEyeId): number => DOT_BOOST[id] ?? 1;
+
 /** Port of aora-bot eyeOutline(): a bowed centreline with round caps. */
 export function eyeOutline(spec: EyeSpec, radius: number, samples = 28, minWidth = 0.012): Point[] {
   const { len, width, angle, bend } = spec;
