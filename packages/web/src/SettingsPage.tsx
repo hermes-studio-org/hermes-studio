@@ -195,6 +195,42 @@ function draftOf(v: SettingsView): Draft {
 
 const sameDraft = (a: Draft, b: Draft): boolean => JSON.stringify(a) === JSON.stringify(b);
 
+/** Settings is a view, not a modal: clicking a rail row closes it. The voice fields are one
+ *  draft saved by the header button, so closing must not silently throw an operator's edits
+ *  away. `sessionStorage` is exactly the lifetime we need — this tab, across this mount, gone
+ *  when the tab closes. The server remains the source of truth: a draft equal to the loaded
+ *  settings is not stored at all, so a tab reopened later cannot resurrect stale values. */
+const DRAFT_KEY = "hermes-studio.settings-draft.v1";
+const DRAFT_FIELDS: (keyof Draft)[] = [
+  "provider", "baseUrl", "asrModel", "asrBatchModel", "asrStream",
+  "ttsModel", "ttsVoice", "ttsStream", "ttsFormat",
+  "dynamicHotwords", "hotwordLimit", "hotwordsText",
+];
+
+function readStoredDraft(): Draft | null {
+  try {
+    const raw = sessionStorage.getItem(DRAFT_KEY);
+    if (!raw) return null;
+    const saved = JSON.parse(raw) as { v?: number; draft?: Partial<Draft> };
+    const d = saved?.draft;
+    if (saved?.v !== 1 || !d || typeof d !== "object") return null;
+    if (DRAFT_FIELDS.some((k) => !(k in d))) return null;
+    return d as Draft;
+  } catch {
+    return null;
+  }
+}
+
+function storeDraft(draft: Draft | null, view: SettingsView | null): void {
+  if (!view) return; // still loading: keep whatever the previous mount left behind
+  try {
+    if (!draft || sameDraft(draft, draftOf(view))) sessionStorage.removeItem(DRAFT_KEY);
+    else sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ v: 1, draft }));
+  } catch {
+    /* private mode / storage full: the page still works, only the safety net is gone */
+  }
+}
+
 
 /**
  * Which release is this? A read-only row, deliberately at the END of 账号与安全 — it is a fact about
@@ -239,7 +275,7 @@ function VersionCard(): JSX.Element {
 export function SettingsPage({ onClose, sessionId }: { onClose: () => void; sessionId?: string }): JSX.Element {
   const theme = useTheme();
   const [view, setView] = useState<SettingsView | null>(null);
-  const [draft, setDraft] = useState<Draft | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(() => readStoredDraft());
   const [models, setModels] = useState<Models | null>(null);
   const [modelsErr, setModelsErr] = useState("");
   const [caps, setCaps] = useState<VoiceCaps>(NO_CAPS);
@@ -358,6 +394,10 @@ export function SettingsPage({ onClose, sessionId }: { onClose: () => void; sess
   }, [sessionId]);
 
   useEffect(() => { void load(); }, [load]);
+  // Keep the unsaved voice draft across a surface close (a rail row is navigation) without
+  // making stale values permanent: clean drafts are removed from storage, dirty ones survive
+  // this tab only.
+  useEffect(() => { storeDraft(draft, view); }, [draft, view]);
 
   const dirty = Boolean(view && draft && !sameDraft(draft, draftOf(view)));
 
@@ -736,7 +776,14 @@ export function SettingsPage({ onClose, sessionId }: { onClose: () => void; sess
   };
 
   const field = <K extends keyof Draft>(key: K, value: Draft[K]): void => {
-    setDraft((cur) => (cur ? { ...cur, [key]: value } : cur));
+    setDraft((cur) => {
+      if (!cur) return cur;
+      const next = { ...cur, [key]: value };
+      // Write on the keystroke, not only in the effect: a rail click can unmount this page in
+      // the same frame, and the operator's last character must still be there on reopen.
+      storeDraft(next, view);
+      return next;
+    });
   };
 
   const listening = dict.status === "listening" || dict.status === "requesting" || dict.status === "recording";

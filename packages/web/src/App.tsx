@@ -120,35 +120,48 @@ export function App(): JSX.Element {
   const [memory, setMemory] = useState(false);
   /** Agent工作流面板（2.0）：独立全局主区视图，与会话列表彻底脱钩。 */
   const [workflowOpen, setWorkflowOpen] = useState(false);
+  /** 会话行是「导航」：操作者点侧栏的一条会话，就是明确要看那个会话。所有占住主区的
+   *  全局面（设置 / 记忆 / 拓扑 / 定时 / 工作流 / 手机抽屉）都必须先让开，否则 URL 已经
+   *  切到新会话、画面却还被上一张面盖着。只放在侧栏行的 onClick —— 拓扑内部点会话、
+   *  工作流发起、通知跳转都走 `cockpit.setActive`，那里关面会把正在用的浮窗一起拆掉。 */
+  const closeViews = useCallback((): void => {
+    setSettings(false);
+    setMemory(false);
+    setTopo(false);
+    setTopoWin(null);
+    setCron(false);
+    setWorkflowOpen(false);
+    setDrawer(false);
+  }, []);
   // The speaker menu's 「自定义节拍…」 needs to OPEN settings, and it lives four components deep
   // (App → Main → ChatPane → head). An event beats threading a prop through three layers for one
   // global action — and the menu closes itself on click either way.
   useEffect(() => {
-    const open = (): void => { setSettings(true); setMemory(false); setDrawer(false); };
+    const open = (): void => { closeViews(); setSettings(true); };
     window.addEventListener("hermes-studio:open-settings", open);
     return () => window.removeEventListener("hermes-studio:open-settings", open);
-  }, []);
+  }, [closeViews]);
   // 同一个模式给拓扑面板用：入口按钮在 chat head 里（它拿不到 App 的 state），一条事件最短。
   useEffect(() => {
-    const open = (): void => { setTopo(true); setTopoWin(null); setMemory(false); setDrawer(false); };
+    const open = (): void => { closeViews(); setTopo(true); setTopoWin(null); };
     window.addEventListener("hermes-studio:open-topology", open);
     return () => window.removeEventListener("hermes-studio:open-topology", open);
-  }, []);
+  }, [closeViews]);
   useEffect(() => {
-    const open = (): void => { setCron(true); setTopo(false); setTopoWin(null); setWorkflowOpen(false); setMemory(false); setDrawer(false); };
+    const open = (): void => { closeViews(); setCron(true); };
     window.addEventListener("hermes-studio:open-cron", open);
     return () => window.removeEventListener("hermes-studio:open-cron", open);
-  }, []);
+  }, [closeViews]);
   useEffect(() => {
-    const open = (): void => { setWorkflowOpen(true); setTopo(false); setTopoWin(null); setCron(false); setMemory(false); setDrawer(false); };
+    const open = (): void => { closeViews(); setWorkflowOpen(true); };
     window.addEventListener("hermes-studio:open-workflow", open);
     return () => window.removeEventListener("hermes-studio:open-workflow", open);
-  }, []);
+  }, [closeViews]);
   useEffect(() => {
-    const open = (): void => { setMemory(true); setTopo(false); setTopoWin(null); setCron(false); setWorkflowOpen(false); setDrawer(false); };
+    const open = (): void => { closeViews(); setMemory(true); };
     window.addEventListener("hermes-studio:open-memory", open);
     return () => window.removeEventListener("hermes-studio:open-memory", open);
-  }, []);
+  }, [closeViews]);
 
   // ---- the two side panes, both resizable and both the operator's to size -----------------
   // The clamps are carved out in order — the rail first, the panel against what the rail left —
@@ -211,10 +224,11 @@ export function App(): JSX.Element {
         mode={railMode}
         onNew={() => setModal({})}
         onNewIn={(cwd) => setModal({ cwd })}
-        onSettings={() => { setSettings(true); setMemory(false); setDrawer(false); }}
+        onSettings={() => { closeViews(); setSettings(true); }}
         settingsOpen={settings}
         railWidth={rail.width}
         railHandle={rail.handle}
+        onNavigate={closeViews}
       />
       {memory ? (
         <MemoryPanel onClose={() => setMemory(false)} />
@@ -804,7 +818,7 @@ function SessionMenu({ x, y, trigger, info, cold, archived, unread, canFork, onD
   );
 }
 
-function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWidth, railHandle }: {
+function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWidth, railHandle, onNavigate }: {
   open: boolean;
   /** Wide-screen state of the rail: full list / 60px avatar strip / gone (issue #33). */
   mode: "expanded" | "compact" | "hidden";
@@ -817,6 +831,8 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
    *  CSS variable so the phone drawer's own `width` rule still wins over it. */
   railWidth: number;
   railHandle: JSX.Element;
+  /** A rail row is navigation: App closes the full-area surfaces before the session changes. */
+  onNavigate: () => void;
 }): JSX.Element {
   const { sessions, cold, archived, activeId, conn, net, netError, authInfo } = useSyncExternalStore(cockpit.subscribe, cockpit.getSnapshot);
   // 中文用户改会话名时第一下回车是「选词」(#29)，不是「确认重命名」。
@@ -1396,6 +1412,10 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
                       if (pressFired.current) { pressFired.current = false; e.preventDefault(); return; }
                       if (dragSuppressClick.current) { dragSuppressClick.current = false; e.preventDefault(); return; }
                       if (editing === s.id) return;
+                      // 点侧栏的一条会话＝导航。先把设置/记忆/拓扑/工作流/定时/抽屉让开，
+                      // 再切 activeId；不放在 setActive 里是因为拓扑浮窗自己也走 setActive。
+                      // 同一行也照关：activeId 不变时 React 不会触发 drawer 的 activeId 效应。
+                      onNavigate();
                       // An ARCHIVED row opens for reading: it was put away on purpose, so a plain
                       // click must not quietly undo that (the menu's 「取消归档并恢复」 is the
                       // statement that means it). A cold row in 工作空间 wakes on click, as before.
