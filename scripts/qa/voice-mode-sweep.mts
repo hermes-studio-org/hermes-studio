@@ -48,6 +48,9 @@ console.log("\n[1] 三态：进入 / 每轮 / 退出");
   check(!textOf(steady).includes(VOICE_ENTER_TEXT), "通话中每轮：不重复进入边界（不刷屏）");
   // 表情通道：提示词里没有这一句，模型永远不会写标签，糯米模式的脸就只剩相位音色在动。
   check(textOf(steady).includes("[emo:happy]"), "每轮约束里带上了 [emo:x] 例句（表情通道靠它）");
+  check(/硬性要求/.test(textOf(steady)) && /每一句/.test(textOf(steady)) && /必须/.test(textOf(steady)),
+    "每轮约束把表情写成硬性要求（不是「想表达时」）");
+  check(/不要连着用超过两句/.test(textOf(steady)), "每轮约束要求主动换表情，不能一个值挂到底");
   for (const v of ["happy", "sad", "angry", "surprise", "curious", "shy", "thinking", "neutral"]) {
     check(textOf(steady).includes(v), `每轮约束点名了 emo 值 ${v}`);
   }
