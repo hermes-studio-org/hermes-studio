@@ -47,15 +47,16 @@ brew install node                 # 或者 https://nodejs.org/en/download
 按基座版本各有一个**集成构建的 tag**，自成命名空间：
 
 ```
-studio/<hermes 内部版本>/merge-<YYYYMMDD-HHMM>
+studio/hermes-<上游版本>+build<N>/merge-<YYYYMMDD-HHMM>
 ```
 
 用 tag 而不是分支是刻意的：同名分支（在 `yl-dev/` 下）是工作面、会被重建，而 tag 永不移动 —— 所以钉
-tag。`studio/` 这个前缀也把它和上游自己的 tag（`v0.23.0`、`v0.23.0+canary.*`）分开；最后一段是时间戳，
-可排序，所以「最新」就是一次 `sort -V`。
+tag。`studio/` 这个前缀也把它和上游自己的 tag（`v1.0.3`、`v1.0.3+canary.*`）分开；名字里带上游版本和
+`+build<N>`，一眼能看出基座与第几个 fork 构建。旧的 `studio/vX.Y.Z/...` 把 fork 构建序号写成了像上游版本
+的样子，容易混淆，已停用。`N` 是这一上游基座下的第几个 fork 构建；上游发新版本后重新从 `build1` 起算。最后一段是时间戳，可排序，所以「最新」就是一次 `sort -V`。
 
-**当前集成构建：`studio/v1.0.1/merge-20261212-1105`** —— fork 上最新的那个 tag，基座 Hermes
-`v1.0.0`。它携带结构化的 `statusKind` 状态帧，并对驾驶舱传来的未知 toolset 名打日志；两者都取代了旧构建里靠散文和写死名字猜测的静默行为。
+**当前集成构建：`studio/hermes-1.0.3+build1/merge-20261213-1551`** —— fork 上最新的那个 tag，基座 Hermes
+`v1.0.3`。它携带结构化的 `statusKind` 状态帧，并对驾驶舱传来的未知 toolset 名打日志；两者都取代了旧构建里靠散文和写死名字猜测的静默行为。
 这行只为一眼看个大概，不是权威：下面的 `TAG=$(…)` 每次都会自己解析出最新，觉得这行过期就
 以它为准。
 
@@ -84,7 +85,7 @@ curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
 
 # 2. 最新的集成构建，按 tag 取（写全 refs/tags/：永不歧义）
 TAG=$(git ls-remote --tags --refs https://github.com/LiangYang666/hermes-agent.git \
-      'refs/tags/studio/*' | awk '{print $2}' | sed 's#refs/tags/##' | sort -V | tail -1)
+      'refs/tags/studio/hermes-*' | awk '{print $2}' | sed 's#refs/tags/##' | sort -V | tail -1)
 git clone --depth=1 --branch "$TAG" https://github.com/LiangYang666/hermes-agent.git ~/Project/hermes-agent
 
 # 3. 包一层，让驾驶舱指向这个 wrapper

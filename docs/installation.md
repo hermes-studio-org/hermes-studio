@@ -54,16 +54,18 @@ They live on the ACP branches of the fork
 through one **tag per integration build**, in a namespace of its own:
 
 ```
-studio/<hermes version>/merge-<YYYYMMDD-HHMM>
+studio/hermes-<upstream version>+build<N>/merge-<YYYYMMDD-HHMM>
 ```
 
 A tag and not a branch, on purpose: the branch of the same name (under `yl-dev/`) is the working
 ref and gets rebuilt, while a tag never moves — so pin the tag. The `studio/` prefix also keeps
-ours apart from upstream's own tags (`v0.23.0`, `v0.23.0+canary.*`), and the timestamp in the
-last segment sorts, so "newest" is a `sort -V`.
+ours apart from upstream's own tags (`v1.0.3`, `v1.0.3+canary.*`), while the embedded upstream
+version and `+build<N>` say exactly which baseline and which fork build this is. The old
+`studio/vX.Y.Z/...` format used a fork-build counter that could be mistaken for an upstream
+version, so it is retired. `N` counts fork builds of that upstream baseline; a new upstream release starts again at `build1`. The timestamp in the last segment sorts, so "newest" is a `sort -V`.
 
-**Current integration build: `studio/v1.0.1/merge-20261212-1105`** — the newest tag on the fork,
-built on Hermes `v1.0.0`. It carries structured `statusKind` values on status frames and logs
+**Current integration build: `studio/hermes-1.0.3+build1/merge-20261213-1551`** — the newest tag on the fork,
+built on Hermes `v1.0.3`. It carries structured `statusKind` values on status frames and logs
 unknown toolset names requested by a cockpit; both replace silent prose/name guessing in older builds.
 This line is for orientation only, not the source of truth: the
 `TAG=$(…)` step below resolves the newest one on every run, so read it there if this sentence
@@ -97,7 +99,7 @@ curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
 
 # 2. the newest integration build, as a tag (`refs/tags/` spelled out: never ambiguous)
 TAG=$(git ls-remote --tags --refs https://github.com/LiangYang666/hermes-agent.git \
-      'refs/tags/studio/*' | awk '{print $2}' | sed 's#refs/tags/##' | sort -V | tail -1)
+      'refs/tags/studio/hermes-*' | awk '{print $2}' | sed 's#refs/tags/##' | sort -V | tail -1)
 git clone --depth=1 --branch "$TAG" https://github.com/LiangYang666/hermes-agent.git ~/Project/hermes-agent
 
 # 3. wrap it, and point the cockpit at the wrapper
