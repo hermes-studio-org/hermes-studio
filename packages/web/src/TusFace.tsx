@@ -14,6 +14,7 @@ import {
   AORA_EYE_TOPOLOGIES, aoraEyeFor,
   eyeExtras, eyeOutline, type AoraState,
 } from "./aoraStrokes";
+import { aoraBlinkMsFor, aoraBodyTarget, aoraEyeForAt } from "./aoraMotion";
 import { useEffect, useRef } from "react";
 import type { CallPhase } from "./CallMode";
 import {
@@ -86,8 +87,8 @@ interface Mutable {
   /** 下一次「扫一眼／偏一下」的时刻（只在 listening 里走）。 */
   nextSaccadeAt: number;
   /** 球体（本体）的弹簧状态：半径 + 两个方向的缩放 + 垂直偏移，各自一条弹簧。 */
-  ball: { r: number; sx: number; sy: number; dy: number };
-  ballV: { r: number; sx: number; sy: number; dy: number };
+  ball: { r: number; sx: number; sy: number; dy: number; x: number };
+  ballV: { r: number; sx: number; sy: number; dy: number; x: number };
   /** 球的倾角（度）与角速度 —— 也走弹簧，歪头才有惯性。 */
   ballRot: number;
   ballRotV: number;
@@ -109,8 +110,8 @@ const fresh = (now: number): Mutable => ({
   mood: "idle", moodAt: now, ticks: 0, level: 0, rawLevel: 0,
   toolStatus: "", clip: null, clipAt: 0, clipMs: 0, thinkStage: 0,
   nextSaccadeAt: now + 900,
-  ball: { r: 98, sx: 1, sy: 1, dy: 0 },
-  ballV: { r: 0, sx: 0, sy: 0, dy: 0 },
+  ball: { r: 98, sx: 1, sy: 1, dy: 0, x: 0 },
+  ballV: { r: 0, sx: 0, sy: 0, dy: 0, x: 0 },
   ballRot: 0, ballRotV: 0,
   askingSince: 0, wakeUntil: 0, dots: 0,
 });
@@ -207,11 +208,21 @@ export function TusFace({ phase, activity, substate = "idle", emotion = null, ti
       // ── 生命感：眨眼、走神、犯困 ────────────────────────────────────────────────────
       const busy = p.activity !== "none" || p.phase === "thinking" || p.phase === "speaking";
       if (ms >= st.nextBlinkAt) {
-        st.nextBlinkAt = ms + nextBlinkMs();
-        if (!BLINK_BLOCKED.includes(st.mood)) {
-          st.blinkAt = ms;   // 0.26 s 的闭合/保持/睁开包络从这里往外算
-          // 眨眼自己的球体动作很轻，别打断正在播的切脸/工具 clip。
+        const range = legacyMode ? null : aoraBlinkMsFor(st.mood as AoraState);
+        if (legacyMode) {
+          st.nextBlinkAt = ms + nextBlinkMs();
+          if (!BLINK_BLOCKED.includes(st.mood)) {
+            st.blinkAt = ms;   // 0.26 s 的闭合/保持/睁开包络从这里往外算
+            if (!st.clip) startClip("blink-pop", ms);
+          }
+        } else if (range) {
+          st.nextBlinkAt = ms + range[0] + Math.random() * (range[1] - range[0]);
+          st.blinkAt = ms;
           if (!st.clip) startClip("blink-pop", ms);
+        } else {
+          // aora's sad/sleep/drowsy/powering-down never blink: the eyes are
+          // already the expression. Park the timer instead of re-arming it.
+          st.nextBlinkAt = ms + 30_000;
         }
       }
       if (ms >= st.nextBeatAt) {
@@ -287,6 +298,10 @@ export function TusFace({ phase, activity, substate = "idle", emotion = null, ti
         // 说完之后那 2.4 秒的余温：mood 从 talking 回到 idle/focus 时点亮。
         if (p.phase !== "speaking") st.warmthUntil = ms + WARMTH_MS;
         st.mood = mood;
+        if (!legacyMode) {
+          const bm = aoraBlinkMsFor(mood as AoraState);
+          st.nextBlinkAt = bm ? ms + bm[0] + Math.random() * (bm[1] - bm[0]) : ms + 30_000;
+        }
         if (clip) startClip(clip, ms);
       }
       // 官方 thinking 不是一张脸，是三点的 morph（grok-recipes: thinking → morph "dots"，
@@ -314,6 +329,7 @@ export function TusFace({ phase, activity, substate = "idle", emotion = null, ti
       }
 
       const blink = blinkClosureAt(ms - st.blinkAt);
+      const moodElapsed = Math.max(0, (ms - st.moodAt) / 1000);
       const left = eyeFrame({ mood, right: false, blink, t, level: st.level, expr, sleep: st.sleep, substate: p.substate });
       const right = eyeFrame({ mood, right: true, blink, t, level: st.level, expr, sleep: st.sleep, substate: p.substate });
 
@@ -337,6 +353,21 @@ export function TusFace({ phase, activity, substate = "idle", emotion = null, ti
         sleep: st.sleep,
         substate: p.substate,
       });
+      // aora's per-state body motion: the static pose is the entry frame, the
+      // waves/hops/holds are what make `bouncing` and `playful` move at all.
+      if (!legacyMode) {
+        const motion = aoraBodyTarget(mood as AoraState, {
+          t: Math.max(0, (ms - st.moodAt) / 1000),
+          clock: t,
+        });
+        target = {
+          ...target,
+          x: (target.x ?? 0) + motion.x,
+          sy: target.sy * motion.squash,
+          dy: target.dy + motion.y,
+          rot: target.rot + motion.tilt,
+        };
+      }
       // 正在播的 clip 叠在静止姿态上；播完（或越界）就回到静止值，弹簧负责把最后一下收住。
       if (st.clip) {
         if (ms - st.clipAt >= st.clipMs) st.clip = null;
@@ -371,11 +402,13 @@ export function TusFace({ phase, activity, substate = "idle", emotion = null, ti
         st.ball.sy = sy.x; st.ballV.sy = sy.v;
         const dy = springStep(st.ball.dy, st.ballV.dy, target.dy, dt, 24, 0.62);
         st.ball.dy = dy.x; st.ballV.dy = dy.v;
+        const dx = springStep(st.ball.x, st.ballV.x, target.x ?? 0, dt, 20, 0.6);
+        st.ball.x = dx.x; st.ballV.x = dx.v;
         const rt = springStep(st.ballRot, st.ballRotV, target.rot, dt, 18, 0.5);
         st.ballRot = rt.x; st.ballRotV = rt.v;
       }
       const R = st.ball.r * k;
-      const cx = w / 2;
+      const cx = w / 2 + st.ball.x * k;
       const cy = h / 2 + st.ball.dy * k;
 
       // 呼吸：只在「不紧绷」的脸上升降（2 s 一个来回，±6）。
@@ -497,7 +530,7 @@ export function TusFace({ phase, activity, substate = "idle", emotion = null, ti
         // ---- aora-bot curved strokes, fitted into the SAME projected eye box ----
         // `eyeFrame` still supplies blink/squash/gaze/glow/offset — we only replace
         // the primitive: capsule → a five-number bowed stroke (+ brow / ✕ / star).
-        const render = aoraEyeFor(mood as AoraState);
+        const render = aoraEyeForAt(mood as AoraState, moodElapsed);
         const pair = AORA_EYE_TOPOLOGIES[render.top] ?? AORA_EYE_TOPOLOGIES.dot;
         for (const eye of [left, right]) {
           const side: -1 | 1 = eye === right ? 1 : -1;

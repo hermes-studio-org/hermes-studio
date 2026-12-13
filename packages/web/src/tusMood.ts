@@ -983,6 +983,8 @@ export interface BallFrame {
   sy: number;
   /** 垂直偏移（px，未乘 k）—— 说话时身体轻轻上浮。 */
   dy: number;
+  /** 水平偏移（px，未乘 k）—— aora 的拖拽/玩耍会左右移动身体。 */
+  x?: number;
   /** 整颗球的倾斜（度）。好奇歪头、干活低头都该是"头"在转，不是眼睛各转各的。 */
   rot: number;
 }
