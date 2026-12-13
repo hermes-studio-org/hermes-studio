@@ -2954,6 +2954,12 @@ export class SessionManager {
     s.replaying = false;
     s.info.status = "running";
     this.#updateSession(s);
+    // #106: the identity FILE is the only channel a gateway-owned slot's tool processes have — the
+    // three variables cannot reach them (the turn runs in the resident gateway). Writing it at
+    // spawn/resume only left a hole: a slot that stayed live across a cockpit restart kept no file
+    // until something resumed it, so the agent's first `hermes-studio` call answered `no_identity`.
+    // Refresh here, at the start of every turn, which is strictly before any tool call that turn makes.
+    this.#publishIdentity(s);
     // Timed from the announcement, not from the prompt call: the operator's wait INCLUDES the
     // moment the card lit up. Only the queue-wait above is excluded (that is other turns' time).
     const turnStartedAt = Date.now();

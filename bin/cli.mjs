@@ -49,10 +49,19 @@ const PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."
  *  Both ① and ② are a SESSION identity: they read and dispatch, and they may not touch history (#73). */
 const AGENT_SESSION_MARKERS = ["HERMES_SESSION_CHAT_ID", "HERMES_SESSION_ID", "HERMES_STUDIO_SESSION_ROLE"];
 
+/** Where the cockpit publishes a session's identity as a file (#106). */
+const IDENTITY_DIR = path.join(process.env.HOME ?? "", ".hermes-studio", "cockpit");
+/** How long a TOOL process waits for that file, in ms. The publisher writes it at spawn, at resume and
+ *  at the start of every turn; right after a cockpit restart the write lands a moment after the agent's
+ *  first tool call, which is exactly the gap this covers. `HERMES_STUDIO_IDENTITY_WAIT_MS=0` disables it. */
+const IDENTITY_WAIT_MS = Math.max(0, Number(process.env.HERMES_STUDIO_IDENTITY_WAIT_MS ?? 2000) || 0);
+/** The absolute paths this process actually tried, in order. `no_identity` quotes these verbatim. */
+const IDENTITY_TRIED = [];
+
 const ENV_ENDPOINT = (process.env.HERMES_STUDIO_COCKPIT_ENDPOINT ?? "").replace(/\/+$/, "");
 const ENV_TOKEN = process.env.HERMES_STUDIO_COCKPIT_TOKEN ?? "";
 const ENV_SELF = process.env.HERMES_STUDIO_COCKPIT_SESSION ?? "";
-const FILE_IDENTITY = ENV_TOKEN && ENV_SELF ? null : resolveIdentityFile();
+const FILE_IDENTITY = ENV_TOKEN && ENV_SELF ? null : await resolveIdentityFile();
 const ENDPOINT = ENV_ENDPOINT || FILE_IDENTITY?.endpoint || "";
 const TOKEN = ENV_TOKEN || FILE_IDENTITY?.token || "";
 const SELF = ENV_SELF || FILE_IDENTITY?.session || "";
@@ -243,20 +252,41 @@ function backendRefusal() {
   return "后端配置是操作员的动作，不开放给会话内的 agent；请用 operator 模式在终端执行（HERMES_STUDIO_DATA 指向这个驾驶舱，身份取自 auth.token）。usage: hermes-studio backend list | hermes-studio backend mode <id> <档位|--clear>";
 }
 
-/** The rendezvous the cockpit publishes for gateway-owned runtimes — see `AGENT_SESSION_MARKERS`. */
-function resolveIdentityFile() {
-  const dir = path.join(process.env.HOME ?? "", ".hermes-studio", "cockpit");
-  for (const id of agentSessionIds()) {
-    const file = path.join(dir, `${id}.json`);
-    if (!existsSync(file)) continue;
-    try {
-      const j = JSON.parse(readFileSync(file, "utf8"));
-      if (typeof j?.endpoint === "string" && typeof j?.token === "string" && typeof j?.session === "string") {
-        return { endpoint: j.endpoint.replace(/\/+$/, ""), token: j.token, session: j.session };
-      }
-    } catch { /* half-written or hand-edited: fall through to the next marker */ }
+/** Read ONE candidate file. An identity, or why this path did not give one. */
+function readIdentityCandidate(file) {
+  if (!existsSync(file)) return "missing";
+  try {
+    const j = JSON.parse(readFileSync(file, "utf8"));
+    if (typeof j?.endpoint === "string" && j.endpoint
+      && typeof j?.token === "string" && j.token
+      && typeof j?.session === "string" && j.session) {
+      return { endpoint: j.endpoint.replace(/\/+$/, ""), token: j.token, session: j.session };
+    }
+    return "incomplete";
+  } catch { return "half-written"; }
+}
+
+/** The rendezvous the cockpit publishes for gateway-owned runtimes — see `AGENT_SESSION_MARKERS`.
+ *
+ *  RETRIED, not read-once. The publisher writes this file at spawn, at resume and at the start of every
+ *  turn, all of which happen on the far side of a process boundary: after a cockpit restart a slot can
+ *  be `ready` (and an agent already running its first tool call) a second before the write lands. The
+ *  old single synchronous read turned that gap into `no_identity` for a session that was fine, so a tool
+ *  process waits briefly. A half-written or incomplete file is retried for the same reason — it means
+ *  "not yet", not "wrong". A HUMAN's shell has nothing racing it, so it does not wait. */
+async function resolveIdentityFile() {
+  const files = agentSessionIds().map((id) => path.join(IDENTITY_DIR, `${id}.json`));
+  if (!files.length) return null; // not a tool process: nothing here can name us
+  for (const f of files) IDENTITY_TRIED.push(f);
+  const deadline = Date.now() + (inAgentTurn() ? IDENTITY_WAIT_MS : 0);
+  for (;;) {
+    for (const file of files) {
+      const got = readIdentityCandidate(file);
+      if (typeof got === "object") return got;
+    }
+    if (Date.now() >= deadline) return null;
+    await new Promise((r) => setTimeout(r, 200));
   }
-  return null;
 }
 
 /** Operator mode — a human at a shell, not an agent inside a session.
@@ -291,6 +321,30 @@ function headers(json = false) {
   return h;
 }
 
+/** What `no_identity` tells the caller. It names the files this process REALLY tried (a template path
+ *  told nobody which file was missing), and ends with a next step that can be pasted and run. The old
+ *  wording ended with advice to "keep your own notes", which is not something a caller can act on. */
+function noIdentityMessage() {
+  if (!IDENTITY_TRIED.length) {
+    return "no cockpit to talk to: this process carries none of HERMES_SESSION_CHAT_ID / HERMES_SESSION_ID, "
+      + "so there is no session whose identity could be looked up. Run this from inside an Hermes Studio "
+      + "session, or from a shell with HERMES_STUDIO_DATA pointing at a cockpit whose auth.token you own.";
+  }
+  const first = IDENTITY_TRIED[0];
+  // Quoting matters here: this line is meant to be pasted into a shell as-is. The JS lives in single
+  // quotes (so the shell does not touch it), the path and the keys live in double quotes inside it.
+  const handoff = `eval "$(node -e 'const j=require("${first}");console.log("export `
+    + "HERMES_STUDIO_COCKPIT_ENDPOINT=" + '"' + `+j.endpoint+` + '" ' + "HERMES_STUDIO_COCKPIT_TOKEN=" + '"'
+    + `+j.token+` + '" ' + "HERMES_STUDIO_COCKPIT_SESSION=" + '"' + `+j.session)')"`;
+  return `no cockpit to talk to. Looked for this session's identity file${IDENTITY_WAIT_MS ? ` (waiting up to ${IDENTITY_WAIT_MS}ms for it)` : ""}: `
+    + `${IDENTITY_TRIED.join(", ")}. `
+    + "The cockpit writes that file at spawn, at resume and at the start of every turn — right after a "
+    + "restart it can be a moment behind this process, so rerunning the same command is usually enough. "
+    + `To use the file by hand, run this and then repeat the command: ${handoff} `
+    + "From a plain shell instead: export HERMES_STUDIO_DATA=<the cockpit's data dir, the one holding "
+    + "auth.token> — no session identity is needed there.";
+}
+
 function needAuth() {
   if (!EP || (!TOKEN && !OPERATOR)) {
     // #106: an agent that lost its identity asking for a destructive verb must hear the REAL reason.
@@ -304,10 +358,7 @@ function needAuth() {
     if (verb && (AGENT || inAgentTurn())) {
       fail(destructiveCode(verb), destructiveRefusal(verb));
     }
-    fail(
-      "no_identity",
-      "no cockpit to talk to: either run this inside an Hermes Studio session (the cockpit hands the agent HERMES_STUDIO_COCKPIT_ENDPOINT/_TOKEN/_SESSION, or — on a gateway-owned runtime — publishes them in ~/.hermes-studio/cockpit/<agent-session-id>.json), or from a shell with HERMES_STUDIO_DATA pointing at a cockpit whose auth.token you own. Keep your own notes instead.",
-    );
+    fail("no_identity", noIdentityMessage());
   }
 }
 
