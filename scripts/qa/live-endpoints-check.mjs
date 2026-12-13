@@ -20,7 +20,7 @@
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { createRequire } from "node:module";
 
-const DATA = process.env.DATA ?? "/Users/liang/Workspace/agent-dev-workspace/worktrees/agentus/packages/server/.data";
+const DATA = process.env.DATA ?? "/Users/liang/Workspace/agent-dev-workspace/worktrees/hermes-studio/packages/server/.data";
 const TOKEN = readFileSync(process.env.TOKEN_FILE ?? `${DATA}/auth.token`, "utf8").trim();
 const BASE = process.env.BASE ?? "http://127.0.0.1:8788";
 // "Bearer" is assembled at runtime so the literal `Bearer <value>` shape never appears in this file

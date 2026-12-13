@@ -4,7 +4,7 @@
 #   dev  :8901 — a process that booted the target commit
 # Expected: live → restart YES (stale), dev → no restart (already running the target).
 set -u
-LIVE=/Users/liang/Workspace/agent-dev-workspace/worktrees/agentus
+LIVE=/Users/liang/Workspace/agent-dev-workspace/worktrees/hermes-studio
 TIP=$(git -C "$LIVE" rev-parse --short HEAD)
 
 probe() {

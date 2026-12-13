@@ -135,7 +135,7 @@ lsof -p "$PID" | grep sqlite                           # which store it actually
 Recovery:
 
 ```bash
-cd worktrees/agentus
+cd worktrees/hermes-studio
 env -u HERMES_STUDIO_DATA -u HERMES_STUDIO_BASE -u DEV_LOG_PATH -u DEV_PROMOTE_DETACHED -u DEV_PROMOTE_SELF \
   bash scripts/relaunch.sh --port 8788 --launcher ~/.hermes/cache/agentus/launch.py \
     --launchd ai.hermes.hermes-studio

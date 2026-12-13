@@ -36,7 +36,7 @@ DEV_LOG="${DEV_LOG:-/tmp/agentus-dev.log}"
 DEV_HERMES_HOME="${DEV_HERMES_HOME:-$HOME/.agentslot-test/home}"
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"        # the worktree this script lives in (the DEV tree)
-LIVE="${LIVE_REPO:-$(cd "$HERE/.." && pwd)/agentus}"   # the tree the operator's cockpit runs
+LIVE="${LIVE_REPO:-$(cd "$HERE/.." && pwd)/hermes-studio}"   # the tree the operator's cockpit runs
 LIVE_PORT="${LIVE_PORT:-$(sed -n 's/^HERMES_STUDIO_PORT=\([0-9]*\).*/\1/p' "$HOME/.hermes/cache/agentus/ports.env" 2>/dev/null | head -1)}"
 LIVE_PORT="${LIVE_PORT:-8788}"
 LIVE_LAUNCHER="${HERMES_STUDIO_LAUNCHER:-$HOME/.hermes/cache/agentus/launch.py}"
