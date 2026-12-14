@@ -7,6 +7,16 @@
  *   只有 CLI 探测全失败才回退 `launchctl kickstart -k`（立即中断在跑的回合，代价不同）。
  * - 探测阶段只跑只读 `gateway status`；绝不拿真 restart 去"试哪个能跑"（红线 8）。
  * - 30s 节流：gateway 自己的 ThrottleInterval=30，更密的点击本就无效；同时挡住并发重复点击。
+ *
+ * #140（无 installed service 的部署上，重启会把刚起的 gateway 一起杀掉）三处改动：
+ * - **P0 `--detach`**：manual fallback 下不带这个 flag 时，替换者就是宿主这条 CLI 子进程本身
+ *   （`run_gateway` 的 docstring 明写 foreground、内部不 fork），服务端的超时信号会把它一并带走。
+ *   带上 `--detach` 后替换者走 `start_detached_replacement` → 后台 daemon，宿主带不走它。
+ *   已安装 service 的部署不受影响：`_cmd_restart` 只在 `--all` 分支与 manual fallback 读这个 flag。
+ * - **P1 回执后回读**：CLI 说成功 ≠ 网关真的活了。成功回执之后再读一次 `gateway status`，
+ *   只有**正面证据**（status 明说 not running）才把成功翻成失败；读不出来一律不改判。
+ * - **P2 兜底分平台**：`launchctl` 是 macOS 专属，别的平台上这条兜底根本不存在，
+ *   报成「兜底也失败」会让操作者去查一个不可能成功的命令。
  */
 import { execFile } from "node:child_process";
 import fs from "node:fs";
@@ -24,10 +34,12 @@ export interface GatewayRestartResult {
   pid?: number;
   command?: GatewayCommand;
   /** 429 时给前端区分「在途/节流」，502 时列出试过的候选（不放 traceback）。 */
-  code?: "restart_in_flight" | "cli_failed" | "kickstart_failed";
+  code?: "restart_in_flight" | "cli_failed" | "kickstart_failed" | "verified_down";
   candidates?: string[];
   /** CLI 已被服务端超时信号终止，但输出确认「已受理」：网关会在活跃回合排空后完成切启。 */
   deferred?: boolean;
+  /** #140 P1：成功回执之后回读 `gateway status` 确认网关真的在跑。`undefined` = 没验或验不出。 */
+  verified?: boolean;
 }
 
 export interface CommandResult {
@@ -93,6 +105,21 @@ const FAIL_RE = /Supervisor did not relaunch|did not exit|Failed to restart|gate
 // 「已受理」形状：CLI 在信号发出后、真正切启前打印的排空/延迟提示。只在进程确实被服务端
 // 超时信号杀掉时才采信；普通非零退出仍按失败处理，避免把真实错误里的同形词当成功。
 const ACCEPTED_RE = /(?:restart\s+)?(?:proceeds|deferred|service restart requested|stopping gateway[^\n]*draining in-flight runs|still draining|drain timed out|will\s+(?:be\s+)?(?:complete|finish|apply)|活跃回合[^。\n]*(?:结束|完成|排空))/i;
+
+// 老 Hermes 没有 `--detach`，argparse 会在**做任何事之前**拒掉它。认这个形状就退回不带 flag
+// 重试一次：那次失败发生在 drain 之前，不会多等。
+const NO_FLAG_RE = /unrecognized arguments|no such option|unknown option|invalid choice/i;
+
+// #140 P1 的回读判据。只认 `gateway status` 自己打的两类行：
+//   ✓ Gateway is running (PID: 30816) / ✓ Gateway is supervised by launchd (PID 30816)
+//   ✗ Gateway is not running
+// 认不出来的输出一律当「验不出」，不改判——宁可漏报，不可制造新的假失败。
+const GW_RUNNING_RE = /✓\s*Gateway is (?:running|supervised)[^\n]*/i;
+const GW_DOWN_RE = /✗\s*Gateway is not running/i;
+const STATUS_TIMEOUT_MS = 25_000;
+/** 回读预算：service 重启路径在 CLI 退出前已等过 runtime，这里只是兜住「刚拉起还没就绪」。 */
+const VERIFY_BUDGET_MS = 12_000;
+const VERIFY_INTERVAL_MS = 3_000;
 
 const STOP_FLOOR_S = 60;
 const CRON_RESERVE_S = 10;
@@ -164,6 +191,12 @@ export function createGatewayController(opts: {
   uid?: number;
   throttleMs?: number;
   env?: NodeJS.ProcessEnv;
+  /** #140 P2：兜底是 macOS 专属，按平台决定要不要试 launchctl。QA 可注入。 */
+  platform?: string;
+  /** #140 P1：回读之间的等待。QA 注入空实现以保持快速。 */
+  sleep?: (ms: number) => Promise<void>;
+  verifyBudgetMs?: number;
+  verifyIntervalMs?: number;
 } = {}): GatewayController {
   const run = opts.run ?? defaultRunner;
   const now = opts.now ?? Date.now;
@@ -198,6 +231,35 @@ export function createGatewayController(opts: {
     return p;
   };
   const lastCandidates = new Map<string, string[]>();
+  const platform = opts.platform ?? process.platform;
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const verifyBudgetMs = opts.verifyBudgetMs ?? VERIFY_BUDGET_MS;
+  const verifyIntervalMs = opts.verifyIntervalMs ?? VERIFY_INTERVAL_MS;
+
+  /**
+   * #140 P1：重启回执之后回读网关状态。只有 `down`（status 正面说 not running）才够把成功翻成
+   * 失败；CLI 不可用、或输出里认不出 running/not-running 一律 `unknown`，不改判——宁可漏报，
+   * 不可制造新的假失败。预算内轮询，兜住「service 刚拉起进程、runtime 还没就绪」。
+   */
+  const verifyUp = async (t: CronTarget): Promise<"up" | "down" | "unknown"> => {
+    const cli = cache.get(t.home) ?? (await probeCli(t));
+    if (!cli) return "unknown";
+    const deadline = now() + verifyBudgetMs;
+    let sawDown = false;
+    for (;;) {
+      const r = await run(cli, ["gateway", "status"], {
+        env: { ...env, HERMES_HOME: t.home }, timeout: STATUS_TIMEOUT_MS,
+      });
+      if (r.code === 0) {
+        if (GW_RUNNING_RE.test(r.out)) return "up";
+        if (GW_DOWN_RE.test(r.out)) sawDown = true;
+      }
+      const left = deadline - now();
+      if (left <= 0) break;
+      await sleep(Math.min(verifyIntervalMs, left));
+    }
+    return sawDown ? "down" : "unknown";
+  };
 
   return {
     async probe(t) {
@@ -214,6 +276,17 @@ export function createGatewayController(opts: {
         const cli = await probeCli(t);
         const candidates = lastCandidates.get(t.home) ?? cliCandidates(t);
         if (!cli) {
+          // #140 P2：launchctl 是 macOS 专属。别的平台上这条兜底根本不存在，报成「兜底也失败」
+          // 会让操作者去查一个不可能成功的命令；直接告诉他这个形态需要什么。
+          if (platform !== "darwin") {
+            return {
+              ok: false,
+              code: "kickstart_failed",
+              out: "CLI 探测全失败，且本平台没有 launchctl 兜底重启。请给部署装一个 supervisor"
+                 + "（systemd user unit / launchd），或改用 --external-supervisor 由外部主管负责重启。",
+              candidates,
+            };
+          }
           // 兜底：launchctl 直接拉起，代价是立即中断在跑的回合（UI 文案不预设哪种方式）。
           const kick = `/bin/launchctl kickstart -k gui/${uid}/ai.hermes.gateway`;
           const r = await run("/bin/launchctl", ["kickstart", "-k", `gui/${uid}/ai.hermes.gateway`], {
@@ -228,9 +301,16 @@ export function createGatewayController(opts: {
         // 预确认已经由设置页弹窗给过。CLI 侧活动会话守卫不再二次拦截，但会打印一行
         // 「restart proceeds / 活跃回合排空后完成」的受理提示后才等待网关退出。
         const timeout = restartWaitBudgetMs(t, env) ?? 0; // 0 = CLI 配了无限等待，服务端也不设超时
-        const r = await run(cli, ["gateway", "restart", "--yes"], {
-          env: { ...env, HERMES_HOME: t.home }, timeout,
-        });
+        const runOpts = { env: { ...env, HERMES_HOME: t.home }, timeout };
+        // #140 P0：`--detach` 让无 service 形态下的替换者成为后台 daemon，而不是宿主这条 CLI
+        // 子进程本身——后者会被服务端超时信号一并杀掉，于是「UI 报已受理、实际不可用」。
+        // 老 Hermes 不认这个 flag，argparse 会在做任何事之前拒掉；认那个形状就退回不带 flag 重试。
+        let r = await run(cli, ["gateway", "restart", "--yes", "--detach"], runOpts);
+        let detached = true;
+        if (r.code !== 0 && NO_FLAG_RE.test(r.out)) {
+          r = await run(cli, ["gateway", "restart", "--yes"], runOpts);
+          detached = false;
+        }
         const pidMatch = RUN_RE.exec(r.out);
         // 超时被信号杀掉 + 已受理文案 = 已受理、稍后生效，不是失败（drain 可以远超旧的 90s）。
         // 明确失败文案或普通非零退出仍是失败；受理词单独出现不足以翻案。
@@ -238,7 +318,11 @@ export function createGatewayController(opts: {
           return {
             ok: true,
             deferred: true,
-            out: "已受理：网关会在活跃回合结束后完成切启，无需重复点击；可稍后核对运行状态。",
+            out: detached
+              ? "已受理：网关会在活跃回合结束后完成切启，无需重复点击；可稍后核对运行状态。"
+              : "已受理：网关会在活跃回合结束后完成切启，无需重复点击；可稍后核对运行状态。\n"
+                + "（这个 Hermes 版本不支持 --detach：若稍后网关没回来，请给部署装一个 supervisor"
+                + "（systemd/launchd）或改用 --external-supervisor。）",
             command: "cli",
           };
         }
@@ -246,11 +330,25 @@ export function createGatewayController(opts: {
         if (r.code !== 0 || FAIL_RE.test(r.out)) {
           return { ok: false, out: safeOut(r.out, r.code), code: "cli_failed", command: "cli", candidates };
         }
+        // #140 P1：CLI 说成功 ≠ 网关真的活了。回读一次；只有 status 正面说 not running 才翻成失败。
+        const state = await verifyUp(t);
+        if (state === "down") {
+          return {
+            ok: false,
+            code: "verified_down",
+            command: "cli",
+            candidates,
+            out: "重启命令已成功返回，但回读 gateway status 显示网关并未在运行。请查 gateway 日志确认"
+               + "替换者为何退出；若这个部署没有 supervisor（systemd/launchd），网关退出后不会自动拉起。",
+          };
+        }
         return {
           ok: true,
           out: r.out || "gateway restart: ok",
           pid: pidMatch ? Number(pidMatch[1]) : undefined,
           command: "cli",
+          // 只在回读**正面确认**在跑时才标 true；验不出就不标，免得 false 被读成「验过且没通过」。
+          verified: state === "up" ? true : undefined,
         };
       } finally {
         restarting = false;
