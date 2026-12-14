@@ -21,6 +21,13 @@ const runner = (respond: (cmd: string, args: string[], opts: { timeout: number }
 const statusOk = (cmd: string, args: string[]) =>
   args[0] === "gateway" && args[1] === "status" ? { code: 0, out: "" } : { code: 1, out: "bad args" };
 
+/**
+ * #140 P1 给成功回执加了「回读 gateway status」。生产默认 12s 预算 / 3s 间隔；QA 注入空 sleep
+ * 与零预算，让回读只跑一次、不真等——否则每条成功用例都要多等十几秒。
+ */
+const mkCtl = (opts: Parameters<typeof createGatewayController>[0] = {}) =>
+  createGatewayController({ sleep: async () => {}, verifyBudgetMs: 0, ...opts });
+
 console.log("== Gateway 重启 QA ==");
 
 ok("CLI 候选顺序：显式覆盖 → 后端行 cmd → installs → hermes-dev → PATH", () => {
@@ -37,7 +44,7 @@ ok("CLI 候选顺序：显式覆盖 → 后端行 cmd → installs → hermes-de
   // 显式覆盖指向坏 CLI，后端行 cmd 指向好 CLI —— 验探测会跳过坏的而不是用第一个。
   const savedOverride = process.env.AGENTUS_HERMES_CLI;
   process.env.AGENTUS_HERMES_CLI = "/opt/bad/hermes";
-  const ctl = createGatewayController({
+  const ctl = mkCtl({
     now: () => clock,
     run: runner((cmd, args) => {
       if (args[0] === "gateway" && args[1] === "status") return cmd === "/opt/good/hermes" ? { code: 0, out: "" } : { code: 1, out: "no" };
@@ -52,13 +59,16 @@ ok("CLI 候选顺序：显式覆盖 → 后端行 cmd → installs → hermes-de
     assert.equal(r.command, "cli");
     assert.ok(calls.some((c) => c.cmd === "/opt/good/hermes" && c.args[0] === "gateway" && c.args[1] === "restart"));
   });
-  ok("活会话过 guard：restart 带 --yes（前端已确认过，CLI 不再二次拦截）", () => {
+  ok("活会话过 guard：restart 带 --yes + --detach（#140 P0），且只加在 restart 上", () => {
     const restart = calls.find((c) => c.cmd === "/opt/good/hermes" && c.args[0] === "gateway" && c.args[1] === "restart");
     assert.ok(restart, "restart 调用存在");
     assert.ok(restart!.args.includes("--yes"), `restart 应带 --yes，实际 ${JSON.stringify(restart!.args)}`);
+    // #140 P0：不带 --detach 时，无 service 形态下的替换者就是这条子进程本身，会被超时杀掉。
+    assert.ok(restart!.args.includes("--detach"), `restart 应带 --detach，实际 ${JSON.stringify(restart!.args)}`);
     // 只给 restart 加，不污染只读探测与其它的 gateway 动词。
     const probes = calls.filter((c) => c.args[0] === "gateway" && c.args[1] === "status");
     assert.ok(probes.every((c) => !c.args.includes("--yes")));
+    assert.ok(probes.every((c) => !c.args.includes("--detach")));
   });
   const before = calls.length;
   const r2 = await ctl.restart(t);
@@ -76,8 +86,9 @@ ok("CLI 候选顺序：显式覆盖 → 后端行 cmd → installs → hermes-de
 
 {
   calls.length = 0;
-  const ctl = createGatewayController({
+  const ctl = mkCtl({
     uid: 501,
+    platform: "darwin", // #140 P2：launchctl 兜底只在 macOS 成立，显式钉住以免跟宿主平台耦合
     run: runner((cmd, args) => {
       if (args[0] === "gateway" && args[1] === "status") return { code: 127, out: "not found" };
       if (cmd === "/bin/launchctl") return { code: 0, out: "" };
@@ -101,7 +112,7 @@ ok("CLI 候选顺序：显式覆盖 → 后端行 cmd → installs → hermes-de
 }
 
 for (const bad of ["Supervisor did not relaunch: gateway did not exit", "Error: gateway did not exit in time"]) {
-  const ctl = createGatewayController({
+  const ctl = mkCtl({
     run: runner((cmd, args) => {
       if (args[0] === "gateway" && args[1] === "status") return cmd === "/opt/real/hermes" ? { code: 0, out: "" } : { code: 1, out: "no" };
       return { code: 1, out: bad };
@@ -118,7 +129,7 @@ for (const bad of ["Supervisor did not relaunch: gateway did not exit", "Error: 
 
 {
   // 502 不回显 traceback / 本机路径（审查 nit）。
-  const ctl = createGatewayController({
+  const ctl = mkCtl({
     run: runner((cmd, args) => {
       if (args[0] === "gateway" && args[1] === "status") return cmd === "/opt/real/hermes" ? { code: 0, out: "" } : { code: 1, out: "no" };
       return { code: 1, out: 'Traceback (most recent call last):\n  File "/Users/liang/private/hermes.py", line 9\nRuntimeError: secret path /Users/liang/private\nFailed to restart' };
@@ -138,7 +149,7 @@ for (const bad of ["Supervisor did not relaunch: gateway did not exit", "Error: 
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
   let restartEnters = 0;
-  const ctl = createGatewayController({
+  const ctl = mkCtl({
     now: () => clock,
     run: async (cmd, args) => {
       calls.push({ cmd, args });
@@ -168,7 +179,7 @@ for (const bad of ["Supervisor did not relaunch: gateway did not exit", "Error: 
 
 {
   // N1（审查 minor）：--yes 的 guard banner 在 stdout 首行，未识别失败时 safeOut 不能把它当错误回执。
-  const ctl = createGatewayController({
+  const ctl = mkCtl({
     run: runner((cmd, args) => {
       if (args[0] === "gateway" && args[1] === "status") return cmd === "/opt/real/hermes" ? { code: 0, out: "" } : { code: 1, out: "no" };
       return { code: 1, out: "--yes: restart proceeds (2 live sessions)\nTraceback (most recent call last):\nRuntimeError: permission denied" };
@@ -184,7 +195,7 @@ for (const bad of ["Supervisor did not relaunch: gateway did not exit", "Error: 
 }
 
 {
-  const ctl = createGatewayController({
+  const ctl = mkCtl({
     run: runner((cmd, args) => {
       if (args[0] === "gateway" && args[1] === "status") return cmd === "/opt/real/hermes" ? { code: 0, out: "" } : { code: 1, out: "no" };
       return { code: 0, out: "重启中，请稍候" };
@@ -248,7 +259,7 @@ for (const bad of ["Supervisor did not relaunch: gateway did not exit", "Error: 
     assert.ok(expected > 90_000);
   });
   let seenTimeout = 0;
-  const ctl = createGatewayController({
+  const ctl = mkCtl({
     env,
     run: runner((cmd, args, opts) => {
       if (args[0] === "gateway" && args[1] === "status") return { code: 0, out: "" };
@@ -263,7 +274,7 @@ for (const bad of ["Supervisor did not relaunch: gateway did not exit", "Error: 
 
 {
   // 已受理形状 + 被信号杀掉 → 已受理/稍后生效，不是失败。
-  const ctl = createGatewayController({
+  const ctl = mkCtl({
     run: runner((cmd, args) => {
       if (args[0] === "gateway" && args[1] === "status") return { code: 0, out: "" };
       return { code: 1, out: "⚠ restart proceeds: 活跃回合排空后完成", timedOut: true };
@@ -279,7 +290,7 @@ for (const bad of ["Supervisor did not relaunch: gateway did not exit", "Error: 
 
 {
   // 真实 CLI 排空横幅（不含守卫横幅）同样算已受理。
-  const ctl = createGatewayController({
+  const ctl = mkCtl({
     run: runner((_cmd, args) => {
       if (args[0] === "gateway" && args[1] === "status") return { code: 0, out: "" };
       return { code: 1, out: "→ Stopping gateway (PID 81882) — draining in-flight runs (up to 1800s)...", timedOut: true };
@@ -294,7 +305,7 @@ for (const bad of ["Supervisor did not relaunch: gateway did not exit", "Error: 
 
 {
   // 普通非零退出（无已受理、无信号杀）仍必须失败。
-  const ctl = createGatewayController({
+  const ctl = mkCtl({
     run: runner((cmd, args) => {
       if (args[0] === "gateway" && args[1] === "status") return { code: 0, out: "" };
       return { code: 1, out: "RuntimeError: permission denied" };
@@ -310,7 +321,7 @@ for (const bad of ["Supervisor did not relaunch: gateway did not exit", "Error: 
 
 {
   // 超时 + 明确失败文案不能被「已受理」词翻案。
-  const ctl = createGatewayController({
+  const ctl = mkCtl({
     run: runner((cmd, args) => {
       if (args[0] === "gateway" && args[1] === "status") return { code: 0, out: "" };
       return { code: 1, out: "restart proceeds; Supervisor did not relaunch: gateway did not exit", timedOut: true };
@@ -320,6 +331,129 @@ for (const bad of ["Supervisor did not relaunch: gateway did not exit", "Error: 
   ok("超时且明确失败 → 仍回失败，不被受理词翻案", () => {
     assert.equal(r.ok, false);
     assert.equal(r.code, "cli_failed");
+  });
+}
+
+// ---- #140：无 installed service 形态下的重启路径 -----------------------------------------------
+
+{
+  // 老 Hermes 不认 --detach，argparse 在做任何事前拒掉 → 退回不带 flag 重试一次。
+  calls.length = 0;
+  const ctl = mkCtl({
+    run: runner((cmd, args) => {
+      if (args[0] === "gateway" && args[1] === "status") return { code: 0, out: "" };
+      if (args.includes("--detach")) return { code: 2, out: "usage: gateway restart ... error: unrecognized arguments: --detach" };
+      return { code: 0, out: "✓ Gateway relaunched by its supervisor (PID 99)" };
+    }),
+  });
+  const r = await ctl.restart(target("/tmp/gw-noflag", "/opt/real/hermes"));
+  ok("老 Hermes 拒 --detach → 退回不带 flag 重试并成功", () => {
+    assert.equal(r.ok, true);
+    assert.equal(r.pid, 99);
+    const withFlag = calls.filter((c) => c.args[0] === "gateway" && c.args[1] === "restart" && c.args.includes("--detach"));
+    const without = calls.filter((c) => c.args[0] === "gateway" && c.args[1] === "restart" && !c.args.includes("--detach"));
+    assert.equal(withFlag.length, 1);
+    assert.equal(without.length, 1);
+  });
+}
+
+{
+  // #140 P1：CLI 说成功，但回读 status 正面说没跑 → 必须报失败，不能报「已优雅重启」。
+  const ctl = mkCtl({
+    run: runner((cmd, args) => {
+      if (args[0] === "gateway" && args[1] === "status") {
+        return cmd === "/opt/real/hermes" ? { code: 0, out: "✗ Gateway is not running" } : { code: 1, out: "no" };
+      }
+      return { code: 0, out: "✓ Gateway relaunched by its supervisor (PID 1234)" };
+    }),
+  });
+  const r = await ctl.restart(target("/tmp/gw-verified-down", "/opt/real/hermes"));
+  ok("回执成功但回读说网关没跑 → ok:false / verified_down（不再静默）", () => {
+    assert.equal(r.ok, false);
+    assert.equal(r.code, "verified_down");
+    assert.match(r.out, /并未在运行/);
+  });
+}
+
+{
+  const ctl = mkCtl({
+    run: runner((cmd, args) => {
+      if (args[0] === "gateway" && args[1] === "status") {
+        return cmd === "/opt/real/hermes"
+          ? { code: 0, out: "✓ Gateway is supervised by launchd (PID 30816)" } : { code: 1, out: "no" };
+      }
+      return { code: 0, out: "✓ Gateway relaunched by its supervisor (PID 1234)" };
+    }),
+  });
+  const r = await ctl.restart(target("/tmp/gw-verified-up", "/opt/real/hermes"));
+  ok("回读确认在跑 → ok:true 且 verified:true", () => {
+    assert.equal(r.ok, true);
+    assert.equal(r.verified, true);
+  });
+}
+
+{
+  // 回读认不出来时不改判：宁可漏报，不可制造新的假失败。
+  const ctl = mkCtl({
+    run: runner((cmd, args) => {
+      if (args[0] === "gateway" && args[1] === "status") return cmd === "/opt/real/hermes" ? { code: 0, out: "" } : { code: 1, out: "no" };
+      return { code: 0, out: "重启中，请稍候" };
+    }),
+  });
+  const r = await ctl.restart(target("/tmp/gw-verify-unknown", "/opt/real/hermes"));
+  ok("回读认不出状态 → 仍按成功回执，verified 不编造", () => {
+    assert.equal(r.ok, true);
+    assert.equal(r.verified, undefined);
+  });
+}
+
+{
+  // 已受理路径不做回读改判：drain 期间网关本来就不在跑，回读只会制造假失败。
+  const ctl = mkCtl({
+    run: runner((_cmd, args) => {
+      if (args[0] === "gateway" && args[1] === "status") return { code: 0, out: "✗ Gateway is not running" };
+      return { code: 1, out: "⚠ restart proceeds: 活跃回合排空后完成", timedOut: true };
+    }),
+  });
+  const r = await ctl.restart(target("/tmp/gw-deferred-not-verified"));
+  ok("已受理路径不被回读翻案（drain 期间本来就没在跑）", () => {
+    assert.equal(r.ok, true);
+    assert.equal(r.deferred, true);
+    assert.notEqual(r.code, "verified_down");
+  });
+}
+
+{
+  // 不支持 --detach 时，「已受理」要附一句可行动的补救，而不是让人干等。
+  const ctl = mkCtl({
+    run: runner((_cmd, args) => {
+      if (args[0] === "gateway" && args[1] === "status") return { code: 0, out: "" };
+      if (args.includes("--detach")) return { code: 2, out: "error: unrecognized arguments: --detach" };
+      return { code: 1, out: "⚠ restart proceeds: 活跃回合排空后完成", timedOut: true };
+    }),
+  });
+  const r = await ctl.restart(target("/tmp/gw-deferred-noflag"));
+  ok("不支持 --detach 时的「已受理」附可行动补救", () => {
+    assert.equal(r.ok, true);
+    assert.equal(r.deferred, true);
+    assert.match(r.out, /supervisor|--external-supervisor/);
+  });
+}
+
+{
+  // #140 P2：Linux 上没有 launchctl，别把「不存在」报成「兜底也失败」。
+  calls.length = 0;
+  const ctl = mkCtl({
+    uid: 1000,
+    platform: "linux",
+    run: runner(() => ({ code: 127, out: "not found" })),
+  });
+  const r = await ctl.restart(target("/tmp/gw-linux-nocli"));
+  ok("非 macOS 且 CLI 全失败 → 说清本平台无兜底，且不碰 launchctl", () => {
+    assert.equal(r.ok, false);
+    assert.equal(r.code, "kickstart_failed");
+    assert.match(r.out, /没有 launchctl 兜底/);
+    assert.ok(!calls.some((c) => c.cmd === "/bin/launchctl"));
   });
 }
 
