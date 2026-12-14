@@ -137,6 +137,7 @@
     "stream-tokens": "tsx scripts/qa/stream-tokens.mts",
     "main-bot-sweep": "node scripts/qa/main-bot-sweep.mjs",
     "main-bot-preset": "tsx scripts/qa/main-bot-preset.mts",
+    "agent-env-plugin": "tsx scripts/qa/agent-env-plugin.mts",
     "image-lightbox-sweep": "node scripts/qa/image-lightbox-dom.mjs",
     "topology-units": "tsx scripts/qa/topology-units.mts",
     "topology-edges": "tsx scripts/qa/topology-edges.mts",

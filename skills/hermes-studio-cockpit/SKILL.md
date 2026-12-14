@@ -3,7 +3,7 @@ name: hermes-studio-cockpit
 description: "Use when you need to see other sessions in the Hermes Studio cockpit — their state, transcript, plan, approvals or settings — or to hand work to one of them, drive Agent工作流, manage ASR voice hotwords, create or manage a workspace (layout, code worktrees, stale worktree cleanup), or find where a Studio setting lives. Backend defaults and gateway restart are operator-only. Runs as a CLI; read this index before your first call."
 author: Hermes Studio
 license: MIT
-version: 1.5.1
+version: 1.6.0
 platforms: [macos, linux]
 metadata:
   hermes:
@@ -21,13 +21,20 @@ This file is the index. Load a reference only when its topic is what you need.
 ## First call
 
 ```bash
-[ -n "$HERMES_STUDIO_COCKPIT_BIN" ] && echo "yes: $HERMES_STUDIO_COCKPIT_BIN"
-"$HERMES_STUDIO_COCKPIT_BIN" capabilities
+CLI="${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}"
+[ -x "$CLI" ] || { echo "no cockpit CLI at $CLI — are you inside a Hermes Studio session?"; exit 1; }
+"$CLI" capabilities
 ```
 
-If the variable is empty you are not in a cockpit session (plain terminal, cron, another
-agent's sub-shell): this skill does not apply. Do not guess the port or assemble a token by
-hand — the cockpit issues them to the agents it spawns.
+`STUDIO_COCKPIT_BIN` is the cockpit CLI path Studio injects **per session** — including into a
+gateway-owned session's own tool children (#139), which is what used to leave it empty. When it is
+empty, the fallback is `~/.hermes-studio/bin/hermes-studio`: a wrapper Studio writes at boot that
+execs the tree this install runs from. It is the same path on every install no matter where the
+package lives, which is why the docs are allowed to spell it.
+
+If **both** are empty you are not in a Hermes Studio session at all (plain terminal, cron, another
+agent's sub-shell): this skill does not apply. Do not guess the port or assemble a token by hand —
+the cockpit issues them to the agents it spawns.
 
 `capabilities` is the contract. If it disagrees with any reference, `capabilities` is right.
 
@@ -47,8 +54,8 @@ Load one with `skill_view("hermes-studio-cockpit", "references/<name>.md")`.
 Two small read-only commands live at the top level:
 
 ```bash
-"$HERMES_STUDIO_COCKPIT_BIN" skill [--path]            # this document
-"$HERMES_STUDIO_COCKPIT_BIN" main-bot preset [--diff]  # official preset; --diff compares <data>/main-bot/AGENTS.md
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" skill [--path]            # this document
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" main-bot preset [--diff]  # official preset; --diff compares <data>/main-bot/AGENTS.md
 ```
 
 ## Rules that apply everywhere
@@ -59,7 +66,7 @@ Two small read-only commands live at the top level:
   completion notice or ask the operator before interrupting work in flight.
 - **`target_cold` needs an explicit wake.** Use `--wake` or `session wake <id>`; waking costs a
   process, so it is not automatic.
-- **Never print the token.** `$HERMES_STUDIO_COCKPIT_TOKEN` and `$HERMES_STUDIO_COCKPIT_BIN`
+- **Never print the token.** `$STUDIO_COCKPIT_TOKEN` (and its legacy `$HERMES_STUDIO_COCKPIT_TOKEN`)
   must not appear in messages, files, plans, or shell history.
 - **Main Bot directs; it does not edit the repo.** The one exception is creating a **new**
   workspace at the operator's explicit request (`references/workspace.md`); existing repos and

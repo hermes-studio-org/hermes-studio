@@ -76,8 +76,10 @@ Commands (client side — agent verbs use the cockpit identity; OPERATOR ONLY on
   hermes-studio capabilities                 the CLI's contract, self-describing
   hermes-studio skill [--path]               the CLI's manual, as shipped in the package
 
-  Inside a session they are called as:  "$HERMES_STUDIO_COCKPIT_BIN" session list
+  Inside a session they are called as:  "$STUDIO_COCKPIT_BIN" session list
   The cockpit hands that path (this very file) plus endpoint/token/session in the environment.
+  When STUDIO_COCKPIT_BIN is unset — a gateway that has not picked the Studio plugin up yet —
+  use ~/.hermes-studio/bin/hermes-studio, the wrapper Studio writes at boot.
 
 The server reads more environment variables than these (agent backends, auth,
 speech). They are listed in the README, and the boot log prints the ones in play.

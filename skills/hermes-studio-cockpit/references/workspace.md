@@ -127,7 +127,7 @@ worktrees/
 用户已经在这个工作空间里时，直接说「刷新左栏就能看到」。否则用 cockpit CLI 建一个：
 
 ```bash
-"$HERMES_STUDIO_COCKPIT_BIN" session create <workspace-root> --title "<会话名>"
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" session create <workspace-root> --title "<会话名>"
 ```
 
 刚创建完的会话可能还在 `starting`，等它变成 `ready` 再让用户发消息。

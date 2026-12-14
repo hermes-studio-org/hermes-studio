@@ -16,7 +16,7 @@ import { routeForModel, type SpeechRoute } from "./speech/route.js";
 import { createGatewayController } from "./gateway.js";
 import { readIncidents, readJobs, readRuns, isCronVerb, runCronVerb, type CronTarget } from "./cron/jobs.js";
 import { exportFilename, renderJson, renderMarkdown, type ExportSessionHeader } from "./store/export.js";
-import { IMAGE_UNSUPPORTED, SURFACE_UNSUPPORTED, SessionManager, SessionUnavailable, briefOf, MAIN_BOT_AGENTS_MD, MAIN_BOT_PRESET_DATE, MAIN_BOT_PRESET_VERSION } from "./acp/session-manager.js";
+import { IMAGE_UNSUPPORTED, SURFACE_UNSUPPORTED, SessionManager, SessionUnavailable, briefOf, COCKPIT_BIN, MAIN_BOT_AGENTS_MD, MAIN_BOT_PRESET_DATE, MAIN_BOT_PRESET_VERSION } from "./acp/session-manager.js";
 import { unifiedDiff } from "./cockpit/preset-diff.js";
 import { describeAcpError, explainAcpError } from "./acp/errors.js";
 import { dispatchSurface } from "./acp/surface.js";
@@ -34,6 +34,7 @@ import { diskFileName, maxUploadBytes, parseMultipart, safeUploadName, uploadDir
 import { acquireInstanceLock, humanAge } from "./instance-lock.js";
 import { repairMisTieredTitles } from "./title-repair.js";
 import { sweepStaleIdentities } from "./cockpit/identity-file.js";
+import { AGENT_ENV_PLUGIN_ID, ensureCliWrapper, installAgentEnvPlugin } from "./cockpit/agent-env.js";
 import { createFrameGate } from "./ws-order.js";
 import * as ide from "./ide/proxy.js";
 import { terms } from "./term.js";
@@ -270,6 +271,35 @@ try {
 // this process did not write is already worthless — a cheap sweep keeps a home from filling up with
 // credentials that only ever answer 401.
 sweepStaleIdentities();
+// #139: the identity channel has to reach a gateway-owned session's TOOL children as well, and the
+// only per-session channel that exists there is a Hermes plugin (`ctx.register_session_env`, whose
+// resolver runs in the gateway at spawn). Install it and make sure it is enabled. Both steps are
+// idempotent and best effort: a home we cannot write leaves the cockpit exactly where it was, and
+// the documented `~/.hermes-studio/bin/hermes-studio` fallback still resolves — the pre-#139 state,
+// not a failed boot. `HERMES_STUDIO_AGENT_ENV_PLUGIN=0` turns the whole thing off.
+if ((process.env.HERMES_STUDIO_AGENT_ENV_PLUGIN ?? "1") !== "0") {
+  try {
+    const plug = installAgentEnvPlugin(HERMES_DEFAULT_HOME);
+    const wrap = ensureCliWrapper(COCKPIT_BIN);
+    console.log("[hermes-studio] #139 agent env: " + [
+      plug.present ? (plug.changed ? "plugin installed" : "plugin current")
+        : `plugin NOT installed${plug.reason ? ` (${plug.reason})` : ""}`,
+      plug.enabled ? "enabled"
+        : plug.enableAttempted ? `enable FAILED${plug.reason ? ` (${plug.reason})` : ""}` : "not enabled",
+      wrap.written ? "cli wrapper written" : "cli wrapper current",
+    ].join(", "));
+    // A launcher-managed Hermes refuses `plugins enable` from inside its own venv, so on those boxes
+    // the one step Studio cannot do for you is the one step that matters. Say it once, plainly, with
+    // the command — the wrapper above already keeps every documented command working meanwhile.
+    if (plug.present && !plug.enabled) {
+      console.warn("[hermes-studio] #139: 插件已就位但没启用。跑一次（要在 launcher 外面跑的 Hermes 里）："
+        + `HERMES_HOME=${HERMES_DEFAULT_HOME} hermes plugins enable ${AGENT_ENV_PLUGIN_ID}，`
+        + "然后重启 gateway。没启用之前会话里走的是 ~/.hermes-studio/bin/hermes-studio 兜底。");
+    }
+  } catch (e) {
+    console.warn(`[hermes-studio] #139 agent env skipped: ${e instanceof Error ? e.message : e}`);
+  }
+}
 // Boot sweep (M6.1): one cheap, side-effect-free pass (does the command resolve?) behind the
 // first tick, so the list never opens with every row "unchecked". It deliberately does NOT
 // spawn anything: a real check belongs to 探测 (kind=manual) and, for proof, to a session
