@@ -84,7 +84,9 @@ import { busyTurnEta, isStaleTurnLease, waitWords } from "./turn-busy.js";
 // second command to install, and `hermes-studio cockpit <command>` is the only spelling anywhere. (The
 // implementation is `bin/cockpit.mjs`, but that file is the subcommand, not a product name: agents
 // never see it, so it must not become a second thing users have to learn.)
-const COCKPIT_BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../../bin/hermes-studio.mjs");
+// Exported so the boot-time agent-env install (#139) can point its wrapper at the same file the
+// preset hands the agent — one spelling, resolved once.
+export const COCKPIT_BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../../bin/hermes-studio.mjs");
 
 // #40: a git checkout keeps `bin/hermes-studio.mjs` at mode 100644 (the blob has no exec bit), so the very
 // first thing an agent does with the path we hand it — `$HERMES_STUDIO_COCKPIT_BIN session list` — dies with
@@ -477,7 +479,7 @@ export interface CompletionBlock {
 const MAIN_BOT_TITLE = "Main Bot";
 
 /** Stamped into `hermes-studio main-bot preset` so a reader knows WHICH shipped default they have. */
-export const MAIN_BOT_PRESET_VERSION = "0.49.8";
+export const MAIN_BOT_PRESET_VERSION = "0.49.9";
 export const MAIN_BOT_PRESET_DATE = "2026-12-14";
 
 /** The 0.47.0 default. Kept as an array of exact lines so the operator's approved copy is not
@@ -540,21 +542,52 @@ export const MAIN_BOT_AGENTS_MD_V3 = [
   "",
 ].join("\n");
 
-/** The 0.49.8 default: the 0.47.0 contract plus one short workspace entry point. The detailed
- *  procedure belongs in the bundled `hermes-studio-cockpit` skill, not in this brief. */
-export const MAIN_BOT_AGENTS_MD = MAIN_BOT_AGENTS_MD_V3.replace(
+/** The workspace entry point 0.49.8 added. One section, reused by every brief that ships it. */
+const WORKSPACE_SECTION = [
+  "## 工作空间",
+  "",
+  "用户要创建工作空间、整理目录或清理旧 worktree 时，按内置 `hermes-studio-cockpit` skill 的",
+  "`references/workspace.md` 做——细节以那份 skill 为准，这里只留入口。",
+  "",
+  "创建完工作空间后，要在该目录发起一个会话，它才会出现在 Studio 里；只建目录不建会话，用户看不到。",
+  "",
   "## 能做什么",
-  [
-    "## 工作空间",
-    "",
-    "用户要创建工作空间、整理目录或清理旧 worktree 时，按内置 `hermes-studio-cockpit` skill 的",
-    "`references/workspace.md` 做——细节以那份 skill 为准，这里只留入口。",
-    "",
-    "创建完工作空间后，要在该目录发起一个会话，它才会出现在 Studio 里；只建目录不建会话，用户看不到。",
-    "",
-    "## 能做什么",
-  ].join("\n"),
-);
+].join("\n");
+
+/** The 0.49.8 default, frozen: the 0.47.0 contract plus the workspace entry point. Kept as an exact
+ *  string so an untouched copy can still be upgraded — and because 0.49.8 shipped THIS composed
+ *  text, not `MAIN_BOT_AGENTS_MD_V3`, an upgrade check that only knew V3 would never match a real
+ *  0.49.8 install and would silently leave it on the old brief. */
+export const MAIN_BOT_AGENTS_MD_0498 = MAIN_BOT_AGENTS_MD_V3.replace("## 能做什么", WORKSPACE_SECTION);
+
+/**
+ * #139: the CLI entry point, spelled so it resolves in every runtime.
+ *
+ * Two channels carry the identity and they do not agree. The in-process backend emits
+ * `STUDIO_COCKPIT_BIN` (and the legacy `HERMES_STUDIO_COCKPIT_BIN`); a gateway-owned session gets
+ * `STUDIO_COCKPIT_BIN` from the Studio plugin, and NOTHING when the gateway has not picked that
+ * plugin up yet — which is exactly the state that made the first command in the brief expand to
+ * `"" session list`. So the brief no longer teaches a bare variable: it teaches a form that falls
+ * back to the fixed `~/.hermes-studio/bin/hermes-studio` wrapper Studio writes at boot, a path that
+ * is the same on every install regardless of where the package lives.
+ */
+const CLI_ENTRY = '"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}"';
+const CLI_ENTRY_NOTE = "命令入口里的 `$STUDIO_COCKPIT_BIN` 由 Studio 按会话注入；取不到时会退回 "
+  + "`~/.hermes-studio/bin/hermes-studio`（Studio 启动时写的固定入口，与安装位置无关）。"
+  + "两个都不是空的——真的是空说明你不在 Studio 会话里，别猜，直接问操作者。";
+
+export const MAIN_BOT_AGENTS_MD_V4 = MAIN_BOT_AGENTS_MD_V3
+  .replace(
+    '- 看谁在干活：`"$HERMES_STUDIO_COCKPIT_BIN" session list`',
+    `- 看谁在干活：\`${CLI_ENTRY} session list\``,
+  )
+  .replace(
+    '- 更多命令用 `"$HERMES_STUDIO_COCKPIT_BIN" --help`，不要凭印象编参数。',
+    [`- 更多命令用 \`${CLI_ENTRY} --help\`，不要凭印象编参数。`, "", CLI_ENTRY_NOTE].join("\n"),
+  );
+
+/** The 0.49.9 default: 0.49.8 plus a cockpit CLI entry point that cannot expand to nothing. */
+export const MAIN_BOT_AGENTS_MD = MAIN_BOT_AGENTS_MD_V4.replace("## 能做什么", WORKSPACE_SECTION);
 
 /** The brief shipped in 0.46.x (the four-section, 29-line copy). Kept ONLY so an untouched copy can
  *  be upgraded — a file the operator has edited never matches this string and is never rewritten. */
@@ -592,6 +625,7 @@ export const MAIN_BOT_AGENTS_MD_V2 = `# Main Bot
 export function mainBotBriefUpgrade(current: string): string | null {
   return current === MAIN_BOT_AGENTS_MD_V1 || current === MAIN_BOT_AGENTS_MD_V2
     || current === MAIN_BOT_AGENTS_MD_V3
+    || current === MAIN_BOT_AGENTS_MD_0498
     ? MAIN_BOT_AGENTS_MD
     : null;
 }
@@ -4010,6 +4044,13 @@ export class SessionManager {
       HERMES_STUDIO_COCKPIT_TOKEN: token,
       HERMES_STUDIO_COCKPIT_SESSION: sessionId,
       HERMES_STUDIO_COCKPIT_BIN: COCKPIT_BIN,
+      // #139: the same four under the name the plugin delivers (`register_session_env` refuses
+      // `HERMES_*`, so the gateway-owned channel can only ever carry these). Emitted together so a
+      // session's tool child sees one spelling whichever backend spawned it; the CLI reads both.
+      STUDIO_COCKPIT_ENDPOINT: cockpitEndpoint(),
+      STUDIO_COCKPIT_TOKEN: token,
+      STUDIO_COCKPIT_SESSION: sessionId,
+      STUDIO_COCKPIT_BIN: COCKPIT_BIN,
       HINDSIGHT_RECALL_ITEM_CHARS: String(agent.recallItemChars || AGENT_DEFAULT.recallItemChars),
       HINDSIGHT_RECALL_TOTAL_CHARS: String(agent.recallTotalChars || AGENT_DEFAULT.recallTotalChars),
     };
@@ -4327,8 +4368,9 @@ export class SessionManager {
     body.push(
       "",
       `本驾驶舱可用 \`"${COCKPIT_BIN}" session list\`（其它会话状态/消息/计划；先 capabilities，全文 skill）。` +
-        "`$HERMES_STUDIO_COCKPIT_BIN` 与它同值；共享 gateway 里跑的运行时（0.23+）环境是 gateway 的、不是这个会话的，" +
-        "那里拿不到这个变量，就直接用上面这个绝对路径 —— 身份从 ~/.hermes-studio/cockpit 下按会话号取。",
+        "`$STUDIO_COCKPIT_BIN` 与它同值：Studio 装的插件把它按会话注入到**这个会话自己的**工具子进程（#139），" +
+        "所以共享 gateway 不再意味着拿不到。真是空的，说明那个 gateway 还没加载插件——" +
+        "直接用上面这个绝对路径（或 `~/.hermes-studio/bin/hermes-studio`），身份从 ~/.hermes-studio/cockpit 下按会话号取。",
     );
 
     return {

@@ -58,9 +58,16 @@ const IDENTITY_WAIT_MS = Math.max(0, Number(process.env.HERMES_STUDIO_IDENTITY_W
 /** The absolute paths this process actually tried, in order. `no_identity` quotes these verbatim. */
 const IDENTITY_TRIED = [];
 
-const ENV_ENDPOINT = (process.env.HERMES_STUDIO_COCKPIT_ENDPOINT ?? "").replace(/\/+$/, "");
-const ENV_TOKEN = process.env.HERMES_STUDIO_COCKPIT_TOKEN ?? "";
-const ENV_SELF = process.env.HERMES_STUDIO_COCKPIT_SESSION ?? "";
+// #139: two names for the same four values, because the two channels that carry them have different
+// rules. The in-process env channel emits both; the gateway-owned channel can only ever carry
+// `STUDIO_COCKPIT_*` (`register_session_env` rejects `HERMES_*` — that namespace is core's). Read the
+// new name first and keep the old one working, so a preset written before this change, or an env line
+// a human copied out of an older message, still authenticates.
+const envPair = (name, legacy) =>
+  (process.env[name] ?? "").trim() || (process.env[legacy] ?? "").trim();
+const ENV_ENDPOINT = envPair("STUDIO_COCKPIT_ENDPOINT", "HERMES_STUDIO_COCKPIT_ENDPOINT").replace(/\/+$/, "");
+const ENV_TOKEN = envPair("STUDIO_COCKPIT_TOKEN", "HERMES_STUDIO_COCKPIT_TOKEN");
+const ENV_SELF = envPair("STUDIO_COCKPIT_SESSION", "HERMES_STUDIO_COCKPIT_SESSION");
 const FILE_IDENTITY = ENV_TOKEN && ENV_SELF ? null : await resolveIdentityFile();
 const ENDPOINT = ENV_ENDPOINT || FILE_IDENTITY?.endpoint || "";
 const TOKEN = ENV_TOKEN || FILE_IDENTITY?.token || "";
@@ -706,6 +713,17 @@ if (cmd === "capabilities") {
       process.exit(0);
     }
     if (data.diff) process.stdout.write(data.diff.endsWith("\n") ? data.diff : `${data.diff}\n`);
+    // #139: an operator-edited copy is never rewritten — that is the point — so a copy that still
+    // spells the old variable would keep teaching a command that expands to nothing in a
+    // gateway-owned session. Point it out here, once, and leave the merge to the operator/Main Bot:
+    // this command stays read-only.
+    if (data.current && data.current.includes("HERMES_STUDIO_COCKPIT_BIN")) {
+      process.stderr.write(
+        "提示：" + data.currentPath + " 里还写着旧变量名 $HERMES_STUDIO_COCKPIT_BIN。"
+        + "0.49.9 起预设用 \"" + "${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}\""
+        + "（共享 gateway 里旧名取不到值，见 issue #139）。本命令不会替你改文件——照上面的 diff 自己合进去。\n",
+      );
+    }
     process.exit(0);
   }
   process.stdout.write(`# Hermes Studio 官方 Main Bot 预设\n# 版本: ${data.version}\n# 日期: ${data.date}\n\n${data.preset}`);

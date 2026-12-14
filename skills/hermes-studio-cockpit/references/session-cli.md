@@ -1,16 +1,16 @@
 # Session CLI
 
-All calls are `"$HERMES_STUDIO_COCKPIT_BIN" session <verb>`, with the session id as a plain
+All calls are `"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" session <verb>`, with the session id as a plain
 positional argument.
 
 ```bash
-"$HERMES_STUDIO_COCKPIT_BIN" session list [flags]
-"$HERMES_STUDIO_COCKPIT_BIN" session show <id>
-"$HERMES_STUDIO_COCKPIT_BIN" session messages <id> [--tail N]
-"$HERMES_STUDIO_COCKPIT_BIN" session plan <id>
-"$HERMES_STUDIO_COCKPIT_BIN" session model <id> [<provider/model>] [--remember]
-"$HERMES_STUDIO_COCKPIT_BIN" session context-window <id> [--256k|--512k|--1m|--auto]
-"$HERMES_STUDIO_COCKPIT_BIN" session rename <id> "…name…" | --auto
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" session list [flags]
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" session show <id>
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" session messages <id> [--tail N]
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" session plan <id>
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" session model <id> [<provider/model>] [--remember]
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" session context-window <id> [--256k|--512k|--1m|--auto]
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" session rename <id> "…name…" | --auto
 ```
 
 `messages` returns up to the last 40 rows by default; each row is complete, not truncated.
@@ -83,6 +83,6 @@ rather than reading their `state.db` on your own.
 ## Worked example
 
 ```bash
-"$HERMES_STUDIO_COCKPIT_BIN" session list | jq -r '.data.sessions[] | "\(.id)  \(.status)  \(.title)"'
-"$HERMES_STUDIO_COCKPIT_BIN" session messages <id> --tail 10 | jq -r '.data.messages[] | "\(.role): \(.text)"'
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" session list | jq -r '.data.sessions[] | "\(.id)  \(.status)  \(.title)"'
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" session messages <id> --tail 10 | jq -r '.data.messages[] | "\(.role): \(.text)"'
 ```

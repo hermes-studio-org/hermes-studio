@@ -3,23 +3,23 @@
 The CLI and the web panel share one engine, so status and behavior cannot drift.
 
 ```bash
-"$HERMES_STUDIO_COCKPIT_BIN" workflow template list [--table]
-"$HERMES_STUDIO_COCKPIT_BIN" workflow template params <defId>
-"$HERMES_STUDIO_COCKPIT_BIN" workflow template create <name> --nodes <json|@file> --edges <json|@file> [--description <text>] [--backend <id>] [--id <id>]
-"$HERMES_STUDIO_COCKPIT_BIN" workflow template delete <defId>
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" workflow template list [--table]
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" workflow template params <defId>
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" workflow template create <name> --nodes <json|@file> --edges <json|@file> [--description <text>] [--backend <id>] [--id <id>]
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" workflow template delete <defId>
 
-"$HERMES_STUDIO_COCKPIT_BIN" workflow instance list [--status <s>] [--limit N] [--table]
-"$HERMES_STUDIO_COCKPIT_BIN" workflow instance start <defId> --input <text|@file|stdin> [--cwd <path>] [--backend <id>] [--model <id>] [--mode <id>] [--config id=value]… [--attachment <json|@file>]…
-"$HERMES_STUDIO_COCKPIT_BIN" workflow instance show <instanceId> [--node <nodeId>]
-"$HERMES_STUDIO_COCKPIT_BIN" workflow instance watch <instanceId> [--interval <ms>] [--timeout <ms>]
-"$HERMES_STUDIO_COCKPIT_BIN" workflow instance continue <instanceId>
-"$HERMES_STUDIO_COCKPIT_BIN" workflow instance cancel <instanceId>
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" workflow instance list [--status <s>] [--limit N] [--table]
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" workflow instance start <defId> --input <text|@file|stdin> [--cwd <path>] [--backend <id>] [--model <id>] [--mode <id>] [--config id=value]… [--attachment <json|@file>]…
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" workflow instance show <instanceId> [--node <nodeId>]
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" workflow instance watch <instanceId> [--interval <ms>] [--timeout <ms>]
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" workflow instance continue <instanceId>
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" workflow instance cancel <instanceId>
 
-"$HERMES_STUDIO_COCKPIT_BIN" workflow node show <instanceId> <nodeId>
-"$HERMES_STUDIO_COCKPIT_BIN" workflow node chat <instanceId> <nodeId> <text|stdin>
-"$HERMES_STUDIO_COCKPIT_BIN" workflow node transcript <instanceId> [--tail N]
-"$HERMES_STUDIO_COCKPIT_BIN" workflow node approve <instanceId> <nodeId> [--comment <text>] [--decision-id <id>]
-"$HERMES_STUDIO_COCKPIT_BIN" workflow node reject <instanceId> <nodeId> [--reason <text>] [--mode rerun|terminate] [--decision-id <id>]
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" workflow node show <instanceId> <nodeId>
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" workflow node chat <instanceId> <nodeId> <text|stdin>
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" workflow node transcript <instanceId> [--tail N]
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" workflow node approve <instanceId> <nodeId> [--comment <text>] [--decision-id <id>]
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" workflow node reject <instanceId> <nodeId> [--reason <text>] [--mode rerun|terminate] [--decision-id <id>]
 ```
 
 Rules:

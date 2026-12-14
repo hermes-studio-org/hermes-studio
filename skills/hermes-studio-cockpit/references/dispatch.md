@@ -4,12 +4,12 @@
 work around that.
 
 ```bash
-"$HERMES_STUDIO_COCKPIT_BIN" session create <cwd> --title "…" [--backend <id>]
-"$HERMES_STUDIO_COCKPIT_BIN" session send <id> "…message…" [--reply-on-done] [--wake] [--interrupt]
-"$HERMES_STUDIO_COCKPIT_BIN" session wake <id>
-"$HERMES_STUDIO_COCKPIT_BIN" session stop <id> [--close]
-"$HERMES_STUDIO_COCKPIT_BIN" session replies list [--all] [--table]
-"$HERMES_STUDIO_COCKPIT_BIN" session replies cancel <replyId>
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" session create <cwd> --title "…" [--backend <id>]
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" session send <id> "…message…" [--reply-on-done] [--wake] [--interrupt]
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" session wake <id>
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" session stop <id> [--close]
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" session replies list [--all] [--table]
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" session replies cancel <replyId>
 ```
 
 ## Handing off a whole task

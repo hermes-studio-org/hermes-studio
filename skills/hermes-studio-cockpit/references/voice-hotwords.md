@@ -4,10 +4,10 @@ Hotwords correct words the recogniser gets wrong. Agents may write them; writes 
 the ASR vocabulary, never history or processes.
 
 ```bash
-"$HERMES_STUDIO_COCKPIT_BIN" voice-hotwords list [--session <id>] [--effective]
-"$HERMES_STUDIO_COCKPIT_BIN" voice-hotwords add <词|词=权重>… [--file <path>] [--replace] [--dry-run]
-"$HERMES_STUDIO_COCKPIT_BIN" voice-hotwords remove <词>… [--file <path>] [--dry-run]
-"$HERMES_STUDIO_COCKPIT_BIN" voice-hotwords set <词|词=权重>… [--file <path>] [--dry-run]
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" voice-hotwords list [--session <id>] [--effective]
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" voice-hotwords add <词|词=权重>… [--file <path>] [--replace] [--dry-run]
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" voice-hotwords remove <词>… [--file <path>] [--dry-run]
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" voice-hotwords set <词|词=权重>… [--file <path>] [--dry-run]
 ```
 
 - **Sources:** positional args, `--file <path>` (one word per line), or stdin. `@path` reads a
