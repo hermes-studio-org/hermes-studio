@@ -12,6 +12,7 @@ import path from "node:path";
 import fs from "node:fs";
 import { WebSocketServer, WebSocket } from "ws";
 import { Store, textOf } from "./store/store.js";
+import { createLiveGrant, historyBriefOf, LiveError } from "./realtime.js";
 import { routeForModel, type SpeechRoute } from "./speech/route.js";
 import { createGatewayController } from "./gateway.js";
 import { readIncidents, readJobs, readRuns, isCronVerb, runCronVerb, type CronTarget } from "./cron/jobs.js";
@@ -2671,6 +2672,26 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
     if (url.pathname === "/api/model-usage" && req.method === "GET") {
       return send(res, 200, { usage: modelUsage() });
     }
+    // 语音通话 live 档：server 铸千问临时 key + 拼好 session.update，浏览器拿 grant 直连厂商 WS。
+    // key 不出服务器（临时 key 有效期 3 分钟，只用于握手）；历史摘要由 server 从会话库里取。
+    if (url.pathname === "/api/call/live/session" && req.method === "POST") {
+      const body = await readJson(req).catch(() => ({}) as Record<string, unknown>);
+      const sessionId = typeof body.sessionId === "string" ? body.sessionId : "";
+      let history = "";
+      if (sessionId && store.getSession(sessionId)) {
+        const msgs = store.messagesLastKinds(sessionId, ["user", "agent"], 60);
+        history = historyBriefOf(msgs.map((m) => ({ kind: m.kind, text: textOf(m.payload) })));
+      }
+      try {
+        return send(res, 200, await createLiveGrant({ history }));
+      } catch (e) {
+        if (e instanceof LiveError) {
+          const status = e.code === "not_configured" ? 501 : e.code === "timeout" ? 504 : 502;
+          return send(res, status, { error: e.message, code: e.code });
+        }
+        throw e;
+      }
+    }
     if (url.pathname === "/api/settings" && req.method === "GET") {
       return send(res, 200, publicSettings());
     }
@@ -3163,6 +3184,32 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
           }
           throw e;
         }
+      }
+      if (req.method === "POST" && sub === "/voice-transcript") {
+        // 实时通话的语音文字（用户说的 / 助手念的）在挂断时写进会话记录，标注为语音通话；
+        // 以前只有交给 agent 的委派才落库，模型直接回答的闲聊退出后就没了。
+        const body = await readJson(req).catch(() => null);
+        const raw = body && Array.isArray(body.entries) ? body.entries : null;
+        if (!raw) return send(res, 400, { error: "entries[] required" });
+        if (!store.getSession(id) && !mgr.hasSession(id)) return send(res, 404, { error: "session not found" });
+        let storedCount = 0;
+        for (const item of raw.slice(0, 200)) {
+          if (!item || typeof item !== "object") continue;
+          const e = item as { role?: unknown; text?: unknown; at?: unknown };
+          const role = e.role === "assistant" ? "assistant" : e.role === "user" ? "user" : null;
+          const text = typeof e.text === "string" ? e.text.trim().slice(0, 8000) : "";
+          if (!role || !text) continue;
+          // 客户端传来的是这句开始说话的时刻；防本机时钟跳到未来把行排到所有消息前面，
+          // 只接受不晚于现在的值（宽容 5 秒），其余回落到写库时刻。
+          const rawAt = typeof e.at === "number" && Number.isFinite(e.at) && e.at > 0 ? e.at : Date.now();
+          const at = Math.min(rawAt, Date.now() + 5_000);
+          const message = store.appendMessage({
+            sessionId: id, kind: "voice", payload: { role, text }, createdAt: at,
+          });
+          storedCount++;
+          emit({ t: "message", message });
+        }
+        return send(res, 200, { stored: storedCount });
       }
       if (req.method === "GET" && sub === "/messages") {
         // Paging contract (M4):

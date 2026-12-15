@@ -83,6 +83,8 @@ export type MsgView =
       at?: number;
     }
   | { key: string; kind: "meta"; text: string }
+  /** 实时语音通话里说的一句（落库 kind `voice`）：挂断/退出时写进会话记录，标注是语音通话。 */
+  | { key: string; kind: "voice"; role: "user" | "assistant"; text: string; at?: number }
   /** 一条状态行（`messages.kind = "note"`）：不是谁说过的话，是过程 —— 「这一轮回忆了几条记忆」
    *  「上下文压缩过」「有个警告」。它现在是**落库的行**（操作者 2026-10-18），所以刷新、重连、
    *  换设备之后都还在；`category` 是家族，`hits` 是折叠掉的次数（压缩会心跳十几条）。 */
@@ -3046,6 +3048,14 @@ export class Cockpit {
         if (list.some((x) => x.key === `m${m.seq}`)) break;
         list.push({ key: `m${m.seq}`, kind: "meta", text: text || JSON.stringify(p) });
         break;
+      case "voice": {
+        // 语音通话落库的一行：只追加、不改写；seq 是幂等锚点。
+        const key = `v${m.seq}`;
+        if (list.some((x) => x.key === key)) break;
+        const role = p.role === "assistant" ? "assistant" : "user";
+        list.push({ key, kind: "voice", role, text: typeof p.text === "string" ? p.text : "", at });
+        break;
+      }
     }
     // The burst fold: a frame that is not the thought block being written closes every other
     // thought, so only the newest (still-growing) burst stays expanded.
