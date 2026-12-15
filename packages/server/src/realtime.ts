@@ -14,9 +14,9 @@ export class LiveError extends Error {
 
 export const LIVE_MODEL_DEFAULT = process.env.HERMES_STUDIO_LIVE_MODEL?.trim() || "qwen-audio-3.1-realtime-flash";
 export const LIVE_VOICE_DEFAULT = process.env.HERMES_STUDIO_LIVE_VOICE?.trim() || "longanqian_v3.1";
-/** 旁路转写模型（字幕用）：默认让服务端选 fun-asr；可设 qwen3-asr-flash-realtime /
- *  qwen-audio-3.1-asr-flash-streaming 做 A/B（session.update 实测接受这些名字）。 */
-export const LIVE_ASR_MODEL_DEFAULT = process.env.HERMES_STUDIO_LIVE_ASR_MODEL?.trim() || "";
+/** 旁路转写模型（字幕用）：默认用百炼 fun-asr（实测与 qwen3-asr-flash-realtime /
+ *  qwen-audio-3.1-asr-flash-streaming 对清晰语音转写一致；环境变量可换）。 */
+export const LIVE_ASR_MODEL_DEFAULT = process.env.HERMES_STUDIO_LIVE_ASR_MODEL?.trim() || "fun-asr";
 const TOKEN_TTL_S = 180;
 const TIMEOUT_MS = 20_000;
 

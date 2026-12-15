@@ -15,6 +15,7 @@ import { activityOf, substateOf, deriveEmotion, stripEmoTags, TUS_MOOD_LABELS, t
 import { IconClose, IconKeyboard, IconMic, IconMicOff, IconPhone, IconPhoneDown, IconSettings } from "./Icons";
 import { INTERRUPT_MODES, patchCallSettings, useCallSettings, type CallSettings } from "./callSettings";
 import { LiveSession, type LivePhase } from "./liveSession";
+import { LiveVoiceCaptions } from "./liveCaptions";
 import type { CallPhase } from "./CallMode";
 
 const PHASE_LABEL: Record<LivePhase, string> = {
@@ -94,6 +95,10 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
   const liveRef = useRef<LiveSession | null>(null);
   const pendingRef = useRef<PendingDelegation | null>(null);
   const logSeq = useRef(0);
+  // 正式成行的字幕规则（对齐官方 LiveVoiceCaptions：relayed 不落库、backchannel 丢弃、被打断只留听到的、
+  // 被委派接管的用户句丢掉；小闲聊等语音回完再成行）。
+  const captionsRef = useRef<LiveVoiceCaptions | null>(null);
+  const spansRef = useRef(new Map<string, { s: number; e: number }>());
   // 本次通话里说过/念过的每一句，挂断/退出时批量写进会话记录（带「语音通话」标注）。
   const voiceEntriesRef = useRef<{ role: "user" | "assistant"; text: string }[]>([]);
   const voiceSentRef = useRef(0);
@@ -119,12 +124,32 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
     void patchCallSettings(patch).then(setCfgErr);
   };
 
-  const pushLog = (role: "user" | "assistant", text: string): void => {
+  const emitLine = (role: "user" | "assistant", text: string): void => {
     if (!text.trim()) return;
     voiceEntriesRef.current.push({ role, text });
+    if (!aliveRef.current) return;
     const id = `live-${++logSeq.current}`;
     setLog((prev) => [...prev.slice(-40), { id, role, text }]);
+    // 正式成行后把现场那一行收掉（无缝衔接：流式行 → 定稿行），relayed 不在此列。
+    if (role === "user") setLiveUser("");
+    else setLiveAssistant("");
   };
+
+  const spanOf = (key: string): { s: number; e: number } => {
+    const now = Date.now();
+    const cur = spansRef.current.get(key);
+    if (cur) { cur.e = now; return cur; }
+    const sp = { s: now, e: now };
+    spansRef.current.set(key, sp);
+    return sp;
+  };
+
+  if (!captionsRef.current) {
+    captionsRef.current = new LiveVoiceCaptions({
+      isSpeaking: () => liveRef.current?.isSpeaking() ?? false,
+      emit: (text, speaker) => emitLine(speaker === "user" ? "user" : "assistant", text),
+    });
+  }
 
   const flushVoiceTranscript = (): void => {
     const pending = voiceEntriesRef.current.slice(voiceSentRef.current);
@@ -159,6 +184,9 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
     const baselineLen = curMsgs.length;
 
     const submit = (request: string): void => {
+      // 这个 Hermes 回合接管了用户刚说的话：它自己已经有 prompt 行，「你说」不用再落一条。
+      captionsRef.current?.delegated();
+      if (aliveRef.current) setLiveUser("");
       cockpit.sendPrompt(sessionId, request, [], true, true);
       pendingRef.current = {
         callId,
@@ -226,23 +254,35 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
     reportCall(true);
     const session = new LiveSession(sessionId, {
       onPhase: (p) => { if (!dead) setPhase(p); },
-      onUserText: (text, final) => {
+      onUserText: (text, final, info) => {
         if (dead) return;
+        const key = info?.item || "user";
         if (final) {
-          setLiveUser("");
-          pushLog("user", text);
+          if (!text.trim()) return;
+          const sp = spanOf(`u:${key}`);
+          setLiveUser(text); // 等 captions 成行（或被 delegated 丢掉）再收掉
+          captionsRef.current?.userSaid({ text, item: key, startMs: sp.s, endMs: sp.e });
         } else {
           setLiveUser(text);
+          if (text) spanOf(`u:${key}`);
         }
       },
-      onAssistantText: (text, final) => {
+      onAssistantText: (text, final, info) => {
         if (dead) return;
+        const key = info?.item || "assistant";
         if (final) {
-          setLiveAssistant("");
-          pushLog("assistant", text);
+          // relayed 的答案已经在聊天记录（renderTranscript）里，现场行直接收掉；语音自己的话等成行再收。
+          if (!text.trim()) { setLiveAssistant(""); return; }
+          const sp = spanOf(`a:${key}`);
+          setLiveAssistant(info?.relayed ? "" : text);
+          captionsRef.current?.voiceSaid({ text, item: key, relayed: info?.relayed, startMs: sp.s, endMs: sp.e });
         } else {
           setLiveAssistant(text);
+          if (text) spanOf(`a:${key}`);
         }
+      },
+      onAssistantCut: (item, heard) => {
+        if (!dead) captionsRef.current?.voiceCut(item, heard);
       },
       onToolCall: (callId, name, args) => {
         if (!dead) toolHandlerRef.current(callId, name, args);
@@ -334,8 +374,12 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
     return () => window.cancelAnimationFrame(raf);
   }, []);
 
-  // 退出通话（挂断 / 切回按键档 / 关闭页面内覆盖层）时，把还没写进去的语音文字落库。
-  useEffect(() => () => { flushVoiceTranscript(); }, [sessionId]);
+  // 退出通话（挂断 / 切回按键档 / 关闭覆盖层）时，把成行的语音文字落库。
+  useEffect(() => () => {
+    captionsRef.current?.flush();
+    flushVoiceTranscript();
+    captionsRef.current?.dispose();
+  }, [sessionId]);
 
   // ---- scroll follow -------------------------------------------------------------------------
   const onCcScroll = (): void => {
@@ -361,6 +405,7 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
   };
 
   const hangUp = (): void => {
+    captionsRef.current?.flush();
     flushVoiceTranscript();
     liveRef.current?.close();
     onClose();

@@ -20,9 +20,11 @@ export interface LiveGrant {
 export interface LiveHandlers {
   onPhase(phase: LivePhase): void;
   /** 用户这一句的现场转写（delta/final） */
-  onUserText(text: string, final: boolean): void;
-  /** 模型当前这一轮说出来的文字（delta/final） */
-  onAssistantText(text: string, final: boolean): void;
+  onUserText(text: string, final: boolean, info?: { item?: string }): void;
+  /** 模型当前这一轮说出来的文字（delta/final）；relayed = 这轮是在念 Hermes 给的结果（不是它自己的话） */
+  onAssistantText(text: string, final: boolean, info?: { item?: string; relayed?: boolean }): void;
+  /** 语音被打断：item 这一行用户只听到了 heard 这些字 */
+  onAssistantCut?(item: string, heard: string): void;
   /** 一轮完成的 function call（只在 response.done completed 后结算一次） */
   onToolCall(callId: string, name: string, args: string): void;
   onError(message: string): void;
@@ -72,6 +74,10 @@ export class LiveSession {
   private sawAudio = false;
   private sawAudioTranscript = false;
   private curAssistant = "";
+  private curItem = "";
+  private curRelayed = false;
+  private nextRelayed = false;
+  private cutHeard = new Map<string, string>();
   private userTexts = new Map<string, string>();
   private userText = "";
   private ranCalls = new Set<string>();
@@ -174,6 +180,11 @@ export class LiveSession {
     this.muted = muted;
   }
 
+  /** 是否还在出声（播放队列里还有音频，或这一轮 response 还没结束） */
+  isSpeaking(): boolean {
+    return this.responding || this.activeSources.size > 0;
+  }
+
   getLevel(): number {
     const now = Date.now();
     const level = now - this.lastAudioAt < 250 && this.activeSources.size > 0 ? this.playRms : this.micRms;
@@ -202,18 +213,26 @@ export class LiveSession {
       }
       case "input_audio_buffer.speech_started": {
         // 用户开口：server 会取消当前 response 并进入新一轮；本地先掐掉还在播的队列。
+        // 被掐断的这一轮，字幕只保留打断前已经转写出来的部分（用户真正听到的字）。
+        if (this.responding && this.curItem) {
+          this.cutHeard.set(this.curItem, this.curAssistant);
+          this.h.onAssistantCut?.(this.curItem, this.curAssistant);
+        }
         this.flushPlayback();
         this.speechQueue = [];
         this.setPhase(this.responding ? "thinking" : "listening");
         return;
       }
       case "conversation.item.input_audio_transcription.delta": {
+        // 阿里云文档：delta 带 `text`（已确定的转写）+ `stash`（尚未确定的暂存），不是 `delta`。
         const id = String(ev.item_id ?? "");
         const prev = this.userTexts.get(id) ?? "";
-        const next = prev + String(ev.delta ?? "");
+        const next = (typeof ev.text === "string" || typeof ev.stash === "string")
+          ? String(ev.text ?? "") + String(ev.stash ?? "")
+          : prev + String(ev.delta ?? "");
         this.userTexts.set(id, next);
         this.userText = next;
-        this.h.onUserText(next, false);
+        this.h.onUserText(next, false, { item: id });
         return;
       }
       case "conversation.item.input_audio_transcription.completed": {
@@ -221,7 +240,7 @@ export class LiveSession {
         const text = String(ev.transcript ?? this.userTexts.get(id) ?? "");
         this.userTexts.set(id, text);
         this.userText = text;
-        this.h.onUserText(text, true);
+        this.h.onUserText(text, true, { item: id });
         return;
       }
       case "response.created": {
@@ -229,35 +248,53 @@ export class LiveSession {
         this.sawAudio = false;
         this.sawAudioTranscript = false;
         this.curAssistant = "";
-        this.h.onAssistantText("", false);
+        const resp = (ev.response ?? {}) as { id?: string };
+        this.curItem = String(resp.id ?? ev.response_id ?? `resp-${Date.now()}`);
+        this.curRelayed = this.nextRelayed;
+        this.nextRelayed = false;
+        this.h.onAssistantText("", false, { item: this.curItem, relayed: this.curRelayed });
         this.syncPhase();
         return;
       }
       case "response.audio_transcript.delta": {
         this.sawAudioTranscript = true;
+        if (!this.curItem && ev.item_id) this.curItem = String(ev.item_id);
         this.curAssistant += String(ev.delta ?? "");
-        this.h.onAssistantText(this.curAssistant, false);
+        this.h.onAssistantText(this.curAssistant, false, { item: this.curItem, relayed: this.curRelayed });
         this.syncPhase();
         return;
       }
       case "response.audio_transcript.done": {
         this.sawAudioTranscript = true;
-        const full = String(ev.transcript ?? this.curAssistant);
+        if (!this.curItem && ev.item_id) this.curItem = String(ev.item_id);
+        let full = String(ev.transcript ?? this.curAssistant);
+        const cut = this.cutHeard.get(this.curItem);
+        if (cut !== undefined) {
+          full = cut;
+          this.cutHeard.delete(this.curItem);
+        }
         this.curAssistant = full;
-        this.h.onAssistantText(full, true);
+        this.h.onAssistantText(full, true, { item: this.curItem, relayed: this.curRelayed });
         return;
       }
       case "response.output_text.delta": {
         if (this.sawAudioTranscript) return;
+        if (!this.curItem && ev.item_id) this.curItem = String(ev.item_id);
         this.curAssistant += String(ev.delta ?? "");
-        this.h.onAssistantText(this.curAssistant, false);
+        this.h.onAssistantText(this.curAssistant, false, { item: this.curItem, relayed: this.curRelayed });
         return;
       }
       case "response.output_text.done": {
         if (this.sawAudioTranscript) return;
-        const full = String(ev.text ?? this.curAssistant);
+        if (!this.curItem && ev.item_id) this.curItem = String(ev.item_id);
+        let full = String(ev.text ?? this.curAssistant);
+        const cut = this.cutHeard.get(this.curItem);
+        if (cut !== undefined) {
+          full = cut;
+          this.cutHeard.delete(this.curItem);
+        }
         this.curAssistant = full;
-        this.h.onAssistantText(full, true);
+        this.h.onAssistantText(full, true, { item: this.curItem, relayed: this.curRelayed });
         return;
       }
       case "response.audio.delta": {
@@ -382,6 +419,7 @@ export class LiveSession {
     if (this.closed || !this.ready || this.responding) return;
     const next = this.speechQueue.shift();
     if (!next) return;
+    this.nextRelayed = next.kind === "say";
     if (next.kind === "say") {
       const text = `<system>Say this to the user now, word for word, then stop: ${next.text}</system>`;
       this.wsSend({
@@ -399,10 +437,15 @@ export class LiveSession {
 
   /** Local barge / tap interrupt: drop playback and cancel the in-flight response. */
   interrupt(): void {
+    if (this.responding && this.curItem) {
+      this.cutHeard.set(this.curItem, this.curAssistant);
+      this.h.onAssistantCut?.(this.curItem, this.curAssistant);
+    }
     this.flushPlayback();
     this.speechQueue = [];
     if (this.responding) this.wsSend({ type: "response.cancel" });
     this.delegateBusy = false;
+    this.nextRelayed = false;
     if (this.ready) this.setPhase("listening");
   }
 
