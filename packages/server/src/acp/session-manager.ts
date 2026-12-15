@@ -4109,6 +4109,7 @@ export class SessionManager {
       token: live.cockpitToken,
       session: live.info.id,
       bin: COCKPIT_BIN,
+      skills: SKILLS_ROOT,
       agentSessionId,
       at: Date.now(),
     });

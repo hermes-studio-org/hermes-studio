@@ -48,6 +48,8 @@ export interface IdentityFile {
   session: string;
   /** the CLI to run; also handed over as `HERMES_STUDIO_COCKPIT_BIN` for runtimes that keep the env */
   bin: string;
+  /** this install's skills root; a gateway-owned session's plugin resolves it per session (#142) */
+  skills?: string;
   /** the agent-side session id this file is named by (the lookup key) */
   agentSessionId: string;
   at: number;
