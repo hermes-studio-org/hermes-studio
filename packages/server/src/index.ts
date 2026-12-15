@@ -3185,6 +3185,28 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
           throw e;
         }
       }
+      if (req.method === "POST" && sub === "/voice-transcript") {
+        // 实时通话的语音文字（用户说的 / 助手念的）在挂断时写进会话记录，标注为语音通话；
+        // 以前只有交给 agent 的委派才落库，模型直接回答的闲聊退出后就没了。
+        const body = await readJson(req).catch(() => null);
+        const raw = body && Array.isArray(body.entries) ? body.entries : null;
+        if (!raw) return send(res, 400, { error: "entries[] required" });
+        if (!store.getSession(id) && !mgr.hasSession(id)) return send(res, 404, { error: "session not found" });
+        let storedCount = 0;
+        for (const item of raw.slice(0, 200)) {
+          if (!item || typeof item !== "object") continue;
+          const e = item as { role?: unknown; text?: unknown };
+          const role = e.role === "assistant" ? "assistant" : e.role === "user" ? "user" : null;
+          const text = typeof e.text === "string" ? e.text.trim().slice(0, 8000) : "";
+          if (!role || !text) continue;
+          const message = store.appendMessage({
+            sessionId: id, kind: "voice", payload: { role, text }, createdAt: Date.now(),
+          });
+          storedCount++;
+          emit({ t: "message", message });
+        }
+        return send(res, 200, { stored: storedCount });
+      }
       if (req.method === "GET" && sub === "/messages") {
         // Paging contract (M4):
         //   no params / tail=1   -> NEWEST page, oldest-first, hasOlder says more exist above

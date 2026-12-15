@@ -3474,6 +3474,18 @@ function Bubble({ m, sid, backend, last, busy, live, base }: { m: MsgView; sid: 
       return <MemoPlanCard m={m} busy={busy} />;
     case "meta":
       return <div className="msg meta"><div className="bubble">{m.text}</div></div>;
+    case "voice": {
+      const isUser = m.role === "user";
+      return (
+        <div className={`msg ${isUser ? "user" : "agent"} voice-call-msg`}>
+          <div className="role">🎙 语音通话 · {isUser ? "你" : "助手"}</div>
+          <div className="bubble">
+            {m.text}
+            {m.at ? <div className="bubble-actions"><span className="msg-at" title={stamp(m.at)}>{messageTime(m.at)}</span><CopyButton text={m.text} what="这条语音文字" /></div> : null}
+          </div>
+        </div>
+      );
+    }
     default:
       return null;
   }

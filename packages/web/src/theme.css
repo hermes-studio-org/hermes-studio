@@ -728,6 +728,9 @@ button { font: inherit; }
 .msg .bubble:has(.md), .msg .bubble > .md { white-space: normal; }
 .msg.user .bubble { background: var(--bg-raised); border: 1px solid var(--line); }
 .msg.agent .bubble { background: transparent; }
+/* 语音通话写进记录的行：虚线气泡 + 明确标注「🎙 语音通话」，和打字/agent 回复区分开 */
+.msg.voice-call-msg .role { color: #a78bfa; letter-spacing: 0.1px; }
+.msg.voice-call-msg .bubble { border-style: dashed; }
 .msg.thought .bubble {
   background: rgba(143, 123, 215, 0.07); border-left: 3px solid var(--thought);
   color: var(--text-dim); font-size: 13.5px; white-space: pre-wrap;

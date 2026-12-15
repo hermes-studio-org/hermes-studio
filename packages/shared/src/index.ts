@@ -928,8 +928,9 @@ export interface StoredMessage {
    *  asked or what was answered. `turn-usage` = one turn's token bill (issue #70): it is written at
    *  turn-end, so it sits at the TAIL of the reply it bills, and it is persisted because a reload
    *  must show the same numbers instead of losing the one part of the turn the agent will never
-   *  re-send. */
-  kind: "user" | "agent" | "thought" | "tool" | "plan" | "meta" | "note" | "approval" | "project-skills" | "turn-usage";
+   *  re-send. `voice` = a line said during a live voice call, written down at hang-up so the
+   *  conversation stays in the session's transcript (payload `{ role: "user" | "assistant", text }`). */
+  kind: "user" | "agent" | "thought" | "tool" | "plan" | "meta" | "note" | "approval" | "project-skills" | "turn-usage" | "voice";
   payload: unknown; // raw ACP content/update fragment (kept lossless)
   toolCallId?: string; // set for kind=tool; upsert key
   createdAt: number;

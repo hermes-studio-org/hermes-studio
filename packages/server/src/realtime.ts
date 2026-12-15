@@ -14,6 +14,9 @@ export class LiveError extends Error {
 
 export const LIVE_MODEL_DEFAULT = process.env.HERMES_STUDIO_LIVE_MODEL?.trim() || "qwen-audio-3.1-realtime-flash";
 export const LIVE_VOICE_DEFAULT = process.env.HERMES_STUDIO_LIVE_VOICE?.trim() || "longanqian_v3.1";
+/** 旁路转写模型（字幕用）：默认让服务端选 fun-asr；可设 qwen3-asr-flash-realtime /
+ *  qwen-audio-3.1-asr-flash-streaming 做 A/B（session.update 实测接受这些名字）。 */
+export const LIVE_ASR_MODEL_DEFAULT = process.env.HERMES_STUDIO_LIVE_ASR_MODEL?.trim() || "";
 const TOKEN_TTL_S = 180;
 const TIMEOUT_MS = 20_000;
 
@@ -163,6 +166,7 @@ export async function createLiveGrant(opts: {
     tools: TOOLS,
     turn_detection: { type: "smart_turn_v2" },
     input_audio_transcription: {
+      ...(LIVE_ASR_MODEL_DEFAULT ? { model: LIVE_ASR_MODEL_DEFAULT } : {}),
       language: "zh",
       corpus: { vocabulary: vocabularyOf(hotwords) },
     },

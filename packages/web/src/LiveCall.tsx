@@ -94,6 +94,9 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
   const liveRef = useRef<LiveSession | null>(null);
   const pendingRef = useRef<PendingDelegation | null>(null);
   const logSeq = useRef(0);
+  // 本次通话里说过/念过的每一句，挂断/退出时批量写进会话记录（带「语音通话」标注）。
+  const voiceEntriesRef = useRef<{ role: "user" | "assistant"; text: string }[]>([]);
+  const voiceSentRef = useRef(0);
   const aliveRef = useRef(true);
   const mutedRef = useRef(false);
   mutedRef.current = muted;
@@ -118,8 +121,21 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
 
   const pushLog = (role: "user" | "assistant", text: string): void => {
     if (!text.trim()) return;
+    voiceEntriesRef.current.push({ role, text });
     const id = `live-${++logSeq.current}`;
     setLog((prev) => [...prev.slice(-40), { id, role, text }]);
+  };
+
+  const flushVoiceTranscript = (): void => {
+    const pending = voiceEntriesRef.current.slice(voiceSentRef.current);
+    if (!pending.length) return;
+    voiceSentRef.current = voiceEntriesRef.current.length;
+    void fetch(`/api/sessions/${encodeURIComponent(sessionId)}/voice-transcript`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ entries: pending }),
+    }).catch(() => { /* best effort: the local call log is still on screen until close */ });
   };
 
   const finishDelegation = (text: string): void => {
@@ -318,6 +334,9 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
     return () => window.cancelAnimationFrame(raf);
   }, []);
 
+  // 退出通话（挂断 / 切回按键档 / 关闭页面内覆盖层）时，把还没写进去的语音文字落库。
+  useEffect(() => () => { flushVoiceTranscript(); }, [sessionId]);
+
   // ---- scroll follow -------------------------------------------------------------------------
   const onCcScroll = (): void => {
     const el = ccRef.current;
@@ -342,6 +361,7 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
   };
 
   const hangUp = (): void => {
+    flushVoiceTranscript();
     liveRef.current?.close();
     onClose();
   };
