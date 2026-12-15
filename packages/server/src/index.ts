@@ -12,6 +12,7 @@ import path from "node:path";
 import fs from "node:fs";
 import { WebSocketServer, WebSocket } from "ws";
 import { Store, textOf } from "./store/store.js";
+import { createLiveGrant, historyBriefOf, LiveError } from "./realtime.js";
 import { routeForModel, type SpeechRoute } from "./speech/route.js";
 import { createGatewayController } from "./gateway.js";
 import { readIncidents, readJobs, readRuns, isCronVerb, runCronVerb, type CronTarget } from "./cron/jobs.js";
@@ -2670,6 +2671,26 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
     // #62-1: 模型使用计数。列表排序要跨会话、跨设备一致，所以它在 server 上；前端只读。
     if (url.pathname === "/api/model-usage" && req.method === "GET") {
       return send(res, 200, { usage: modelUsage() });
+    }
+    // 语音通话 live 档：server 铸千问临时 key + 拼好 session.update，浏览器拿 grant 直连厂商 WS。
+    // key 不出服务器（临时 key 有效期 3 分钟，只用于握手）；历史摘要由 server 从会话库里取。
+    if (url.pathname === "/api/call/live/session" && req.method === "POST") {
+      const body = await readJson(req).catch(() => ({}) as Record<string, unknown>);
+      const sessionId = typeof body.sessionId === "string" ? body.sessionId : "";
+      let history = "";
+      if (sessionId && store.getSession(sessionId)) {
+        const msgs = store.messagesLastKinds(sessionId, ["user", "agent"], 60);
+        history = historyBriefOf(msgs.map((m) => ({ kind: m.kind, text: textOf(m.payload) })));
+      }
+      try {
+        return send(res, 200, await createLiveGrant({ history }));
+      } catch (e) {
+        if (e instanceof LiveError) {
+          const status = e.code === "not_configured" ? 501 : e.code === "timeout" ? 504 : 502;
+          return send(res, status, { error: e.message, code: e.code });
+        }
+        throw e;
+      }
     }
     if (url.pathname === "/api/settings" && req.method === "GET") {
       return send(res, 200, publicSettings());

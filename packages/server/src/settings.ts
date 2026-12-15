@@ -84,15 +84,13 @@ export const THEME_DEFAULT: ThemeSettings = { mode: "system", accent: "" };
  *  what a phone's own loudspeaker leaks back into its microphone is nothing like a headset
  *  in a quiet room — so the defaults are a starting point, not a truth. The call page owns
  *  the panel; the settings page reads the same numbers. */
-export type InterruptMode = "voice" | "button" | "keyword";
+export type InterruptMode = "button" | "live";
 
 export interface CallSettings {
-  /** WHO gets to interrupt the agent, and the operator picks:
-   *  - `voice`  — the operator's own voice crossing the barge threshold (hands-free);
-   *  - `button` — only the orb, i.e. a deliberate press.
-   *  Both exist because the room decides: a phone on a table leaks its own loudspeaker straight
-   *  into its own microphone, so a hands-free call there interrupts itself all the time. The orb
-   *  tap always works in both modes — it is the one control that means "the floor changes hands". */
+  /** Which call engine the operator gets:
+   *  - `button` — the chained call (ASR → agent → TTS), push-to-talk floor control;
+   *  - `live`   — the end-to-end realtime voice call (Qwen realtime WS), hands-free.
+   *  Retired values (`voice`, `keyword`) are normalized to `button` on read and write. */
   interruptMode: InterruptMode;
   /** HOW EASY it is to talk over the reply, 0..100 (high = easy). Stored as a sensitivity,
    *  not as a mic level: the panel says "灵敏度 60%" and the number has to mean that. The
@@ -107,13 +105,6 @@ export interface CallSettings {
    *  as a turn (1 = no limit). A tap on the orb always sends what is there — that gesture
    *  is an explicit instruction, not a guess about where a sentence ended. */
   minChars: number;
-  /** 关键词打断 — the phrase that must be HEARD before the floor changes hands (opt-in; empty means
-   *  the mode is inert). No shipped default on purpose: nobody should be able to interrupt this
-   *  agent by guessing a word we chose for them. */
-  wakePhrase: string;
-  /** 字幕视图：通话页切成可读的聊天记录。以前只在浏览器 localStorage 里，换入口/换设备就丢，
-   *  读起来像「点过又没记住」。跟其它通话偏好一样归服务端；浏览器只留首帧镜像。 */
-  caption: boolean;
   /** 字幕区里的小表情（默认开）：画面上方水平居中，跟字幕键同尺寸，是字幕视图里唯一持续活着的"它在回应"信号。 */
   captionFace: boolean;
   /** 字幕视图左上角的表情中文名，默认关；跟字幕开关一样存服务端，不另开 localStorage key。 */
@@ -189,40 +180,17 @@ export const PREFS_DEFAULT: PrefsSettings = {
   planHint: { on: true, everyTurn: true, instruction: "" },
 };
 
-/** The longest wake phrase, in CODE POINTS (an emoji is one, not two). One number, one place — the
- *  web side has its own copy (`WAKE_MAX` in callSettings.ts) and the two must keep saying 24. */
-const WAKE_MAX = 24;
-
-/** Drop half-pairs left by a client that counted UTF-16 units and cut in the middle of an emoji.
- *  `for...of` walks code points, so a lone surrogate arrives as a one-character string and is easy
- *  to spot; storing it would put U+FFFD in the database. */
-function stripLone(s: string): string {
-  let out = "";
-  for (const ch of s) {
-    const cp = ch.codePointAt(0) ?? 0;
-    if (cp >= 0xD800 && cp <= 0xDFFF) continue;   // a surrogate that did not pair with its other half
-    out += ch;
-  }
-  return out;
-}
-
 export const CALL_DEFAULT: CallSettings = {
   /* 说完停顿 1.5s (was 1.2): the operator reads a pause as "it stopped listening" before 1.2 s,
      and a long sentence with a breath in the middle got cut. Both ends of the range still let
      the room decide — this is only where a fresh install starts. */
   interruptMode: "button", bargeSensitivity: 60, bargeMs: 300, silenceMs: 1500, minChars: 3,
-  /* Tus mode forces keyword interruption, so the shipped phrase has to exist: an empty starter
-     made the mode inert until somebody typed one. Matching strips spaces/punctuation/case.
-     「摇摇」 is the word the operator actually said; "hi, Tus" is the retired shipped phrase and
-     only survives as a legacy value to migrate (both here and in the web normalizeCall). */
-  wakePhrase: "摇摇",
-  caption: true,
   captionFace: true,
   captionMoodLabel: false,
   captionFaceScale: 100,
 };
 
-export const INTERRUPT_MODES: InterruptMode[] = ["voice", "button", "keyword"];
+export const INTERRUPT_MODES: InterruptMode[] = ["button", "live"];
 
 /** How the cockpit treats AGENT PROCESSES — as opposed to what a conversation contains. AionUi
  *  ships the same knob in 设置 → 系统 as 「Agent 空闲超时（分钟）」 (default 5, 1–60, step 5) with the
@@ -468,17 +436,9 @@ function callAtShippedDefaults(r: Record<string, unknown>): boolean {
   // says `voice` is the RETIRED default nobody touched — treating it as deliberate would freeze a
   // whole section at fossil numbers and keep a mode the UI no longer offers (the same trap the
   // unchanged "hi, Tus" default used to create).
-  const modeShipped = r.interruptMode === undefined || r.interruptMode === "voice"
+  // Retired modes (voice / keyword) count as shipped: a fossil row must not freeze an old default.
+  const modeShipped = r.interruptMode === undefined || r.interruptMode === "voice" || r.interruptMode === "keyword"
     || r.interruptMode === CALL_DEFAULT.interruptMode;
-  // …and a stored wake phrase is a deliberate choice too: without this, setting one and switching
-  // back to 语音打断 would make the whole section look untouched and the phrase would be dropped.
-  // The empty string is ALSO shipped: it was the default until 2026-10-24, and a row that still
-  // carries it together with the old numbers is a row nobody configured. (A row that was cleared
-  // by hand after the new default is indistinguishable — it gets the default back once.)
-  const wakeShipped = r.wakePhrase === undefined || r.wakePhrase === CALL_DEFAULT.wakePhrase
-    || r.wakePhrase === "hi, Tus" || r.wakePhrase === "";
-  // 字幕是一个真选择：一整段其它旋钮都在出厂值、只有 caption=false 的行不能被当成"没人碰过"重置掉。
-  const captionShipped = r.caption === undefined || typeof r.caption !== "boolean" || r.caption === CALL_DEFAULT.caption;
   const captionFaceShipped = r.captionFace === undefined || typeof r.captionFace !== "boolean" || r.captionFace === true;
   const captionMoodLabelShipped = r.captionMoodLabel === undefined || typeof r.captionMoodLabel !== "boolean"
     || r.captionMoodLabel === CALL_DEFAULT.captionMoodLabel;
@@ -489,7 +449,7 @@ function callAtShippedDefaults(r: Record<string, unknown>): boolean {
   // so it fails the fossil test and keeps the old value (that is how 「hi, Tus」 stayed inert).
   const silenceShipped = Number(r.silenceMs) === 1200 || Number(r.silenceMs) === CALL_DEFAULT.silenceMs;
   const minCharsShipped = Number(r.minChars) === 1 || Number(r.minChars) === CALL_DEFAULT.minChars;
-  return sens && modeShipped && wakeShipped && captionShipped && captionFaceShipped && captionMoodLabelShipped && captionFaceScaleShipped
+  return sens && modeShipped && captionFaceShipped && captionMoodLabelShipped && captionFaceScaleShipped
     && Number(r.bargeMs) === 300 && silenceShipped && minCharsShipped;
 }
 
@@ -659,23 +619,9 @@ function pickCall(raw: unknown): CallSettings {
   if (raw && typeof raw === "object") {
     if (callAtShippedDefaults(raw as Record<string, unknown>)) return out;
     const mode = (raw as Record<string, unknown>).interruptMode;
-    if (INTERRUPT_MODES.includes(mode as InterruptMode)) {
-      // Retired `voice` is normalized here, not just in the web mirror: otherwise /api/settings
-      // keeps handing a mode no UI offers to every other client until somebody edits a knob.
-      out.interruptMode = mode === "voice" ? "button" : mode as InterruptMode;
-    }
-    const wake = (raw as Record<string, unknown>).wakePhrase;
-    // NOT length-capped here on purpose: this is what somebody ELSE stored (curl, a script, a previous
-    // version). Cutting it on the way out would then be written straight back by the `persist()` that
-    // runs at boot — silently destroying the operator's phrase with no log and nothing on screen.
-    // Length belongs to the write path (`saveCall`), which is where a human typed it.
-    if (typeof wake === "string") {
-      const normalized = wake.replace(/\s+/g, " ").trim();
-      out.wakePhrase = normalized === "hi, Tus" ? CALL_DEFAULT.wakePhrase : normalized;
-    }
-    if (typeof (raw as Record<string, unknown>).caption === "boolean") {
-      out.caption = (raw as Record<string, unknown>).caption as boolean;
-    }
+    if (mode === "button" || mode === "live") out.interruptMode = mode;
+    // Retired `voice` / `keyword` are normalized here, not just in the web mirror: otherwise
+    // /api/settings keeps handing a mode no UI offers to every other client until somebody edits a knob.
     if (typeof (raw as Record<string, unknown>).captionFace === "boolean") {
       out.captionFace = (raw as Record<string, unknown>).captionFace as boolean;
     }
@@ -949,28 +895,10 @@ export function saveCall(patch: Record<string, unknown>): Settings {
   const c = { ...cache.call };
   if ("interruptMode" in patch) {
     const mode = patch.interruptMode;
-    if (!INTERRUPT_MODES.includes(mode as InterruptMode)) {
-      throw new Error(`invalid interruptMode: ${JSON.stringify(mode)} (expected voice|button|keyword)`);
-    }
-    c.interruptMode = mode as InterruptMode;
-  }
-  if ("wakePhrase" in patch) {
-    if (typeof patch.wakePhrase !== "string") throw new Error("invalid wakePhrase: expected a string");
-    // Truncated, not rejected: this field arrives in the same body as the sliders, and refusing it
-    // would throw away the operator's OTHER changes with it (and the panel would then say "saved
-    // locally, not on the server" for a phrase nobody was trying to abuse). Same rule as pickCall.
-    const wake = stripLone(patch.wakePhrase.replace(/\s+/g, " ").trim());   // an old client can slice a surrogate in half
-    const kept = [...wake];
-    if (kept.length > WAKE_MAX) {
-      // Truncated rather than refused, but never silently: one line in the log is the difference
-      // between 「我设过这个词」 and 「它自己变短了」 when a script writes 40 characters.
-      console.warn(`[hermes-studio] wakePhrase truncated: ${kept.length} → ${WAKE_MAX} characters`);
-    }
-    c.wakePhrase = kept.slice(0, WAKE_MAX).join("");
-  }
-  if ("caption" in patch) {
-    if (typeof patch.caption !== "boolean") throw new Error("invalid caption: expected true/false");
-    c.caption = patch.caption;
+    // Old clients still send the retired modes; treat them as the button call they used to be.
+    if (mode === "voice" || mode === "keyword") c.interruptMode = "button";
+    else if (INTERRUPT_MODES.includes(mode as InterruptMode)) c.interruptMode = mode as InterruptMode;
+    else throw new Error(`invalid interruptMode: ${JSON.stringify(mode)} (expected button|live)`);
   }
   if ("captionFace" in patch) {
     if (typeof patch.captionFace !== "boolean") throw new Error("invalid captionFace: expected true/false");

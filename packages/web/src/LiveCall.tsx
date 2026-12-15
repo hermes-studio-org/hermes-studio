@@ -1,0 +1,613 @@
+// 实时通话（live 档）—— 千问 realtime 端到端语音，点一下切换就直接接通。
+//
+// 语音模型是「嘴」（听/说/打断，由服务端 smart_turn_v2 管），Studio 会话里的 agent 是「脑」：
+//   1. 模型通过 function tool `ask_hermes / steer_hermes / cancel_hermes` 把要动手的活交出来；
+//   2. 这里桥到既有 `cockpit.sendPrompt()` / `cancel`（和按键通话用同一条会话通道）；
+//   3. agent 跑完这一轮，把最终文本包成 `<system>Say this to the user now, word for word…</system>`
+//      让前台模型逐字念出来（和官方 elevenlabs 档同款做法：千问没有 force_message）。
+// 语音层的往来（用户说的、它念的）只显示在本次通话的字幕里；真正交给会话的请求和 agent 回复照常落库。
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
+import { busyNow, cockpit, type MsgView } from "./state";
+import { setCallActive } from "./voice";
+import { TusFace } from "./TusFace";
+import { activityOf, substateOf, deriveEmotion, stripEmoTags, TUS_MOOD_LABELS, type TusMood, type ToolSubstate } from "./tusMood";
+import { IconClose, IconKeyboard, IconMic, IconMicOff, IconPhoneDown, IconSettings, IconStop } from "./Icons";
+import { INTERRUPT_MODES, patchCallSettings, useCallSettings, type CallSettings } from "./callSettings";
+import { LiveSession, type LivePhase } from "./liveSession";
+import type { CallPhase } from "./CallMode";
+
+const PHASE_LABEL: Record<LivePhase, string> = {
+  connecting: "正在接通…",
+  listening: "在听你说",
+  thinking: "思考中…",
+  speaking: "正在回答",
+  error: "出错了",
+};
+
+interface LogEntry { id: string; role: "user" | "assistant"; text: string; }
+interface PendingDelegation {
+  callId: string;
+  baselineUserIdx: number;
+  baselineLen: number;
+  userIdx?: number;
+  sawBusy: boolean;
+  submittedAt: number;
+  request: string;
+}
+
+function cleanForSpeech(text: string): string {
+  let t = text;
+  t = t.replace(/```[\s\S]*?```/g, "（有一段代码，详见聊天记录）");
+  t = t.replace(/`([^`]*)`/g, "$1");
+  t = t.replace(/!\[[^\]]*\]\([^)]*\)/g, "");
+  t = t.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+  t = t.replace(/^\s{0,3}#{1,6}\s+/gm, "");
+  t = t.replace(/\*\*([^*]+)\*\*/g, "$1");
+  t = t.replace(/^\s*[-+*]\s+/gm, "");
+  t = t.replace(/[*_~>#]/g, "");
+  t = t.replace(/\n+/g, "，");
+  t = t.replace(/\s+/g, " ");
+  t = t.replace(/，+/g, "，").replace(/^，|，$/g, "").trim();
+  return t;
+}
+
+/** 把一段长回复按句子切成小段，每段 ≤ max 字，顺序交给前台逐字念。 */
+function splitSpeech(text: string, max = 600): string[] {
+  const parts = text.split(/(?<=[。！？!?；;])/).map((s) => s.trim()).filter(Boolean);
+  const out: string[] = [];
+  let cur = "";
+  for (const p of parts) {
+    if (!cur) cur = p;
+    else if ((cur + p).length <= max) cur += p;
+    else { out.push(cur); cur = p; }
+  }
+  if (cur) out.push(cur);
+  return out.length ? out : [text];
+}
+
+export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pending = 0 }: {
+  sessionId: string;
+  onClose: () => void;
+  onKeyboard: () => void;
+  pending?: number;
+  renderTranscript?: (p: { msgs: MsgView[]; sid: string; backend: string; busy: boolean; base: string; speaking?: boolean }) => JSX.Element | null;
+}): JSX.Element {
+  const [cfg] = useCallSettings();
+  const [phase, setPhase] = useState<LivePhase>("connecting");
+  const phaseRef = useRef<LivePhase>("connecting");
+  phaseRef.current = phase;
+  const [err, setErr] = useState("");
+  const [muted, setMuted] = useState(false);
+  const [log, setLog] = useState<LogEntry[]>([]);
+  const [liveUser, setLiveUser] = useState("");
+  const [liveAssistant, setLiveAssistant] = useState("");
+  const [showCfg, setShowCfg] = useState(false);
+  const [cfgErr, setCfgErr] = useState("");
+  const [faceMood, setFaceMood] = useState<TusMood | null>(null);
+  const [ccAtBottom, setCcAtBottom] = useState(true);
+  const ccRef = useRef<HTMLDivElement | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const [retryTick, setRetryTick] = useState(0);
+  const liveRef = useRef<LiveSession | null>(null);
+  const pendingRef = useRef<PendingDelegation | null>(null);
+  const logSeq = useRef(0);
+  const aliveRef = useRef(true);
+  const mutedRef = useRef(false);
+  mutedRef.current = muted;
+
+  const view = useSyncExternalStore(cockpit.subscribe, cockpit.getSnapshot);
+  const active = view.active?.info.id === sessionId ? view.active : undefined;
+  const msgs = active?.msgs ?? [];
+  const newest = msgs.length ? msgs[msgs.length - 1] : undefined;
+  const lastTool = ((): Extract<MsgView, { kind: "tool" }> | undefined => {
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const m = msgs[i];
+      if (m.kind === "tool") return m;
+    }
+    return undefined;
+  })();
+  const toolTicks = msgs.reduce((n, m) => n + (m.kind === "tool" ? 1 : 0), 0);
+  const runningNow = busyNow(active);
+
+  const applyCfg = (patch: Partial<CallSettings>): void => {
+    void patchCallSettings(patch).then(setCfgErr);
+  };
+
+  const pushLog = (role: "user" | "assistant", text: string): void => {
+    if (!text.trim()) return;
+    const id = `live-${++logSeq.current}`;
+    setLog((prev) => [...prev.slice(-40), { id, role, text }]);
+  };
+
+  const finishDelegation = (text: string): void => {
+    const session = liveRef.current;
+    pendingRef.current = null;
+    session?.setDelegateBusy(false);
+    const clean = cleanForSpeech(text) || "完成了。";
+    for (const chunk of splitSpeech(clean)) session?.say(chunk);
+  };
+
+  function handleToolCall(callId: string, name: string, argsJson: string): void {
+    const session = liveRef.current;
+    if (!session) return;
+    let args: Record<string, unknown> = {};
+    try { args = JSON.parse(argsJson || "{}") as Record<string, unknown>; } catch { args = {}; }
+    const snap = cockpit.getSnapshot();
+    const cur = snap.active?.info.id === sessionId ? snap.active : cockpit.byId.get(sessionId);
+    const curMsgs: MsgView[] = cur?.msgs ?? [];
+    const kinds = curMsgs.map((m) => m.kind);
+    const baselineUserIdx = kinds.lastIndexOf("user");
+    const baselineLen = curMsgs.length;
+
+    const submit = (request: string): void => {
+      cockpit.sendPrompt(sessionId, request, [], true, true);
+      pendingRef.current = {
+        callId,
+        baselineUserIdx,
+        baselineLen,
+        sawBusy: false,
+        submittedAt: Date.now(),
+        request,
+      };
+      session.setDelegateBusy(true);
+    };
+
+    if (name === "ask_hermes") {
+      const request = String(args.request ?? "").trim();
+      if (!request) {
+        session.sendToolOutput(callId, { status: "error", message: "empty request" }, { respond: true });
+        return;
+      }
+      submit(request);
+      session.sendToolOutput(callId, { status: "working", note: "Dispatched to the Studio session; the result will arrive as a system note." }, { respond: true });
+      return;
+    }
+    if (name === "steer_hermes") {
+      const message = String(args.message ?? "").trim();
+      if (!message) {
+        session.sendToolOutput(callId, { status: "error", message: "empty message" }, { respond: true });
+        return;
+      }
+      submit(message);
+      session.sendToolOutput(callId, { status: "steered", note: "The running task was redirected; a new result will arrive." }, { respond: true });
+      return;
+    }
+    if (name === "cancel_hermes") {
+      if (busyNow(cockpit.byId.get(sessionId))) cockpit.send({ t: "cancel", sessionId });
+      pendingRef.current = null;
+      session.setDelegateBusy(false);
+      session.sendToolOutput(callId, { status: "cancelled" }, { respond: true });
+      return;
+    }
+    session.sendToolOutput(callId, { status: "error", message: `unknown tool: ${name}` }, { respond: true });
+  }
+  const toolHandlerRef = useRef(handleToolCall);
+  toolHandlerRef.current = handleToolCall;
+
+  // ---- connect / cleanup --------------------------------------------------------------------
+  useEffect(() => {
+    let dead = false;
+    aliveRef.current = true;
+    setErr("");
+    setPhase("connecting");
+    setCallActive(true);
+    const reportCall = (on: boolean): void => {
+      void fetch("/api/notify/presence", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sessionId: on ? sessionId : null, visible: on, call: on }),
+      }).catch(() => { /* presence is a hint */ });
+    };
+    reportCall(true);
+    const session = new LiveSession(sessionId, {
+      onPhase: (p) => { if (!dead) setPhase(p); },
+      onUserText: (text, final) => {
+        if (dead) return;
+        if (final) {
+          setLiveUser("");
+          pushLog("user", text);
+        } else {
+          setLiveUser(text);
+        }
+      },
+      onAssistantText: (text, final) => {
+        if (dead) return;
+        if (final) {
+          setLiveAssistant("");
+          pushLog("assistant", text);
+        } else {
+          setLiveAssistant(text);
+        }
+      },
+      onToolCall: (callId, name, args) => {
+        if (!dead) toolHandlerRef.current(callId, name, args);
+      },
+      onError: (message) => { if (!dead) setErr(message); },
+      onClosed: (reason) => {
+        if (dead) return;
+        pendingRef.current = null;
+        setErr(`连接已断开：${reason}。可点「重新接通」再试。`);
+        setPhase("error");
+      },
+    });
+    liveRef.current = session;
+    // QA seam (no user-visible surface): lets a sweep drive a text turn without a microphone.
+    if (typeof window !== "undefined") {
+      (window as unknown as { __liveCall?: unknown }).__liveCall = {
+        model: () => session,
+        sendText: (text: string) => session.sendText(text),
+      };
+    }
+    void session.start().catch((e) => {
+      if (dead) return;
+      setErr(String((e as Error)?.message ?? e));
+      setPhase("error");
+    });
+    return () => {
+      dead = true;
+      aliveRef.current = false;
+      pendingRef.current = null;
+      session.close();
+      if (liveRef.current === session) liveRef.current = null;
+      if (typeof window !== "undefined") delete (window as unknown as { __liveCall?: unknown }).__liveCall;
+      setCallActive(false);
+      reportCall(false);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId, retryTick]);
+
+  // ---- delegated turn completion watcher ----------------------------------------------------
+  useEffect(() => {
+    const iv = window.setInterval(() => {
+      const p = pendingRef.current;
+      if (!p || !aliveRef.current) return;
+      const snap = cockpit.getSnapshot();
+      const cur = snap.active?.info.id === sessionId ? snap.active : cockpit.byId.get(sessionId);
+      const arr: MsgView[] = cur?.msgs ?? [];
+      const running = busyNow(cur);
+      if (arr.length <= p.baselineLen) {
+        if (running) p.sawBusy = true;
+        return;
+      }
+      const kinds = arr.map((m) => m.kind);
+      const lastU = kinds.lastIndexOf("user");
+      const lastA = kinds.lastIndexOf("agent");
+      const lastM = kinds.lastIndexOf("meta");
+      if (lastU > p.baselineUserIdx) p.userIdx = lastU;
+      if (running) p.sawBusy = true;
+      if (p.userIdx === undefined) return;
+      if (running) return;
+      const userAt = (arr[p.userIdx] as { at?: number }).at ?? p.submittedAt;
+      if (!p.sawBusy && Date.now() - Math.max(p.submittedAt, userAt) < 2500) return;
+      if (lastA > p.userIdx) {
+        finishDelegation((arr[lastA] as { text: string }).text);
+      } else if (lastM > p.userIdx) {
+        finishDelegation(`出了点问题：${(arr[lastM] as { text: string }).text}`);
+      } else if (Date.now() - p.submittedAt > 4000) {
+        finishDelegation("这一轮没有返回文字内容。");
+      }
+    }, 400);
+    return () => window.clearInterval(iv);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId]);
+
+  // ---- halo level animation (same CSS variable the cascade call drives) -----------------------
+  useEffect(() => {
+    let raf = 0;
+    let frame = 0;
+    let smooth = 0;
+    const tick = (): void => {
+      raf = window.requestAnimationFrame(tick);
+      if (frame++ & 1) return;
+      const raw = liveRef.current?.getLevel() ?? 0;
+      smooth = raw > smooth ? smooth + (raw - smooth) * 0.45 : smooth * 0.88 + raw * 0.12;
+      const p = phaseRef.current;
+      const halo = p === "speaking" || p === "listening" ? Math.min(1, smooth) : 0.12 + 0.06 * Math.sin(Date.now() / 1150);
+      rootRef.current?.style.setProperty("--call-halo-level", halo.toFixed(3));
+    };
+    raf = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(raf);
+  }, []);
+
+  // ---- scroll follow -------------------------------------------------------------------------
+  const onCcScroll = (): void => {
+    const el = ccRef.current;
+    if (!el) return;
+    setCcAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 28);
+  };
+  const toLatestCc = (): void => {
+    const el = ccRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+    setCcAtBottom(true);
+  };
+  useEffect(() => {
+    if (!ccAtBottom) return;
+    const el = ccRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [ccAtBottom, msgs.length, log.length, liveUser, liveAssistant, phase]);
+
+  const interrupt = (): void => {
+    const session = liveRef.current;
+    session?.interrupt();
+    if (pendingRef.current) {
+      if (busyNow(cockpit.byId.get(sessionId))) cockpit.send({ t: "cancel", sessionId });
+      pendingRef.current = null;
+      session?.setDelegateBusy(false);
+    }
+  };
+
+  const toggleMute = (): void => {
+    const next = !muted;
+    setMuted(next);
+    liveRef.current?.setMuted(next);
+  };
+
+  const hangUp = (): void => {
+    liveRef.current?.close();
+    onClose();
+  };
+
+  const faceActivity = activityOf({
+    busy: runningNow || phase === "thinking",
+    pending,
+    newestKind: newest?.kind,
+  });
+  const newestTool = newest?.kind === "tool" ? newest : undefined;
+  const faceSubstate: ToolSubstate = substateOf({
+    busy: runningNow || phase === "thinking",
+    pending,
+    newestKind: newest?.kind,
+    newestToolStatus: newestTool?.status,
+    newestToolTitle: newestTool?.title,
+    newestToolKind: newestTool?.kind2,
+  });
+  const faceEmotion: TusMood | null = useMemo(() => {
+    const lastAgent = [...msgs].reverse().find((m) => m.kind === "agent");
+    const text = lastAgent?.kind === "agent" ? stripEmoTags(lastAgent.text) : "";
+    return text ? deriveEmotion(text) : null;
+  }, [msgs]);
+  const captionMood: TusMood = faceMood ?? faceEmotion ?? "idle";
+  const faceLevel = (): number => {
+    const g = liveRef.current?.getLevel() ?? 0;
+    return Number.isFinite(g) ? Math.max(0, Math.min(1, g)) : 0;
+  };
+
+  const canTake = phase === "speaking" || phase === "thinking";
+  const callPhase: CallPhase = phase === "connecting" ? "connecting" : phase;
+
+  const modesSwitch = (
+    <div className="call-modes" role="group" aria-label="通话模式" data-mode="live">
+      {INTERRUPT_MODES.map((m) => (
+        <button
+          key={m.id}
+          type="button"
+          className={`call-mode-btn ${m.id === "live" ? "on" : ""}`}
+          aria-pressed={m.id === "live"}
+          title={m.hint}
+          onClick={() => { if (m.id !== "live") applyCfg({ interruptMode: m.id }); }}
+        >
+          {m.label}
+        </button>
+      ))}
+    </div>
+  );
+
+  const hint = phase === "connecting" ? "正在连接千问实时语音…"
+    : phase === "listening" ? "直接开口说话，随时打断它"
+      : phase === "thinking" ? "它在替你办事，可以插话或点「打断」"
+        : phase === "speaking" ? "直接开口就能打断它，或点「打断」"
+          : "";
+
+  const callCount = msgs.length + log.length;
+
+  return createPortal(
+    <div
+      ref={rootRef}
+      className="call-mode"
+      data-phase={callPhase}
+      data-caption="true"
+      data-live="true"
+      data-tus="false"
+      role="dialog"
+      aria-modal="true"
+      aria-label="实时语音通话"
+      style={{
+        "--call-cc-face-scale": cfg.captionFace ? (cfg.captionFaceScale ?? 100) / 100 : 0,
+        "--call-cc-face-extra-scale": cfg.captionFace ? Math.max(0, (cfg.captionFaceScale ?? 100) / 100 - 1) : 0,
+      } as CSSProperties}
+    >
+      <button type="button" className="call-gear" onClick={() => setShowCfg(true)} aria-label="通话设置" title="通话设置">
+        <IconSettings size={18} />
+      </button>
+
+      {cfg.captionMoodLabel ? (
+        <div className="call-mood-label" data-mood={captionMood} aria-hidden="true">
+          {TUS_MOOD_LABELS[captionMood]}
+        </div>
+      ) : null}
+
+      {cfg.captionFace ? (
+        <div className="call-cc-face" data-mood={faceMood ?? faceEmotion ?? "neutral"}>
+          <span className="call-cc-glow" aria-hidden="true" />
+          <TusFace
+            phase={callPhase}
+            activity={faceActivity}
+            substate={faceSubstate}
+            emotion={faceEmotion}
+            ticks={toolTicks}
+            toolStatus={lastTool?.status ?? ""}
+            getLevel={faceLevel}
+            onMood={setFaceMood}
+          />
+        </div>
+      ) : null}
+
+      <div className="call-cc">
+        <div className="call-cc-head">
+          <button
+            type="button"
+            className="call-cc-state"
+            onClick={() => { if (canTake) interrupt(); }}
+            title={hint || "点击切换"}
+            aria-label={`${PHASE_LABEL[phase]} — ${hint || "实时语音"}`}
+          >
+            <span className="call-cc-dot" aria-hidden="true" />
+            {PHASE_LABEL[phase]}
+          </button>
+          {modesSwitch}
+          <span className="call-cc-n">{callCount} 条</span>
+        </div>
+        <div className="call-cc-list" ref={ccRef} onScroll={onCcScroll} role="log" aria-live="polite">
+          <div className="call-cc-inner">
+            {renderTranscript && active
+              ? renderTranscript({
+                msgs,
+                sid: sessionId,
+                backend: active.info.backend,
+                busy: busyNow(active),
+                base: active.info.workspace || active.info.cwd,
+                speaking: phase === "speaking",
+              })
+              : null}
+            {log.map((m) => (
+              <div key={m.id} className={`msg ${m.role} live`} data-live="true">
+                <div className="role">{m.role === "user" ? "YOU" : "HERMES"}</div>
+                <div className="bubble">{m.text}</div>
+              </div>
+            ))}
+            {liveUser ? (
+              <div className="msg user live">
+                <div className="role">YOU</div>
+                <div className="bubble">{liveUser}</div>
+              </div>
+            ) : null}
+            {liveAssistant ? (
+              <div className="msg agent live">
+                <div className="role">HERMES</div>
+                <div className="bubble">{liveAssistant}</div>
+              </div>
+            ) : null}
+            {err ? (
+              <p className="call-err" role="alert">
+                {err}
+                {phase === "error" ? (
+                  <>
+                    {" "}
+                    <button type="button" className="call-unsent-retry" onClick={() => setRetryTick((n) => n + 1)}>
+                      重新接通
+                    </button>
+                  </>
+                ) : null}
+              </p>
+            ) : null}
+            {(!msgs.length && !log.length && !liveUser && !liveAssistant && !err) ? <p className="call-hint">{hint}</p> : null}
+          </div>
+        </div>
+        {!ccAtBottom ? (
+          <button type="button" className="call-cc-latest" onClick={toLatestCc}>回到最新 ↓</button>
+        ) : null}
+        <div className={`call-floor-row${canTake ? "" : " single"}`}>
+          <button
+            type="button"
+            className={`call-floor is-take${canTake ? "" : " on"}`}
+            onClick={() => { if (canTake) interrupt(); }}
+            disabled={!canTake}
+            title={canTake ? "停下它，话筒交回给你" : "直接开口说话，随时能打断它"}
+            aria-label={canTake ? "打断" : "实时聆听中"}
+          >
+            {canTake ? <IconStop size={17} /> : <IconMic size={17} />}
+            <span>{canTake ? "打断" : "直接说话"}</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="call-controls">
+        <button
+          type="button"
+          className={`call-btn ${muted ? "on" : ""}`}
+          onClick={toggleMute}
+          aria-pressed={muted}
+          title={muted ? "打开麦克风" : "静音麦克风"}
+        >
+          {muted ? <IconMicOff size={18} /> : <IconMic size={18} />}
+        </button>
+        <button type="button" className="call-btn hangup" onClick={hangUp} title="挂断" aria-label="挂断">
+          <IconPhoneDown size={20} />
+        </button>
+        <button type="button" className="call-btn" onClick={onKeyboard} title="改用键盘" aria-label="改用键盘">
+          <IconKeyboard size={18} />
+        </button>
+      </div>
+
+      {showCfg ? (
+        <div className="call-sheet" role="dialog" aria-label="通话设置">
+          <div className="call-sheet-card">
+            <div className="call-sheet-head">
+              <span>通话设置</span>
+              <button type="button" className="call-sheet-x" onClick={() => setShowCfg(false)} aria-label="关闭设置">
+                <IconClose size={16} />
+              </button>
+            </div>
+            <p className="call-sheet-note">
+              {cfgErr ? `保存失败：${cfgErr}（已在本机生效）` : "调整立即生效，并保存到服务器（换设备也一样）"}
+            </p>
+            <p className="call-sheet-warn">
+              现在是「实时通话」：千问实时语音端到端接管听和说，开口就能打断；要动手的事它交给这个会话里的 agent 去做，
+              做完用语音念给你听。戴耳机效果最好，外放串音可能被当成你插话。
+            </p>
+            <label className="call-check">
+              <input
+                type="checkbox"
+                checked={cfg.captionFace}
+                onChange={() => applyCfg({ captionFace: !cfg.captionFace })}
+                aria-label="字幕里显示表情"
+              />
+              <span>
+                <span className="call-check-name">字幕里显示表情</span>
+                <span className="call-check-hint">画面上方居中放一张跟字幕按钮同大的小脸，默认开。</span>
+              </span>
+            </label>
+            <label className="call-knob">
+              <span>
+                <span className="call-knob-name">表情名</span>
+                <input
+                  type="checkbox"
+                  checked={cfg.captionMoodLabel}
+                  onChange={(e) => applyCfg({ captionMoodLabel: e.currentTarget.checked })}
+                  aria-label="字幕里显示表情名"
+                />
+              </span>
+              <span className="call-knob-hint">在字幕左上角用小字显示当前表情的中文名，默认关。</span>
+            </label>
+            {cfg.captionFace ? (
+              <label className="call-knob">
+                <span className="call-knob-top">
+                  <span className="call-knob-name">表情大小</span>
+                  <span className="call-knob-val">{cfg.captionFaceScale}%</span>
+                </span>
+                <input
+                  type="range"
+                  min={100}
+                  max={500}
+                  step={10}
+                  value={cfg.captionFaceScale}
+                  onChange={(e) => applyCfg({ captionFaceScale: Number(e.target.value) })}
+                  aria-label="字幕表情大小"
+                />
+                <span className="call-knob-hint">100% 就是跟字幕键同大（最小），最高 500%。</span>
+              </label>
+            ) : null}
+            <div className="call-sheet-foot">
+              <button type="button" className="call-sheet-btn primary" onClick={() => setShowCfg(false)}>完成</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      <p className="sr-only" aria-live="polite">{PHASE_LABEL[phase]}</p>
+    </div>,
+    document.body,
+  );
+}

@@ -16,10 +16,11 @@ import { clockHM, messageTime, relTime, stamp } from "./time";
 import { durationWords, turnPulseState } from "./turn-state";
 import { backendChoices, markOf } from "./agents";
 import { CallMode } from "./CallMode";
+import { LiveCall } from "./LiveCall";
 import { loadServerTheme } from "./theme";
 import { BrandMark } from "./Brand";
 import { watchingNow } from "./presence";
-import { loadServerCallSettings } from "./callSettings";
+import { loadServerCallSettings, useCallSettings } from "./callSettings";
 import { WorkspacePicker } from "./WorkspacePicker";
 import { WorkspaceButton } from "./WorkspaceButton";
 import { ToolPanel, readFlag, writeFlag } from "./ToolPanel";
@@ -1951,9 +1952,6 @@ function Main({ onMenu, settingsOpen, onCloseSettings, onLogout, onPermClick, pa
   // like the other head controls) but lives in the composer, so the state sits here:
   // the head opens it, the composer renders it and can hand the keyboard back.
   const [call, setCall] = useState(false);
-  /** 哪一个通话页面：普通（orb）还是 Tus（脸 + 会话记录分屏）。入口是通话按钮的**长按**：
-   *  短按仍然是原来那个电话，长按是另一种；两条都是同一次通话生命周期的两种皮肤。 */
-  const [tus, setTus] = useState(false);
   // 通话的进入/退出要**立刻**报一次 presence，不能等 30 秒的节拍（issue #48）：服务端就是靠这条
   // presence 判定「在打电话」，晚 30 秒等于通话开头几句仍按文字场景答（表格、代码块被念出来）。
   // 用同一个接口直接报，不把 App 的 reportPresence 再往下传一层。
@@ -2012,14 +2010,14 @@ function Main({ onMenu, settingsOpen, onCloseSettings, onLogout, onPermClick, pa
         panes={headDoorPanes}
         wide={wide}
         call={call}
-        onCall={(wantTus) => { dictation.stop(); setTus(wantTus); setCall(true); }}
+        onCall={() => { dictation.stop(); setCall(true); }}
         onPerm={onPermClick}
         speak={speak}
       />
       <div className={`main-body ${panelMax ? "panel-maximized" : ""}`}>
         <div className="chat-col">
           <Stream v={active} />
-          <Composer v={active} call={call} tus={tus} onCloseCall={() => { setCall(false); setTus(false); }} />
+          <Composer v={active} call={call} onCloseCall={() => { setCall(false); }} />
         </div>
         {panelOpen && (
           <ToolPanel
@@ -2100,10 +2098,6 @@ function WorkspaceModal({ v, onClose }: { v: SessionView; onClose: () => void })
   );
 }
 
-/** 长按多久算「进入 Tus 模式」。480 ms 是「明显比点击长、又不到长按选择文本」的那个区间；
- *  它有守卫（`scripts/qa/tus-mode-sweep.mjs`）：短按 300 ms 必须还是原来的电话。 */
-const TUS_LONG_PRESS_MS = 480;
-
 function ChatHead({ v, onMenu, panelOpen, panelTab, onOpenPane, panes, wide, call, onCall, onPerm, speak }: {
   v: SessionView;
   onMenu: () => void;
@@ -2118,8 +2112,7 @@ function ChatHead({ v, onMenu, panelOpen, panelTab, onOpenPane, panes, wide, cal
   panes: typeof PANES;
   wide: boolean;
   call: boolean;
-  /** `true` = 长按进入 Tus 模式，`false` = 普通通话。 */
-  onCall: (tus: boolean) => void;
+  onCall: () => void;
   onPerm: () => void;
   /** 这个会话自己的喇叭档位 (issue #68) — one horn per conversation, not one for the whole cockpit. */
   speak: SessionSpeakState;
@@ -2128,46 +2121,6 @@ function ChatHead({ v, onMenu, panelOpen, panelTab, onOpenPane, panes, wide, cal
   // 会话的 `workspace`/`cwd` 在「还没从服务端拿到这一条」时是空的（点击一个尚未 load 的会话、
   // 或在断线时恢复），拼字符串会抛 TypeError 把整个 App 打成白屏。兜一个空串就够：显示名回落到 id。
   const wsName = (info.workspace || info.cwd || "").split("/").filter(Boolean).pop() ?? info.cwd;
-  // 通话按钮：短按 = 原来的电话，**长按 480ms** = Tus 模式。长按在触摸上会和滚动/长按选择打架，
-  // 所以按住期间只认「没动」：指针移出 8px 就当场取消，宁可什么都没发生，也不能让人按着滚动时
-  // 突然弹出一个全屏页面。
-  const [armed, setArmed] = useState(false);
-  const pressTimer = useRef<number | null>(null);
-  const pressAt = useRef<{ x: number; y: number } | null>(null);
-  const pressFired = useRef(false);
-  const clearPress = (): void => {
-    if (pressTimer.current !== null) { window.clearTimeout(pressTimer.current); pressTimer.current = null; }
-    pressAt.current = null;
-    setArmed(false);
-  };
-  const pressDown = (e: React.PointerEvent<HTMLButtonElement>): void => {
-    pressFired.current = false;
-    pressAt.current = { x: e.clientX, y: e.clientY };
-    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* not supported */ }
-    setArmed(true);
-    pressTimer.current = window.setTimeout(() => {
-      pressTimer.current = null;
-      pressFired.current = true;
-      setArmed(false);
-      onCall(true);                 // 长按：Tus 模式
-    }, TUS_LONG_PRESS_MS);
-  };
-  const pressUp = (): void => {
-    const wasArmed = pressTimer.current !== null;
-    clearPress();
-    if (wasArmed && !pressFired.current) onCall(false);   // 短按：原来的电话
-  };
-  const pressMove = (e: React.PointerEvent<HTMLButtonElement>): void => {
-    const at = pressAt.current;
-    if (!at) return;
-    if (Math.hypot(e.clientX - at.x, e.clientY - at.y) > 8) clearPress();
-  };
-  // Holding the button and switching slots (or closing the sheet) unmounts this head with the
-  // 480 ms timer still armed: it would then fire into a stale closure and open Tus mode on whatever
-  // session is active by then. Clear it on the way out.
-  useEffect(() => () => {
-    if (pressTimer.current !== null) { window.clearTimeout(pressTimer.current); pressTimer.current = null; }
-  }, []);
   // capabilities land after boot (loadVoiceCaps) — subscribe, or a browser with no local
   // voice would keep the button disabled after the server answered that it can speak
   const caps = useSyncExternalStore(subscribeVoiceCaps, voiceCaps);
@@ -2299,21 +2252,12 @@ function ChatHead({ v, onMenu, panelOpen, panelTab, onOpenPane, panes, wide, cal
           as separate stops. */}
       <span className="head-actions">
         <button
-          className={`icon-btn call-entry ${call ? "on" : ""}${armed ? " press-armed" : ""}`}
-          title="语音通话 —— 像打电话一样跟这个会话说话（长按 = Tus 模式：一张会动的脸 + 会话记录）"
+          className={`icon-btn call-entry ${call ? "on" : ""}`}
+          title="语音通话 —— 像打电话一样跟这个会话说话"
           aria-label="开始语音通话"
-          onPointerDown={pressDown}
-          onPointerUp={pressUp}
-          onPointerCancel={clearPress}
-          onPointerLeave={clearPress}
-          onPointerMove={pressMove}
-          onContextMenu={(e) => e.preventDefault()}
-          /* 键盘/读屏没有「长按」：Enter 一律走普通通话（`detail === 0` 是键盘产生的 click）。
-             指针产生的 click 已经由 pointerup 处理过，这里必须让开，否则一次点击开两次。 */
-          onClick={(e) => { if (e.detail === 0) onCall(false); }}
+          onClick={() => onCall()}
         >
           <IconPhone />
-          <span className="press-fill" aria-hidden="true" />
         </button>
         <span className="speak-wrap" ref={speakRef}>
           <button
@@ -5394,7 +5338,8 @@ function seedDraft(sessionId: string, text: string, overwrite = false): void {
   }));
 }
 
-function Composer({ v, call, tus, onCloseCall }: { v: SessionView; call: boolean; tus: boolean; onCloseCall: () => void }): JSX.Element {
+function Composer({ v, call, onCloseCall }: { v: SessionView; call: boolean; onCloseCall: () => void }): JSX.Element {
+  const [callCfg] = useCallSettings();
   const [text, setText] = useState(() => draftsBySession.get(v.info.id) ?? "");
   // ASR original kept just long enough to learn from an operator correction. `prefix` is the
   // text that was already in the box before dictation, so only the dictated segment is diffed.
@@ -6596,18 +6541,27 @@ function Composer({ v, call, tus, onCloseCall }: { v: SessionView; call: boolean
               <IconMic size={16} />
             </button>
             {call ? (
-              <CallMode
-                sessionId={v.info.id}
-                tus={tus}
-                /* 等答复的授权条数：脸靠它切到「asking」，通话里被授权卡挡住时这是唯一还活着的信号 */
-                pending={v.perms.length}
-                onClose={onCloseCall}
-                onKeyboard={() => { onCloseCall(); window.setTimeout(() => ta.current?.focus(), 30); }}
-                /* The chat page's OWN rows, handed to the call so its captions view shows the same
-                   transcript the operator reads every day (mark + name, YOU, folding, tool and plan
-                   cards) instead of a simplified second one. */
-                renderTranscript={(p) => <TranscriptRows {...p} notes={v.notes} />}
-              />
+              callCfg.interruptMode === "live" ? (
+                <LiveCall
+                  sessionId={v.info.id}
+                  pending={v.perms.length}
+                  onClose={onCloseCall}
+                  onKeyboard={() => { onCloseCall(); window.setTimeout(() => ta.current?.focus(), 30); }}
+                  renderTranscript={(p) => <TranscriptRows {...p} notes={v.notes} />}
+                />
+              ) : (
+                <CallMode
+                  sessionId={v.info.id}
+                  /* 等答复的授权条数：脸靠它切到「asking」，通话里被授权卡挡住时这是唯一还活着的信号 */
+                  pending={v.perms.length}
+                  onClose={onCloseCall}
+                  onKeyboard={() => { onCloseCall(); window.setTimeout(() => ta.current?.focus(), 30); }}
+                  /* The chat page's OWN rows, handed to the call so its captions view shows the same
+                     transcript the operator reads every day (mark + name, YOU, folding, tool and plan
+                     cards) instead of a simplified second one. */
+                  renderTranscript={(p) => <TranscriptRows {...p} notes={v.notes} />}
+                />
+              )
             ) : null}
             {busyNow(v) ? (
               <button
