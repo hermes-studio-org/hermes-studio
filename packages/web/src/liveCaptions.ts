@@ -25,8 +25,8 @@ export interface LiveTranscriptFragment {
 }
 
 export interface LiveVoiceCaptionsOptions {
-  /** 一句话成行（语音自己的话，或 `speaker === "user"` 的「你说」） */
-  emit: (text: string, speaker?: "user") => void;
+  /** 一句话成行（语音自己的话，或 `speaker === "user"` 的「你说」）；at = 这句开始的时间 */
+  emit: (text: string, speaker?: "user", at?: number) => void;
   /** 语音还在出声（用来等它真正说完再成行） */
   isSpeaking: () => boolean;
 }
@@ -226,10 +226,10 @@ export class LiveVoiceCaptions {
     this.queue = sorted.filter((line) => line.startMs >= open);
     this.clearTimer("releaseTimer");
 
-    for (const { backchannel, kind, relayed, text } of lines) {
+    for (const { backchannel, kind, relayed, startMs, text } of lines) {
       const clean = text.replace(/\s+/g, " ").trim();
       if (relayed || backchannel || !WORD_RE.test(clean)) continue;
-      this.options.emit(clean, kind === "heard" ? "user" : undefined);
+      this.options.emit(clean, kind === "heard" ? "user" : undefined, startMs);
     }
   }
 

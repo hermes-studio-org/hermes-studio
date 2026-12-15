@@ -180,9 +180,15 @@ export class LiveSession {
     this.muted = muted;
   }
 
-  /** 是否还在出声（播放队列里还有音频，或这一轮 response 还没结束） */
+  /** 是否还在出声（这一轮 response 还没结束，或队列里还有没播完的音频）。
+   *  用 AudioContext 时钟判断剩余音频，而不是只数 activeSources：端上没有真正出声
+   *  （标签页静音 / AudioContext 被挂起）时 onended 可能很久不来，字幕会一直等它安静。 */
   isSpeaking(): boolean {
-    return this.responding || this.activeSources.size > 0;
+    if (this.responding) return true;
+    if (!this.activeSources.size) return false;
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== "running") return false;
+    return this.nextAt - ctx.currentTime > 0.05;
   }
 
   getLevel(): number {

@@ -728,6 +728,8 @@ button { font: inherit; }
 .msg .bubble:has(.md), .msg .bubble > .md { white-space: normal; }
 .msg.user .bubble { background: var(--bg-raised); border: 1px solid var(--line); }
 .msg.agent .bubble { background: transparent; }
+/* 实时通话写进记录的行：气泡跟普通消息一样，只靠发送人标注的颜色区分（不改气泡边框） */
+.msg.voice-call-msg .role { color: #a78bfa; letter-spacing: 0.1px; }
 .msg.thought .bubble {
   background: rgba(143, 123, 215, 0.07); border-left: 3px solid var(--thought);
   color: var(--text-dim); font-size: 13.5px; white-space: pre-wrap;

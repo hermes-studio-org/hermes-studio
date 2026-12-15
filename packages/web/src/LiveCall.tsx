@@ -99,9 +99,8 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
   // 被委派接管的用户句丢掉；小闲聊等语音回完再成行）。
   const captionsRef = useRef<LiveVoiceCaptions | null>(null);
   const spansRef = useRef(new Map<string, { s: number; e: number }>());
-  // 本次通话里说过/念过的每一句，挂断/退出时批量写进会话记录（带「语音通话」标注）。
-  const voiceEntriesRef = useRef<{ role: "user" | "assistant"; text: string }[]>([]);
-  const voiceSentRef = useRef(0);
+  // 字幕一成行就立刻写进会话记录（不再攒到挂断批量写：那样时间戳全是挂断时刻、顺序也会堆到末尾）。
+  const persistChainRef = useRef<Promise<void>>(Promise.resolve());
   const aliveRef = useRef(true);
   const mutedRef = useRef(false);
   mutedRef.current = muted;
@@ -124,15 +123,26 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
     void patchCallSettings(patch).then(setCfgErr);
   };
 
-  const emitLine = (role: "user" | "assistant", text: string): void => {
+  const emitLine = (role: "user" | "assistant", text: string, at?: number): void => {
     if (!text.trim()) return;
-    voiceEntriesRef.current.push({ role, text });
-    if (!aliveRef.current) return;
-    const id = `live-${++logSeq.current}`;
-    setLog((prev) => [...prev.slice(-40), { id, role, text }]);
-    // 正式成行后把现场那一行收掉（无缝衔接：流式行 → 定稿行），relayed 不在此列。
-    if (role === "user") setLiveUser("");
-    else setLiveAssistant("");
+    // 正式成行后把现场那一行收掉（无缝衔接：流式行 → 定稿行，定稿行由 renderTranscript 画出），
+    // relayed 不在此列。
+    if (aliveRef.current) {
+      if (role === "user") setLiveUser("");
+      else setLiveAssistant("");
+    }
+    // 串行 POST，保证多句同时成行时落库顺序 = 说的时间顺序；createdAt 用这句开始的时间。
+    persistChainRef.current = persistChainRef.current.then(() => fetch(`/api/sessions/${encodeURIComponent(sessionId)}/voice-transcript`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ entries: [{ role, text, ...(at ? { at } : {}) }] }),
+    }).then(() => undefined).catch(() => {
+      // 服务端写失败时至少留在本次通话的字幕里，不让这句凭空消失。
+      if (!aliveRef.current) return;
+      const id = `live-${++logSeq.current}`;
+      setLog((prev) => [...prev.slice(-40), { id, role, text }]);
+    }));
   };
 
   const spanOf = (key: string): { s: number; e: number } => {
@@ -147,21 +157,9 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
   if (!captionsRef.current) {
     captionsRef.current = new LiveVoiceCaptions({
       isSpeaking: () => liveRef.current?.isSpeaking() ?? false,
-      emit: (text, speaker) => emitLine(speaker === "user" ? "user" : "assistant", text),
+      emit: (text, speaker, at) => emitLine(speaker === "user" ? "user" : "assistant", text, at),
     });
   }
-
-  const flushVoiceTranscript = (): void => {
-    const pending = voiceEntriesRef.current.slice(voiceSentRef.current);
-    if (!pending.length) return;
-    voiceSentRef.current = voiceEntriesRef.current.length;
-    void fetch(`/api/sessions/${encodeURIComponent(sessionId)}/voice-transcript`, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ entries: pending }),
-    }).catch(() => { /* best effort: the local call log is still on screen until close */ });
-  };
 
   const finishDelegation = (text: string): void => {
     const session = liveRef.current;
@@ -377,7 +375,6 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
   // 退出通话（挂断 / 切回按键档 / 关闭覆盖层）时，把成行的语音文字落库。
   useEffect(() => () => {
     captionsRef.current?.flush();
-    flushVoiceTranscript();
     captionsRef.current?.dispose();
   }, [sessionId]);
 
@@ -406,7 +403,6 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
 
   const hangUp = (): void => {
     captionsRef.current?.flush();
-    flushVoiceTranscript();
     liveRef.current?.close();
     onClose();
   };
