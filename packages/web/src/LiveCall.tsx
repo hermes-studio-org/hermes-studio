@@ -475,7 +475,7 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
       data-tus="false"
       role="dialog"
       aria-modal="true"
-      aria-label="实时语音通话"
+      aria-label="实时通话"
       style={{
         "--call-cc-face-scale": cfg.captionFace ? (cfg.captionFaceScale ?? 100) / 100 : 0,
         "--call-cc-face-extra-scale": cfg.captionFace ? Math.max(0, (cfg.captionFaceScale ?? 100) / 100 - 1) : 0,
