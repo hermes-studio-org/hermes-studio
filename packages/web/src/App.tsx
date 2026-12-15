@@ -60,6 +60,7 @@ import { describeSpeakable } from "./speakable";
 import { settledReplies, type SpeakMode } from "./autoRead";
 import { createHoldToTalk, finePointer, holdHintText, HOLD_HINT_KEY, type HoldToTalk } from "./holdToTalk";
 import { hotkeyAllowed, hotkeyOf, HOT_KEY_HOLD_MS, isHotkeyDown, isHotkeyUp } from "./voiceHotkey";
+import { orderTranscriptMessages } from "./voiceOrder";
 import { IconActivity, IconArrowDown, IconArrowLeft, IconArrowUp, IconArchive, IconCheck, IconChevronDown, IconChevronRight, IconClose, IconCopy, IconDot, IconDotsV, IconDownload, IconEye, IconFile, IconFolder, IconFolderOpen, IconGauge, IconChip, IconFork, IconHome, IconMenu, IconMic, IconPaperclip, IconPencil, IconPhone, IconPlus, IconPower, IconRefresh, IconResume, IconSearch, IconSend, IconSettings, IconShield, IconStop, IconVolume, IconVolumeOff, IconBrain, IconStar, IconClock, IconWorkflow, IconMemory } from "./Icons";
 import { PANES, headPanes, readPair, useIdeStatus, useWide, type ViewTab } from "./panes";
 import { stripEmoTags } from "./tusMood";
@@ -2729,7 +2730,7 @@ function TranscriptRows({ msgs, sid, backend, busy, base, notes = [], speaking =
   /** 通话里已经开口了：思考块照常留着，但不再标成“还在写”的思考中。 */
   speaking?: boolean;
 }): JSX.Element {
-  const folded = foldWork(msgs);
+  const folded = foldWork(orderTranscriptMessages(msgs));
   // 转录里的「💭 思考中…」是 m.open（这个思考块还在长），不是相位。真实 agent 会在
   // 回答已经开始播放之后才补上最后一段思考 —— 于是耳朵听见回答、眼睛看见「思考中」，
   // 两个信号互相矛盾（操作者 2026-10-24 在 live 上指出）。通话里说话时把思考行的

@@ -3199,7 +3199,10 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
           const role = e.role === "assistant" ? "assistant" : e.role === "user" ? "user" : null;
           const text = typeof e.text === "string" ? e.text.trim().slice(0, 8000) : "";
           if (!role || !text) continue;
-          const at = typeof e.at === "number" && Number.isFinite(e.at) && e.at > 0 ? e.at : Date.now();
+          // 客户端传来的是这句开始说话的时刻；防本机时钟跳到未来把行排到所有消息前面，
+          // 只接受不晚于现在的值（宽容 5 秒），其余回落到写库时刻。
+          const rawAt = typeof e.at === "number" && Number.isFinite(e.at) && e.at > 0 ? e.at : Date.now();
+          const at = Math.min(rawAt, Date.now() + 5_000);
           const message = store.appendMessage({
             sessionId: id, kind: "voice", payload: { role, text }, createdAt: at,
           });
