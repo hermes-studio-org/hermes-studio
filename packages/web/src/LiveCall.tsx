@@ -1,4 +1,4 @@
-// 实时通话（live 档）—— 千问 realtime 端到端语音，点一下切换就直接接通。
+// 实时通话（live 档）—— 千问 realtime 端到端语音；切到这一档先显示「接通」按钮，点了才建连接。
 //
 // 语音模型是「嘴」（听/说/打断，由服务端 smart_turn_v2 管），Studio 会话里的 agent 是「脑」：
 //   1. 模型通过 function tool `ask_hermes / steer_hermes / cancel_hermes` 把要动手的活交出来；
@@ -12,12 +12,13 @@ import { busyNow, cockpit, type MsgView } from "./state";
 import { setCallActive } from "./voice";
 import { TusFace } from "./TusFace";
 import { activityOf, substateOf, deriveEmotion, stripEmoTags, TUS_MOOD_LABELS, type TusMood, type ToolSubstate } from "./tusMood";
-import { IconClose, IconKeyboard, IconMic, IconMicOff, IconPhoneDown, IconSettings, IconStop } from "./Icons";
+import { IconClose, IconKeyboard, IconMic, IconMicOff, IconPhone, IconPhoneDown, IconSettings } from "./Icons";
 import { INTERRUPT_MODES, patchCallSettings, useCallSettings, type CallSettings } from "./callSettings";
 import { LiveSession, type LivePhase } from "./liveSession";
 import type { CallPhase } from "./CallMode";
 
 const PHASE_LABEL: Record<LivePhase, string> = {
+  idle: "未接通",
   connecting: "正在接通…",
   listening: "在听你说",
   thinking: "思考中…",
@@ -74,8 +75,9 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
   renderTranscript?: (p: { msgs: MsgView[]; sid: string; backend: string; busy: boolean; base: string; speaking?: boolean }) => JSX.Element | null;
 }): JSX.Element {
   const [cfg] = useCallSettings();
-  const [phase, setPhase] = useState<LivePhase>("connecting");
-  const phaseRef = useRef<LivePhase>("connecting");
+  const [dialed, setDialed] = useState(false);
+  const [phase, setPhase] = useState<LivePhase>("idle");
+  const phaseRef = useRef<LivePhase>("idle");
   phaseRef.current = phase;
   const [err, setErr] = useState("");
   const [muted, setMuted] = useState(false);
@@ -186,7 +188,12 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
   toolHandlerRef.current = handleToolCall;
 
   // ---- connect / cleanup --------------------------------------------------------------------
+  // 进 live 档只显示「接通」按钮，点了才真正建 WS + 开麦（不自动接通，也不会抢麦）。
   useEffect(() => {
+    if (!dialed) {
+      setPhase("idle");
+      return;
+    }
     let dead = false;
     aliveRef.current = true;
     setErr("");
@@ -256,7 +263,7 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
       reportCall(false);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId, retryTick]);
+  }, [sessionId, dialed, retryTick]);
 
   // ---- delegated turn completion watcher ----------------------------------------------------
   useEffect(() => {
@@ -328,16 +335,6 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
     if (el) el.scrollTop = el.scrollHeight;
   }, [ccAtBottom, msgs.length, log.length, liveUser, liveAssistant, phase]);
 
-  const interrupt = (): void => {
-    const session = liveRef.current;
-    session?.interrupt();
-    if (pendingRef.current) {
-      if (busyNow(cockpit.byId.get(sessionId))) cockpit.send({ t: "cancel", sessionId });
-      pendingRef.current = null;
-      session?.setDelegateBusy(false);
-    }
-  };
-
   const toggleMute = (): void => {
     const next = !muted;
     setMuted(next);
@@ -374,7 +371,7 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
     return Number.isFinite(g) ? Math.max(0, Math.min(1, g)) : 0;
   };
 
-  const canTake = phase === "speaking" || phase === "thinking";
+  const connected = dialed && phase !== "idle" && phase !== "error";
   const callPhase: CallPhase = phase === "connecting" ? "connecting" : phase;
 
   const modesSwitch = (
@@ -396,8 +393,8 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
 
   const hint = phase === "connecting" ? "正在连接千问实时语音…"
     : phase === "listening" ? "直接开口说话，随时打断它"
-      : phase === "thinking" ? "它在替你办事，可以插话或点「打断」"
-        : phase === "speaking" ? "直接开口就能打断它，或点「打断」"
+      : phase === "thinking" ? "它在替你办事，可以插话"
+        : phase === "speaking" ? "直接开口就能打断它"
           : "";
 
   const callCount = msgs.length + log.length;
@@ -409,6 +406,7 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
       data-phase={callPhase}
       data-caption="true"
       data-live="true"
+      data-connected={connected ? "true" : "false"}
       data-tus="false"
       role="dialog"
       aria-modal="true"
@@ -446,19 +444,35 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
 
       <div className="call-cc">
         <div className="call-cc-head">
-          <button
-            type="button"
-            className="call-cc-state"
-            onClick={() => { if (canTake) interrupt(); }}
-            title={hint || "点击切换"}
-            aria-label={`${PHASE_LABEL[phase]} — ${hint || "实时语音"}`}
-          >
+          <span className="call-cc-state" title={hint || "实时语音"}>
             <span className="call-cc-dot" aria-hidden="true" />
             {PHASE_LABEL[phase]}
-          </button>
+          </span>
           {modesSwitch}
-          <span className="call-cc-n">{callCount} 条</span>
+          <span className="call-cc-n">{connected ? `${callCount} 条` : ""}</span>
         </div>
+        {!connected ? (
+          <div className="call-dial-panel">
+            <div className="call-dial-icon" aria-hidden="true"><IconPhone size={30} /></div>
+            <p className="call-dial-title">实时通话</p>
+            <p className="call-dial-hint">千问实时语音端到端接管听和说；点一下接通，接通后直接说话即可。</p>
+            {err ? <p className="call-err" role="alert">{err}</p> : null}
+            <button
+              type="button"
+              className="call-dial-btn"
+              onClick={() => {
+                if (dialed) { setPhase("connecting"); setRetryTick((n) => n + 1); }
+                else setDialed(true);
+              }}
+              aria-label={dialed ? "重新接通" : "接通"}
+            >
+              <IconPhone size={26} />
+              <span>{dialed ? "重新接通" : "接通"}</span>
+            </button>
+            <button type="button" className="call-dial-close" onClick={onClose}>关闭</button>
+          </div>
+        ) : (
+        <>
         <div className="call-cc-list" ref={ccRef} onScroll={onCcScroll} role="log" aria-live="polite">
           <div className="call-cc-inner">
             {renderTranscript && active
@@ -489,57 +503,36 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
                 <div className="bubble">{liveAssistant}</div>
               </div>
             ) : null}
-            {err ? (
-              <p className="call-err" role="alert">
-                {err}
-                {phase === "error" ? (
-                  <>
-                    {" "}
-                    <button type="button" className="call-unsent-retry" onClick={() => setRetryTick((n) => n + 1)}>
-                      重新接通
-                    </button>
-                  </>
-                ) : null}
-              </p>
-            ) : null}
+            {err ? <p className="call-err" role="alert">{err}</p> : null}
             {(!msgs.length && !log.length && !liveUser && !liveAssistant && !err) ? <p className="call-hint">{hint}</p> : null}
           </div>
         </div>
         {!ccAtBottom ? (
           <button type="button" className="call-cc-latest" onClick={toLatestCc}>回到最新 ↓</button>
         ) : null}
-        <div className={`call-floor-row${canTake ? "" : " single"}`}>
-          <button
-            type="button"
-            className={`call-floor is-take${canTake ? "" : " on"}`}
-            onClick={() => { if (canTake) interrupt(); }}
-            disabled={!canTake}
-            title={canTake ? "停下它，话筒交回给你" : "直接开口说话，随时能打断它"}
-            aria-label={canTake ? "打断" : "实时聆听中"}
-          >
-            {canTake ? <IconStop size={17} /> : <IconMic size={17} />}
-            <span>{canTake ? "打断" : "直接说话"}</span>
-          </button>
-        </div>
+        </>
+        )}
       </div>
 
-      <div className="call-controls">
-        <button
-          type="button"
-          className={`call-btn ${muted ? "on" : ""}`}
-          onClick={toggleMute}
-          aria-pressed={muted}
-          title={muted ? "打开麦克风" : "静音麦克风"}
-        >
-          {muted ? <IconMicOff size={18} /> : <IconMic size={18} />}
-        </button>
-        <button type="button" className="call-btn hangup" onClick={hangUp} title="挂断" aria-label="挂断">
-          <IconPhoneDown size={20} />
-        </button>
-        <button type="button" className="call-btn" onClick={onKeyboard} title="改用键盘" aria-label="改用键盘">
-          <IconKeyboard size={18} />
-        </button>
-      </div>
+      {connected ? (
+        <div className="call-controls">
+          <button
+            type="button"
+            className={`call-btn ${muted ? "on" : ""}`}
+            onClick={toggleMute}
+            aria-pressed={muted}
+            title={muted ? "打开麦克风" : "静音麦克风"}
+          >
+            {muted ? <IconMicOff size={18} /> : <IconMic size={18} />}
+          </button>
+          <button type="button" className="call-btn hangup" onClick={hangUp} title="挂断" aria-label="挂断">
+            <IconPhoneDown size={20} />
+          </button>
+          <button type="button" className="call-btn" onClick={onKeyboard} title="改用键盘" aria-label="改用键盘">
+            <IconKeyboard size={18} />
+          </button>
+        </div>
+      ) : null}
 
       {showCfg ? (
         <div className="call-sheet" role="dialog" aria-label="通话设置">

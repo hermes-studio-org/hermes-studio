@@ -7,7 +7,7 @@
 //   · 把 Studio 会话的回复包成 `<system>…</system>` 消息让前台模型逐字念出来（ElevenLabs 同款套路）。
 import { resampleToPcm16 } from "./voice";
 
-export type LivePhase = "connecting" | "listening" | "thinking" | "speaking" | "error";
+export type LivePhase = "idle" | "connecting" | "listening" | "thinking" | "speaking" | "error";
 
 export interface LiveGrant {
   url: string;
