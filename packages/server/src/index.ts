@@ -3195,12 +3195,13 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
         let storedCount = 0;
         for (const item of raw.slice(0, 200)) {
           if (!item || typeof item !== "object") continue;
-          const e = item as { role?: unknown; text?: unknown };
+          const e = item as { role?: unknown; text?: unknown; at?: unknown };
           const role = e.role === "assistant" ? "assistant" : e.role === "user" ? "user" : null;
           const text = typeof e.text === "string" ? e.text.trim().slice(0, 8000) : "";
           if (!role || !text) continue;
+          const at = typeof e.at === "number" && Number.isFinite(e.at) && e.at > 0 ? e.at : Date.now();
           const message = store.appendMessage({
-            sessionId: id, kind: "voice", payload: { role, text }, createdAt: Date.now(),
+            sessionId: id, kind: "voice", payload: { role, text }, createdAt: at,
           });
           storedCount++;
           emit({ t: "message", message });
