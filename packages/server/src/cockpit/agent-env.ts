@@ -104,13 +104,38 @@ def _resolve(session_id: str):
     return out
 
 
+def _resolve_skill_dirs(session_id: str):
+    # Same session lookup as _resolve: the chat id identifies the identity file; a session without
+    # one (not spawned by Studio) contributes no extra skill root.
+    chat = session_id
+    try:
+        from gateway.session_context import get_session_env
+        chat = get_session_env("HERMES_SESSION_CHAT_ID") or session_id
+    except Exception:
+        pass
+    if not chat:
+        return []
+    file = _identity_dir() / f"{chat}.json"
+    try:
+        data = json.loads(file.read_text())
+    except Exception:
+        return []
+    root = data.get("skills")
+    if isinstance(root, str) and root and os.path.isdir(root):
+        return [root]
+    return []
+
+
 def register(ctx) -> None:
     ctx.register_session_env(NAMES, _resolve)
+    # Older Hermes builds have no session-skill hook; keep delivering the identity env there.
+    if hasattr(ctx, "register_session_skill_dirs"):
+        ctx.register_session_skill_dirs(_resolve_skill_dirs)
 `;
 
 const PLUGIN_YAML = `name: ${AGENT_ENV_PLUGIN_ID}
-version: 1.0.0
-description: "Hands a Hermes Studio session's cockpit identity to its own tool children, so the agent can call the cockpit CLI from a gateway-owned session."
+version: 1.1.0
+description: "Hands a Hermes Studio session's cockpit identity and bundled skill root to its own session, so the agent can call the cockpit CLI and load the cockpit skill from a gateway-owned session."
 author: "Hermes Studio"
 `;
 
