@@ -102,11 +102,13 @@ function vocabularyOf(hotwords: string[]): Record<string, number> {
 
 function creds(): { apiKey: string; root: string; wsOrigin: string } {
   const v = getSettings().voice;
-  if (v.provider !== "dashscope" || !v.baseUrl || !v.apiKey) {
-    throw new LiveError("语音服务未配置（设置页填写百炼 endpoint 与 API key）", "not_configured");
+  // 实时通话可以单独填端点（liveBaseUrl）；留空时复用语音端点（仅百炼 provider 下兜底）。
+  const base = (v.liveBaseUrl || "").trim() || (v.provider === "dashscope" ? (v.baseUrl || "").trim() : "");
+  if (!base || !v.apiKey) {
+    throw new LiveError("实时通话未配置（设置页填写实时通话端点与 API key，或百炼 endpoint）", "not_configured");
   }
-  const { root } = dashscopeUrls(v.baseUrl);
-  const wsOrigin = v.baseUrl.replace(/^http/, "ws").replace(/\/+$/, "").split("/compatible-mode")[0];
+  const { root } = dashscopeUrls(base);
+  const wsOrigin = base.replace(/^http/, "ws").replace(/\/+$/, "").split("/compatible-mode")[0];
   return { apiKey: v.apiKey, root, wsOrigin };
 }
 
@@ -148,9 +150,11 @@ export async function createLiveGrant(opts: {
   voice?: string;
 } = {}): Promise<LiveGrant> {
   const { apiKey, root, wsOrigin } = creds();
-  const model = opts.model?.trim() || LIVE_MODEL_DEFAULT;
-  const voice = opts.voice?.trim() || LIVE_VOICE_DEFAULT;
-  const hotwords = getSettings().voice.hotwords ?? [];
+  const vs = getSettings().voice;
+  const model = opts.model?.trim() || vs.liveModel?.trim() || LIVE_MODEL_DEFAULT;
+  const voice = opts.voice?.trim() || vs.liveVoice?.trim() || LIVE_VOICE_DEFAULT;
+  const asrModel = vs.liveAsrModel?.trim() || LIVE_ASR_MODEL_DEFAULT;
+  const hotwords = vs.hotwords ?? [];
   const { token, expiresAt } = await mintToken(apiKey, root);
 
   const instructions = [LIVE_PERSONA, LANGUAGE_POLICY, DELEGATION_GUIDANCE, SYSTEM_NOTE_POLICY];
@@ -166,7 +170,7 @@ export async function createLiveGrant(opts: {
     tools: TOOLS,
     turn_detection: { type: "smart_turn_v2" },
     input_audio_transcription: {
-      ...(LIVE_ASR_MODEL_DEFAULT ? { model: LIVE_ASR_MODEL_DEFAULT } : {}),
+      ...(asrModel ? { model: asrModel } : {}),
       language: "zh",
       corpus: { vocabulary: vocabularyOf(hotwords) },
     },

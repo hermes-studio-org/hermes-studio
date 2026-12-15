@@ -39,7 +39,7 @@ export const CALL_DEFAULT: CallSettings = {
 /** The switch's ends, in the operator's words, LEFT → RIGHT. */
 export const INTERRUPT_MODES: { id: InterruptMode; label: string; hint: string }[] = [
   { id: "button", label: "按键打断", hint: "级联通话：只认按钮，它说话的时候麦克风关着，不识别、不抢话——外放串音、环境吵的时候用它" },
-  { id: "live", label: "实时通话", hint: "千问端到端实时语音：开口就说、随时打断，点一下直接接通，由它替你调度会话里的 agent" },
+  { id: "live", label: "实时通话", hint: "端到端实时语音：开口就说、随时打断，接通后由它替你调度会话里的 agent" },
 ];
 
 /** The NUMERIC knobs (slider ends live here). */

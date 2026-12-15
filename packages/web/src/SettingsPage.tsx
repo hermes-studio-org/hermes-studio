@@ -77,6 +77,7 @@ const SET_NAV: { id: string; label: string; hint: string; items: { anchor: strin
     id: "voice", label: "语音", hint: "怎么听、怎么说",
     items: [
       { anchor: "set-asr", label: "语音识别（ASR）" },
+      { anchor: "set-live", label: "实时通话" },
       { anchor: "set-hotwords", label: "热词" },
       { anchor: "set-tts", label: "语音合成（TTS）" },
       { anchor: "set-summary", label: "语音总结" },
@@ -101,6 +102,10 @@ interface SettingsView {
   hotwords: string[];
   dynamicHotwords: boolean;
   hotwordLimit: number;
+  liveModel?: string;
+  liveVoice?: string;
+  liveAsrModel?: string;
+  liveBaseUrl?: string;
   theme: ThemeConfig;
   themeDefaults: ThemeConfig;
   ttsVoices: string[];
@@ -168,6 +173,10 @@ interface Draft {
   dynamicHotwords: boolean;
   hotwordLimit: number;
   hotwordsText: string;
+  liveModel: string;
+  liveVoice: string;
+  liveAsrModel: string;
+  liveBaseUrl: string;
 }
 
 /** Accent presets. #4aacdf is the DEFAULT (theme.css `:root --accent`), so it is offered first and
@@ -190,6 +199,10 @@ function draftOf(v: SettingsView): Draft {
     dynamicHotwords: v.dynamicHotwords,
     hotwordLimit: v.hotwordLimit,
     hotwordsText: v.hotwords.join("\n"),
+    liveModel: v.liveModel ?? "",
+    liveVoice: v.liveVoice ?? "",
+    liveAsrModel: v.liveAsrModel ?? "",
+    liveBaseUrl: v.liveBaseUrl ?? "",
   };
 }
 
@@ -205,6 +218,7 @@ const DRAFT_FIELDS: (keyof Draft)[] = [
   "provider", "baseUrl", "asrModel", "asrBatchModel", "asrStream",
   "ttsModel", "ttsVoice", "ttsStream", "ttsFormat",
   "dynamicHotwords", "hotwordLimit", "hotwordsText",
+  "liveModel", "liveVoice", "liveAsrModel", "liveBaseUrl",
 ];
 
 function readStoredDraft(): Draft | null {
@@ -1517,6 +1531,59 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
             <button className="set-mini" onClick={() => void reloadModels()} disabled={busy === "models"}>
               <IconRefresh size={11} /> 重新读取
             </button>
+          </p>
+        </section>
+
+        {/* ---------- 实时通话（live 档） ---------- */}
+        <section className="set-card" id="set-live" data-setgroup="voice">
+          <h3>实时通话</h3>
+          <p className="set-hint">
+            通话页「实时通话」档（端到端语音，浏览器直连 WS）。现在是百炼 Qwen Realtime 协议
+            （<code>POST /api/v1/tokens</code> 铸临时 key + <code>/api-ws/v1/realtime</code>）；可改同协议的其他模型 / 音色 / 端点。
+          </p>
+          <div className="set-row">
+            <label>模型</label>
+            <input
+              className="set-input"
+              placeholder="qwen-audio-3.1-realtime-flash"
+              value={draft?.liveModel ?? ""}
+              onChange={(e) => field("liveModel", e.target.value)}
+              spellCheck={false}
+            />
+          </div>
+          <div className="set-row">
+            <label>音色</label>
+            <input
+              className="set-input"
+              placeholder="longanqian_v3.1"
+              value={draft?.liveVoice ?? ""}
+              onChange={(e) => field("liveVoice", e.target.value)}
+              spellCheck={false}
+            />
+          </div>
+          <div className="set-row">
+            <label>转写模型</label>
+            <input
+              className="set-input"
+              placeholder="fun-asr"
+              value={draft?.liveAsrModel ?? ""}
+              onChange={(e) => field("liveAsrModel", e.target.value)}
+              spellCheck={false}
+            />
+          </div>
+          <div className="set-row">
+            <label>端点</label>
+            <input
+              className="set-input"
+              placeholder="留空 = 复用上面语音端点（百炼 MaaS 根地址）"
+              value={draft?.liveBaseUrl ?? ""}
+              onChange={(e) => field("liveBaseUrl", e.target.value)}
+              spellCheck={false}
+            />
+          </div>
+          <p className="set-hint">
+            旁路转写字幕默认用百炼 <code>fun-asr</code>（也可填 <code>qwen3-asr-flash-realtime</code>）。
+            接非百炼协议的厂商（OpenAI / Gemini 等）需要另加传输适配，改端点不够。
           </p>
         </section>
 

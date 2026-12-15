@@ -67,6 +67,11 @@ export interface VoiceSettings {
   dynamicHotwords: boolean;
   /** max hotwords sent per request (vendor instant-vocabulary ceiling is 2000) */
   hotwordLimit: number;
+  /** 实时通话（live 档）用的模型 / 音色 / 旁路转写模型 / 单独端点（留空 = 复用上面的端点） */
+  liveModel: string;
+  liveVoice: string;
+  liveAsrModel: string;
+  liveBaseUrl: string;
 }
 
 /** Theme is a config item too (the operator asked for light/dark/follow-system), and it
@@ -511,6 +516,11 @@ const DEFAULTS: VoiceSettings = {
   correctedHotwords: [],
   dynamicHotwords: true,
   hotwordLimit: 100,
+  // 百炼 Qwen realtime 默认；可在设置里改成同协议的其他模型 / 音色 / 端点
+  liveModel: "qwen-audio-3.1-realtime-flash",
+  liveVoice: "longanqian_v3.1",
+  liveAsrModel: "fun-asr",
+  liveBaseUrl: "",
 };
 
 let db: Store | null = null;
@@ -784,6 +794,10 @@ export function publicSettings(): Record<string, unknown> {
     ttsVoice: v.ttsVoice,
     ttsFormat: v.ttsFormat,
     hotwords: v.hotwords,
+    liveModel: v.liveModel,
+    liveVoice: v.liveVoice,
+    liveAsrModel: v.liveAsrModel,
+    liveBaseUrl: v.liveBaseUrl,
     correctedHotwords: v.correctedHotwords ?? [],
     dynamicHotwords: v.dynamicHotwords,
     hotwordLimit: v.hotwordLimit,
@@ -843,6 +857,10 @@ export function saveSettings(patch: Record<string, unknown>): Settings {
   pick("ttsFormat", (x): x is "wav" | "mp3" => x === "wav" || x === "mp3");
   pick("dynamicHotwords", (x): x is boolean => typeof x === "boolean");
   pick("hotwordLimit", (x): x is number => typeof x === "number" && x >= 0 && x <= 2000);
+  pick("liveModel", (x): x is string => typeof x === "string" && x.length <= 150);
+  pick("liveVoice", (x): x is string => typeof x === "string" && x.length <= 150);
+  pick("liveAsrModel", (x): x is string => typeof x === "string" && x.length <= 150);
+  pick("liveBaseUrl", (x): x is string => typeof x === "string" && (x === "" || /^https?:\/\//.test(x)));
   pick("hotwords", (x): x is string[] => Array.isArray(x) && x.every((i) => typeof i === "string" && i.length <= 60));
   pick("correctedHotwords", (x): x is CorrectedHotword[] => Array.isArray(x) && x.length <= 2000 && x.every((i) =>
     Boolean(i) && typeof i === "object"

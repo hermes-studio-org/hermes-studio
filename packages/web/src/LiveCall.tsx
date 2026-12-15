@@ -456,7 +456,7 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
     </div>
   );
 
-  const hint = phase === "connecting" ? "正在连接千问实时语音…"
+  const hint = phase === "connecting" ? "正在连接实时语音…"
     : phase === "listening" ? "直接开口说话，随时打断它"
       : phase === "thinking" ? "它在替你办事，可以插话"
         : phase === "speaking" ? "直接开口就能打断它"
@@ -520,7 +520,7 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
           <div className="call-dial-panel">
             <div className="call-dial-icon" aria-hidden="true"><IconPhone size={30} /></div>
             <p className="call-dial-title">实时通话</p>
-            <p className="call-dial-hint">千问实时语音端到端接管听和说；点一下接通，接通后直接说话即可。</p>
+            <p className="call-dial-hint">实时语音端到端接管听和说；点一下接通，接通后直接说话即可。</p>
             {err ? <p className="call-err" role="alert">{err}</p> : null}
             <button
               type="button"
@@ -612,7 +612,7 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
               {cfgErr ? `保存失败：${cfgErr}（已在本机生效）` : "调整立即生效，并保存到服务器（换设备也一样）"}
             </p>
             <p className="call-sheet-warn">
-              现在是「实时通话」：千问实时语音端到端接管听和说，开口就能打断；要动手的事它交给这个会话里的 agent 去做，
+              现在是「实时通话」：实时语音端到端接管听和说，开口就能打断；要动手的事它交给这个会话里的 agent 去做，
               做完用语音念给你听。戴耳机效果最好，外放串音可能被当成你插话。
             </p>
             <label className="call-check">
