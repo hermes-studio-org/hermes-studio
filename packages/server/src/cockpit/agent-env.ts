@@ -21,6 +21,12 @@
  *    `hermes plugins enable`, the supported path, so the scan/consent policy stays where it is.
  *  - it never fails the boot. A home we cannot write leaves the cockpit where it was — the docs'
  *    `~/.hermes-studio/bin/hermes-studio` fallback still resolves, which is the pre-#139 state.
+ *    That fallback covers the **CLI** channel only. The skill roots (#142) are registered by this
+ *    plugin and by nothing else, so a home where the enable step never lands has no skill channel
+ *    at all — `skill_view` answers "not found" and the CLI keeps working, which is how a shipped
+ *    feature goes dark silently. #143 therefore makes the enable step converge (a backoff retry
+ *    instead of one attempt) and reports the state on `/healthz`, rather than trusting a boot log
+ *    line nobody reads.
  */
 
 import { spawnSync } from "node:child_process";
@@ -181,6 +187,17 @@ function isEnabledInConfig(hermesHome: string): boolean {
   }
 }
 
+/** #143: the failure reason has to survive long enough to diagnose. 「最后一行 + 120 字符」is
+ *  exactly the wrong slice for a dependency-resolution failure — it lands inside a `hint:` fragment
+ *  and the actual cause is gone, while the caller already holds thousands of characters. Keep the
+ *  TAIL (that is where the cause sits) with a bound, so the log stays readable. */
+const REASON_TAIL_CHARS = 600;
+function tailOf(out: string, status: number | null): string {
+  const t = out.trim();
+  if (!t) return `exit ${status}`;
+  return t.length <= REASON_TAIL_CHARS ? t : `…${t.slice(-REASON_TAIL_CHARS)}`;
+}
+
 /**
  * Hermes CLIs worth trying, best first.
  *
@@ -255,7 +272,7 @@ export function installAgentEnvPlugin(
         out.enabled = true;
         return out;
       }
-      failures.push(`${bin}: ${(r.stderr || r.stdout || "").trim().split("\n").pop()?.slice(0, 120) || `exit ${r.status}`}`);
+      failures.push(`${bin}: ${tailOf(r.stderr || r.stdout || "", r.status)}`);
     }
     out.reason = `${before ? "already installed, " : ""}enable failed — ${failures.join(" | ")}`;
   } catch (e) {

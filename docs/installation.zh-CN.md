@@ -251,6 +251,29 @@ Node 版本 —— 然后退出，什么都不启动。它是「我的数据去�
 你启动的第一个会话会使用你自己 agent 已经在用的 Hermes home（`~/.hermes`），除非后端行里指定了
 另一个 —— 见 [HERMES_HOME](#hermes_home)。
 
+### 确认 cockpit 插件已启用
+
+启动时 Studio 会装一个小的 Hermes 插件（`hermes-studio-cockpit`）并请 Hermes 启用它，好让
+gateway-owned 会话自己的工具子进程拿到 cockpit 身份（#139）、并注册该会话的技能根（#142）。启用走
+`hermes plugins enable`，launcher 托管的 Hermes 可能拒绝。Studio 会按退避重试；如果一直没成，注意
+受影响的是哪一半：**CLI** 通道的每条文档命令照样能跑（它有兜底），而**技能**通道没有兜底、会一直
+不可用 —— `skill_view` 会回 "not found"。
+
+随时可以查：
+
+```bash
+curl -s http://localhost:8788/healthz | grep -o '"agentEnv":"[^"]*"'
+```
+
+`enabled` 是健康答案。`installed-not-enabled` 表示插件文件已就位、但允许名单里没有这个 id；在
+launcher 外面的 shell 里跑下面这条，然后重启 gateway：
+
+```bash
+HERMES_HOME=~/.hermes hermes plugins enable hermes-studio-cockpit
+```
+
+`HERMES_STUDIO_AGENT_ENV_PLUGIN=0` 会整步跳过。
+
 ## 配置参考
 
 ### 环境变量
