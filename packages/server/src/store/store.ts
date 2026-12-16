@@ -295,6 +295,31 @@ export function withText(payload: unknown, text: string): unknown {
   return { ...p, content: { type: "text", text } };
 }
 
+/**
+ * #144: SQLite's EXTENDED result codes carry what the generic message does not. `6410` is
+ * `SQLITE_IOERR_GETTEMPPATH` — a sorter could not obtain a temp directory — and in a log line it
+ * reads exactly like `11 = SQLITE_CORRUPT`, which sent the operator to "repair" a database whose
+ * `integrity_check` had already passed and whose writes never stopped. Name the code and keep
+ * `errstr` so the two are tellable apart without a debugger. Codes outside the table still print,
+ * just without a gloss — the number is the point, the gloss is only for the ones that mislead.
+ */
+const SQLITE_CODE_NOTES: Record<number, string> = {
+  11: "SQLITE_CORRUPT — the file itself is damaged",
+  6410: "SQLITE_IOERR_GETTEMPPATH — no usable temp directory for a sorter/spill; the database is fine",
+};
+
+export function describeStoreError(err: unknown): string {
+  const e = err as { code?: string; errcode?: number; errstr?: string; message?: string } | null;
+  const parts = [e?.code ?? e?.message ?? String(err)];
+  const code = typeof e?.errcode === "number" ? e.errcode : undefined;
+  if (code !== undefined) {
+    const note = SQLITE_CODE_NOTES[code];
+    parts.push(`errcode=${code}${note ? ` (${note})` : ""}`);
+  }
+  if (e?.errstr) parts.push(String(e.errstr));
+  return parts.join(" · ");
+}
+
 /** The identity of one logical message: `kind:messageId`. Absent when the agent sent no id (its
  *  history recaps arrive that way) — those are folded by content instead (see `#rowContaining`). */
 function blockKeyOf(kind: string, payload: unknown): string | null {
@@ -729,6 +754,16 @@ export class Store {
     // idx_messages_created cannot serve it — its leading column is session_id. Without this, the
     // 60s recall cache would rescan 170k+ rows on the request path each time it expires.
     this.#db.exec("create index if not exists idx_messages_kind_created on messages (kind, created_at)");
+    // #144: `listSessions` sorts the WHOLE sessions table by created_at, and both of its callers are
+    // on user-visible paths — the rail's cold pool on every WS upgrade, the warm set on a 30s tick.
+    // With no index that is a full scan plus a sorter, and `select *` drags every wide JSON column
+    // (modes / config_options / usage / commands / models / system / coco_detail) into it; past the
+    // memory budget the sorter spills to a temp file, so a momentarily unavailable temp dir turns one
+    // read into SQLITE_IOERR_GETTEMPPATH (6410). Measured on a 660-session store: 27 throws in one
+    // 7-minute window — 12 on the upgrade path (the page would not load), 14 on the tick (which also
+    // skipped that round's idle reclaim). The store was intact throughout: integrity_check ok, writes
+    // never stopped. An index makes the ordering free, so the sorter never forms.
+    this.#db.exec("create index if not exists idx_sessions_created on sessions (created_at)");
     // plans: the one-line TITLE a completion notification reads (issue #11). Additive, and null for
     // every existing plan — a card that has never been given a title falls back to its remark, and
     // then to the last step it closed, so an old store keeps behaving exactly as before.
