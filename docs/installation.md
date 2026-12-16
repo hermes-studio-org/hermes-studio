@@ -64,7 +64,7 @@ version and `+build<N>` say exactly which baseline and which fork build this is.
 `studio/vX.Y.Z/...` format used a fork-build counter that could be mistaken for an upstream
 version, so it is retired. `N` counts fork builds of that upstream baseline; a new upstream release starts again at `build1`. The timestamp in the last segment sorts, so "newest" is a `sort -V`.
 
-**Current integration build: `studio/hermes-1.0.3+build3/merge-20261215-2207`** — the newest tag on the fork,
+**Current integration build: `studio/hermes-1.0.3+build4/merge-20261216-2310`** — the newest tag on the fork,
 built on Hermes `v1.0.3`. It carries structured `statusKind` values on status frames and logs
 unknown toolset names requested by a cockpit; both replace silent prose/name guessing in older builds.
 This line is for orientation only, not the source of truth: the

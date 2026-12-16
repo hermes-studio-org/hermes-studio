@@ -58,7 +58,7 @@ cockpit-side failure is diagnosable afterwards), **surface_v1 injection** (dispa
 ACP `api_content` sidecar, keeping the operator's words as the only text in a turn and operator metadata out of durable transcripts), and a **DeepSeek web backend** (search +
 extract on the model key) — come from the fork's integration build instead. That is a five-line install:
 [§ Which Hermes to run](docs/installation.md#which-hermes-to-run) — currently the tag
-`studio/hermes-1.0.3+build3/merge-20261215-2207`, on Hermes `v1.0.3`.
+`studio/hermes-1.0.3+build4/merge-20261216-2310`, on Hermes `v1.0.3`.
 
 This build also emits structured `statusKind` values (`memory`, `compacting`, `compacted`) on status frames and warns when a cockpit requests an unknown toolset name, so the cockpit no longer has to guess from English sentences or keep toolset spellings in sync silently.
 
@@ -70,6 +70,12 @@ This build also automatically settles a turn left `unknown` by a restart for CLI
 deliveries, so a session is no longer wedged behind a lost turn with no way to recover. Sending
 to such a session discards the lost turn and delivers the new message (editor) or returns a
 not-delivered receipt (cross-session dispatch).
+
+This build also stops two silent failures in the skills path: a skill's own documentation prose (a
+pitfalls table, a quoted note) is no longer scored as a dangerous instruction that silently
+quarantines a first-party skill — it becomes a confirmable caution with the file and line kept —
+and writing a project-skills decision no longer crashes when the managed-scope answer comes back
+as a scalar.
 
 **Already running a build from before 0.23 — or from the 0.23 integration pin? Do these two steps, or the cockpit comes up with every session failing.** Since Hermes 0.23 the agent lives in the home's gateway, which moves both the service definition and the ownership of the home's sessions:
 
