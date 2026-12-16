@@ -57,6 +57,9 @@ export type MsgView =
       /** #133: a 完成回推 carries the target's answer as data. Present only on rows written by a
        *  release that has it — every older row keeps rendering as the plain notice it always was. */
       completion?: CompletionReceipt;
+      /** 实时通话（live 档）把语音模型改写后的请求交给后台：这一行不是操作者说的，渲染成「已委托」
+       *  卡片而不是用户气泡（#148）。 */
+      via?: "live-call";
     }
   | { key: string; kind: "agent"; text: string; open: boolean; at?: number }
   | { key: string; kind: "thought"; text: string; open: boolean; at?: number }
@@ -1011,12 +1014,13 @@ export class Cockpit {
    *  with a `pid` and registered in `#pendingSends`; the server echoes the pid on the `turn-start` it
    *  causes. Silence within `SEND_ACK_MS` means nobody received it, and the words go back into the
    *  queue as an `unsure` row rather than vanishing. */
-  sendPrompt(sessionId: string, text: string, attachments: PromptAttachment[] = [], interrupt = false, persist = false): void {
+  sendPrompt(sessionId: string, text: string, attachments: PromptAttachment[] = [], interrupt = false, persist = false, via?: "live-call"): void {
     if (!text.trim() && !attachments.length) return;
     this.#sendAcked(sessionId, {
       text, attachments,
       ...(interrupt ? { interrupt: true } : {}),
       ...(persist ? { persist: true } : {}),
+      ...(via ? { via } : {}),
     });
   }
 
@@ -1036,6 +1040,8 @@ export class Cockpit {
     /** 通话页的语音句子：发送这一刻就先落一条 inflight 队列行（会写 localStorage）。页面在这之后
      *  被系统回收/崩溃时，这句话仍以「未发送」留在盘上，而不是随 `resetText()` 一起消失。 */
     persist?: boolean;
+    /** 实时通话的委派：这一行不是操作者说的（#148）。 */
+    via?: "live-call";
   }): void {
     const pid = `p-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     let trackRowId = opts.rowId ?? opts.trackRowId;
@@ -1047,7 +1053,8 @@ export class Cockpit {
       }]);
     }
     const cmd: ClientCommand = { t: "prompt", sessionId, text: opts.text, attachments: opts.attachments, pid,
-      ...(opts.interrupt ? { interrupt: true } : {}), ...(opts.rowId ? { rowId: opts.rowId } : {}) };
+      ...(opts.interrupt ? { interrupt: true } : {}), ...(opts.rowId ? { rowId: opts.rowId } : {}),
+      ...(opts.via ? { via: opts.via } : {}) };
     // 队列里已经有这一行时，断线分支必须**不再排一份**（否则重连后同一句话说两遍）。
     const delivered = this.send(cmd, { queueIfOffline: !trackRowId });
     // Not OPEN: `send()` filed the prompt in the queue itself and told the operator so — that row IS
@@ -2832,6 +2839,7 @@ export class Cockpit {
           text: String(p.text ?? ""),
           at,
           ...(completion ? { completion } : {}),
+          ...(p.via === "live-call" ? { via: "live-call" as const } : {}),
           ...(raw && typeof raw.sessionId === "string"
             ? { from: { id: raw.sessionId, title: String(raw.title ?? "").trim() || "另一个会话" } }
             : {}),

@@ -3403,12 +3403,13 @@ function Bubble({ m, sid, backend, last, busy, live, base }: { m: MsgView; sid: 
       // every receipt written before this release — keeps the plain bubble below, untouched.
       if (m.completion) return <CompletionCard c={m.completion} at={m.at} />;
       return (
-        <div className={`msg user${m.from ? " from-agent" : ""}`}>
+        <div className={`msg user${m.from ? " from-agent" : ""}${m.via === "live-call" ? " delegated" : ""}`}>
           {/* «YOU» is only true when the operator typed it. A cross-session message is a turn
               boundary too, but presenting another agent's words as the operator's own is exactly the
-              kind of quiet lie this cockpit must not tell. */}
+              kind of quiet lie this cockpit must not tell. 实时通话委派给后台的那一行同理（#148）：
+              那是语音模型改写后的请求，不是操作者说的。 */}
           <div className="role" title={m.from ? `会话 ${m.from.id}` : undefined}>
-            {m.from ? `来自「${m.from.title}」` : "YOU"}
+            {m.from ? `来自「${m.from.title}」` : m.via === "live-call" ? "实时通话 · 已委托后台" : "YOU"}
           </div>
           <div className="bubble">
             {m.files.length > 0 ? (

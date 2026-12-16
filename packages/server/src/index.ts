@@ -69,6 +69,7 @@ import {
   NODE_STATUS_LABEL, INSTANCE_STATUS_LABEL, JUDGE_VERDICT_LABEL,
 } from "../../shared/src/index.js";
 import { isSessionStage } from "../../shared/src/index.js";
+import { relayEchoKey } from "./live-echo.js";
 import { wireSessions } from "./session-wire.js";
 
 const PORT = Number(process.env.HERMES_STUDIO_PORT ?? 8788);
@@ -874,6 +875,7 @@ function runPrompt(
   interrupt = false,
   pid?: string,
   rowId?: string,
+  via?: "live-call",
 ): void {
   // 同一条队列行只跑一次（#104）。同一个 rowId 今天有两种到法：同一帧风暴里两次 drain、死 socket 上的
   // 重发/重连；两次都到 = 服务器确实收到了两遍，第二遍不是「操作者又说了一遍」，而是同一句话的另一份
@@ -893,6 +895,7 @@ function runPrompt(
     void mgr.prompt(sessionId, text, attachments, {
       interrupt,
       pid,
+      ...(via ? { via } : {}),
       // 抢话要先停上一轮：立刻回「held」，页面的 8s 判死才不会被一次合法的等待误判成丢包。
       onHeld: () => { if (pid) emit({ t: "prompt-held", sessionId, pid }); },
       // First send opts in to auto-recovery; the resend carries attempt:1 so a second lost turn stops.
@@ -3244,12 +3247,22 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
         if (!raw) return send(res, 400, { error: "entries[] required" });
         if (!store.getSession(id) && !mgr.hasSession(id)) return send(res, 404, { error: "session not found" });
         let storedCount = 0;
+        let skippedCount = 0;
+        // #148 L3 兜底：relayed 标志丢失时，后台答案的转写会被当成前台自己的话落成 voice 行。
+        // 与近窗 agent 行同文（忽略空白与标点）的 assistant 转写拒收 —— 那段字已经在聊天记录里了。
+        const recentAgentKeys = new Set(
+          store.messagesLastKinds(id, ["agent"], 8).map((m) => relayEchoKey(textOf(m.payload))),
+        );
         for (const item of raw.slice(0, 200)) {
           if (!item || typeof item !== "object") continue;
           const e = item as { role?: unknown; text?: unknown; at?: unknown };
           const role = e.role === "assistant" ? "assistant" : e.role === "user" ? "user" : null;
           const text = typeof e.text === "string" ? e.text.trim().slice(0, 8000) : "";
           if (!role || !text) continue;
+          if (role === "assistant" && recentAgentKeys.has(relayEchoKey(text))) {
+            skippedCount++;
+            continue;
+          }
           // 客户端传来的是这句开始说话的时刻；防本机时钟跳到未来把行排到所有消息前面，
           // 只接受不晚于现在的值（宽容 5 秒），其余回落到写库时刻。
           const rawAt = typeof e.at === "number" && Number.isFinite(e.at) && e.at > 0 ? e.at : Date.now();
@@ -3260,7 +3273,7 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
           storedCount++;
           emit({ t: "message", message });
         }
-        return send(res, 200, { stored: storedCount });
+        return send(res, 200, { stored: storedCount, skipped: skippedCount });
       }
       if (req.method === "GET" && sub === "/messages") {
         // Paging contract (M4):
@@ -3346,6 +3359,7 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
           id, text, attachments, body.interrupt === true,
           typeof body.pid === "string" ? body.pid : undefined,
           typeof body.rowId === "string" ? body.rowId : undefined,
+          body.via === "live-call" ? "live-call" : undefined,
         );
         return send(res, 202, {
           ok: true,
@@ -3815,7 +3829,7 @@ wss.on("connection", (ws) => {
           // Deferred behind the control frames already in flight on this socket FOR THIS SESSION,
           // and not serialized behind other prompts: the agent owns turn order (issue #74).
           const held = gate.afterControl(cmd.sessionId, () => {
-            void runPrompt(cmd.sessionId, cmd.text, cmd.attachments ?? [], cmd.interrupt === true, cmd.pid, cmd.rowId);
+            void runPrompt(cmd.sessionId, cmd.text, cmd.attachments ?? [], cmd.interrupt === true, cmd.pid, cmd.rowId, cmd.via);
           });
           // Held, not lost: the page's ack budget (8s) would otherwise expire while a cold
           // `set_model` is still probing, and it would report a message that IS about to run as

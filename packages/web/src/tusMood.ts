@@ -20,6 +20,7 @@
 //      `[*_`#>|]`，不剥方括号，漏一处就会被念成「方括号 happy 方括号」。
 import type { CallPhase } from "./CallMode";
 import { splitSentences, SHORT_SENTENCE } from "./speech";
+import { EMO_TAG, EMO_HALF_TAG } from "../../shared/src/index";
 
 /** 20 faces: 16 from OpenNomi, working/asking of our own, plus calm/confused from Grok Bot. */
 export type TusMood =
@@ -871,15 +872,6 @@ export const EMO_MOODS: Record<string, TusMood> = {
   humming: "humming", alerting: "alerting", notifying: "notifying", refusing: "refusing",
 };
 
-/** ONLY `[emo:x]` / `[emotion: x]` — never a bare bracket, so ordinary text cannot be eaten.
- *
- *  The VALUE part is deliberately permissive (any non-bracket, non-newline run up to 32 chars):
- *  legality is decided by the EMO_MOODS lookup, never by the regex. A narrow character class
- *  (`[a-zA-Z\u4e00-\u9fa5_-]`) let `[emo:very.happy]` / `[emo:开心😊]` / `[emo:two words]` slip
- *  through unstripped and be READ OUT LOUD — and let `[emo:surprised!]` be split in half by the
- *  sentence-ender regex, leaving a stray `]`. Matching the whole tag fixes both. */
-const EMO_TAG = /\[\s*(?:emo|emotion)\s*[:：]\s*([^\]\[\n]{0,32}?)\s*\]/gi;
-
 /** Every mood the text asks for, in order. Unknown words are dropped, not guessed. */
 export function readEmoTags(text: string): TusMood[] {
   const out: TusMood[] = [];
@@ -890,38 +882,6 @@ export function readEmoTags(text: string): TusMood[] {
   return out;
 }
 
-/** A half-written tag at the very end of a streamed frame: `[emo:hap` / `[emo:开心`.
- *
- *  VALUE chars include Chinese (a Chinese value cut mid-stream must be removed, not read out), but
- *  NOT punctuation — so `[emo:ha气真好呀，阳光灿烂。` cannot match to the end of the sentence and
- *  eat its body; the generic ASCII-skeleton strip below removes just `[emo:ha` there and keeps the
- *  Chinese body. Anchored at `$` so a mid-stream fragment is never mistaken for a tail. */
-const EMO_HALF_TAG = /\s*\[\s*(?:emo|emotion)\s*[:：]\s*[a-zA-Z\u4e00-\u9fa5_-]{0,16}$/i;
-/** Non-global twin of `EMO_TAG` — `.test()` on a `/g` regex is stateful and would skip matches. */
-const EMO_TAG_TEST = new RegExp(EMO_TAG.source, "i");
-
-/**
- * Remove the tags. Call this **before the text is spoken and before it is rendered/存储** —
- * `splitForSpeech()` does not strip brackets, so a leftover tag is read out loud.
- *
- * This function ONLY removes tags. It used to also collapse runs of spaces and trim, which was fine
- * for speech and destructive for display: the bubbles render every agent reply through this, so a
- * fenced code block lost its indentation (Python stopped parsing), a diff lost its alignment and a
- * nested list was flattened — and "copy" handed the operator the mangled text. Whitespace belongs to
- * `tidyForSpeech`, which only the TTS path calls.
- */
-export function stripEmoTags(text: string): string {
-  const src = String(text ?? "");
-  // Nothing to strip → the text is returned BYTE-IDENTICAL. Everything below rewrites whitespace,
-  // which is why the early return matters: this runs on every agent bubble.
-  if (!EMO_TAG_TEST.test(src) && !EMO_HALF_TAG.test(src)) return src;
-  // ONLY the edges are touched. Internal runs of spaces stay exactly as they arrived: an aligned
-  // one-line table row, a double space inside a code span and a one-line diff are all content, and
-  // the caller copies this string (`CopyButton`). A removed tag can leave one extra space — in
-  // rendered markdown that is invisible, in a copy it is the truth minus the tag.
-  return src.replace(EMO_TAG, "").replace(EMO_HALF_TAG, "").trim();
-}
-
 /** Whitespace tidy-up for the SPEECH path only: models pad, a voice does not want the pauses. */
 export function tidyForSpeech(text: string): string {
   return String(text ?? "").replace(/[ \t]{2,}/g, " ").trim();
@@ -929,7 +889,7 @@ export function tidyForSpeech(text: string): string {
 
 /** The one-line constraint for the prompt. Server-side block lives in `packages/server/src/acp/voice-mode.ts`. */
 /** 提示句的唯一出处在 shared（服务端写、页面认），这里只是让 web 侧有同一个入口。 */
-export { emoTagHint, EMO_TAG_VALUES } from "../../shared/src/index";
+export { emoTagHint, EMO_TAG_VALUES, stripEmoTags } from "../../shared/src/index";
 
 function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;

@@ -12,6 +12,7 @@ import { busyNow, cockpit, type MsgView } from "./state";
 import { setCallActive } from "./voice";
 import { TusFace } from "./TusFace";
 import { activityOf, substateOf, deriveEmotion, stripEmoTags, TUS_MOOD_LABELS, type TusMood, type ToolSubstate } from "./tusMood";
+import { cleanForSpeech, speechChunks } from "./liveSpeech";
 import { IconClose, IconKeyboard, IconMic, IconMicOff, IconPhone, IconPhoneDown, IconSettings } from "./Icons";
 import { INTERRUPT_MODES, patchCallSettings, useCallSettings, type CallSettings } from "./callSettings";
 import { LiveSession, type LivePhase } from "./liveSession";
@@ -38,35 +39,7 @@ interface PendingDelegation {
   request: string;
 }
 
-function cleanForSpeech(text: string): string {
-  let t = text;
-  t = t.replace(/```[\s\S]*?```/g, "（有一段代码，详见聊天记录）");
-  t = t.replace(/`([^`]*)`/g, "$1");
-  t = t.replace(/!\[[^\]]*\]\([^)]*\)/g, "");
-  t = t.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
-  t = t.replace(/^\s{0,3}#{1,6}\s+/gm, "");
-  t = t.replace(/\*\*([^*]+)\*\*/g, "$1");
-  t = t.replace(/^\s*[-+*]\s+/gm, "");
-  t = t.replace(/[*_~>#]/g, "");
-  t = t.replace(/\n+/g, "，");
-  t = t.replace(/\s+/g, " ");
-  t = t.replace(/，+/g, "，").replace(/^，|，$/g, "").trim();
-  return t;
-}
-
 /** 把一段长回复按句子切成小段，每段 ≤ max 字，顺序交给前台逐字念。 */
-function splitSpeech(text: string, max = 600): string[] {
-  const parts = text.split(/(?<=[。！？!?；;])/).map((s) => s.trim()).filter(Boolean);
-  const out: string[] = [];
-  let cur = "";
-  for (const p of parts) {
-    if (!cur) cur = p;
-    else if ((cur + p).length <= max) cur += p;
-    else { out.push(cur); cur = p; }
-  }
-  if (cur) out.push(cur);
-  return out.length ? out : [text];
-}
 
 export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pending = 0 }: {
   sessionId: string;
@@ -165,8 +138,11 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
     const session = liveRef.current;
     pendingRef.current = null;
     session?.setDelegateBusy(false);
-    const clean = cleanForSpeech(text) || "完成了。";
-    for (const chunk of splitSpeech(clean)) session?.say(chunk);
+    // 念回的文字要剥掉 `[emo:xxx]`（标记是控制信号，不是内容 —— 前台按 word-for-word 会把它念出来），
+    // 并把逐句表情带进 say 队列，让脸随这一句开播切换（#147）。
+    const chunks = speechChunks(text);
+    if (!chunks.length) { session?.say("完成了。"); return; }
+    for (const chunk of chunks) session?.say(chunk.text, chunk.mood);
   };
 
   function handleToolCall(callId: string, name: string, argsJson: string): void {
@@ -185,7 +161,7 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
       // 这个 Hermes 回合接管了用户刚说的话：它自己已经有 prompt 行，「你说」不用再落一条。
       captionsRef.current?.delegated();
       if (aliveRef.current) setLiveUser("");
-      cockpit.sendPrompt(sessionId, request, [], true, true);
+      cockpit.sendPrompt(sessionId, request, [], true, true, "live-call");
       pendingRef.current = {
         callId,
         baselineUserIdx,
@@ -275,12 +251,17 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
           setLiveAssistant(info?.relayed ? "" : text);
           captionsRef.current?.voiceSaid({ text, item: key, relayed: info?.relayed, startMs: sp.s, endMs: sp.e });
         } else {
-          setLiveAssistant(text);
+          // relayed = 正在念后台答案：全文已经在聊天记录（renderTranscript）的 agent 行里，
+          // 现场行不再重复流式显示一遍（#148 L2）。
+          if (!info?.relayed) setLiveAssistant(text);
           if (text) spanOf(`a:${key}`);
         }
       },
       onAssistantCut: (item, heard) => {
         if (!dead) captionsRef.current?.voiceCut(item, heard);
+      },
+      onMood: (mood) => {
+        if (!dead) setFaceMood(mood);
       },
       onToolCall: (callId, name, args) => {
         if (!dead) toolHandlerRef.current(callId, name, args);

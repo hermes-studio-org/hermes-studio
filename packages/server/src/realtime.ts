@@ -5,6 +5,9 @@
 // 语音模型是「嘴」（听/说/打断），Studio 会话里的 ACP agent 是「脑」：模型通过三个 function tool
 // （ask_hermes / steer_hermes / cancel_hermes）把活交出去，前端桥到既有 cockpit.sendPrompt / cancel。
 import { getSettings, dashscopeUrls } from "./settings.js";
+// 表情标记是控制信号不是内容：历史摘要喂给前台模型时也要剥，否则等于每次接通都给它满篇 `[emo:xxx]`
+// 范例，教它在闲聊里自发输出标记（#147）。
+import { stripEmoTags } from "../../shared/src/index.js";
 
 export class LiveError extends Error {
   constructor(message: string, readonly code: "not_configured" | "upstream" | "timeout") {
@@ -191,7 +194,7 @@ export async function createLiveGrant(opts: {
 export function historyBriefOf(messages: { kind: string; text: string }[]): string {
   const lines: string[] = [];
   for (const m of messages) {
-    const text = m.text.replace(/\s+/g, " ").trim().slice(0, 600);
+    const text = stripEmoTags(m.text).replace(/\s+/g, " ").trim().slice(0, 600);
     if (!text) continue;
     if (m.kind === "user") lines.push(`User: ${text}`);
     else if (m.kind === "agent") lines.push(`Assistant: ${text}`);
