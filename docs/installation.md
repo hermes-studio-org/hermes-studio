@@ -278,6 +278,31 @@ answer to "where did my data go" (see below).
 The first session you start will use the Hermes home your own agent already uses (`~/.hermes`)
 unless the backend row names another one — see [HERMES_HOME](#hermes_home).
 
+### Confirm the cockpit plugin is enabled
+
+At boot Studio installs a small Hermes plugin (`hermes-studio-cockpit`) and asks Hermes to enable
+it, so a gateway-owned session's own tool children receive its cockpit identity (#139) and its skill
+roots get registered (#142). Enabling goes through `hermes plugins enable`, which a launcher-managed
+Hermes can refuse. Studio retries on a backoff, but if it never lands, note which half is affected:
+every documented **CLI** command keeps working (that one has a fallback), while the **skill** channel
+has none and stays unavailable — `skill_view` answers "not found".
+
+Check it any time:
+
+```bash
+curl -s http://localhost:8788/healthz | grep -o '"agentEnv":"[^"]*"'
+```
+
+`enabled` is the healthy answer. `installed-not-enabled` means the plugin files are in place but the
+allow list does not carry the id; run this from a shell outside the launcher, then restart the
+gateway:
+
+```bash
+HERMES_HOME=~/.hermes hermes plugins enable hermes-studio-cockpit
+```
+
+`HERMES_STUDIO_AGENT_ENV_PLUGIN=0` skips the whole step.
+
 ## Configuration reference
 
 ### Environment variables

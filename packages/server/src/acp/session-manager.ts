@@ -48,7 +48,7 @@ import {
   cleanAgentTitle, deriveTitle, isPromptSliceText, titleFromLatestPrompt, TITLE_INSTRUCTION,
 } from "../title.js";
 import type { Store, SessionRow, TitleSrc, TurnReplyRow, TurnReplyPhase } from "../store/store.js";
-import { textOf, withText } from "../store/store.js";
+import { describeStoreError, textOf, withText } from "../store/store.js";
 import type {
   AttachmentSummary,
   BackgroundTask,
@@ -248,6 +248,14 @@ const SHUTDOWN_CANCEL_WAIT_MS = Number(process.env.HERMES_STUDIO_SHUTDOWN_CANCEL
 /** resume 的两个额外开关：`replace` 是 restart 换进程，`takeover` 是操作者的「停」——后者允许越过租约
  *  闸门，因为等别人起的那一轮自然结束是无上限的，而停必须现在生效 (#107)。 */
 type ResumeOpts = { replace?: boolean; takeover?: boolean };
+
+/** One cold-pool snapshot: the rows offered as slots to wake (newest first) plus the seq snapshot
+ *  taken alongside them. #144 keeps the last good one around so a failed read degrades to it
+ *  instead of emptying the rail. */
+type ColdSnapshot = {
+  sorted: { row: SessionRow; workspace: string | null; cwd: string; lastAt: number; createdAt: number }[];
+  seqAll: Map<string, number>;
+};
 
 /** What a stop request can truthfully say, kept as four distinct answers because collapsing any two
  *  of them is what produced #107 (silent no-op), #108 (success that never happened) and #109 (a
@@ -2602,31 +2610,42 @@ export class SessionManager {
 
   /** The same page plus `total`/`omitted`, so a caller can say "this is a partial view" instead of
    *  presenting a truncated list as the whole cockpit. */
+  /** #144: the last cold pool this manager read successfully. A failed read degrades to it instead
+   *  of emptying the rail — an empty list is indistinguishable from 「真的没有冷会话」. */
+  #coldCache: ColdSnapshot | null = null;
+
   /** The ONE cold candidate feed, sorted newest-first, with the two all-table snapshots taken
    *  once per call (#119). Both the legacy per-workspace page and the #121 full scope go through
-   *  here, so the two read paths can never drift on which rows exist or how they are ordered. */
-  #coldCandidates(): {
-    sorted: { row: SessionRow; workspace: string | null; cwd: string; lastAt: number; createdAt: number }[];
-    seqAll: Map<string, number>;
-  } {
-    const candidates = this.#store
-      .listSessions(true)
-      // system rows are the cockpit's own (see list()): never offered as a slot to wake
-      .filter((r) => r.archivedAt == null && !r.system && !this.#sessions.has(r.id));
-    if (candidates.length === 0) return { sorted: [], seqAll: new Map() };
-    const lastAtAll = this.#store.lastActivityAt();
-    const seqAll = this.#store.maxSeqAll();
-    const sorted = candidates
-      .map((r) => ({
-        row: r,
-        workspace: r.workspace ?? null,
-        cwd: r.cwd,
-        lastAt: lastAtAll.get(r.id) ?? r.createdAt,
-        createdAt: r.createdAt,
-      }))
-      // cold rows by the same rule as live ones (recent chat first), THEN take the page
-      .sort(byActivity);
-    return { sorted, seqAll };
+   *  here, so the two read paths can never drift on which rows exist or how they are ordered.
+   *
+   *  #144: a read that throws degrades to the previous snapshot instead of propagating. This feeds
+   *  the WS upgrade path, and an exception there fails `completeUpgrade` — which the operator sees
+   *  as 「页面刷不出来」 while the server is perfectly healthy and the database is intact. */
+  #coldCandidates(): ColdSnapshot {
+    try {
+      const candidates = this.#store
+        .listSessions(true)
+        // system rows are the cockpit's own (see list()): never offered as a slot to wake
+        .filter((r) => r.archivedAt == null && !r.system && !this.#sessions.has(r.id));
+      if (candidates.length === 0) return { sorted: [], seqAll: new Map() };
+      const lastAtAll = this.#store.lastActivityAt();
+      const seqAll = this.#store.maxSeqAll();
+      const sorted = candidates
+        .map((r) => ({
+          row: r,
+          workspace: r.workspace ?? null,
+          cwd: r.cwd,
+          lastAt: lastAtAll.get(r.id) ?? r.createdAt,
+          createdAt: r.createdAt,
+        }))
+        // cold rows by the same rule as live ones (recent chat first), THEN take the page
+        .sort(byActivity);
+      this.#coldCache = { sorted, seqAll };
+      return { sorted, seqAll };
+    } catch (err) {
+      console.warn(`[hermes-studio] cold pool read failed, serving the previous snapshot: ${describeStoreError(err)}`);
+      return this.#coldCache ?? { sorted: [], seqAll: new Map() };
+    }
   }
 
   coldPage(perWorkspace = COLD_PER_WORKSPACE, totalMax = COLD_TOTAL_MAX): ColdPage<SessionInfo> {
@@ -4562,6 +4581,10 @@ export class SessionManager {
     live.touchedAt = Date.now();
   }
 
+  /** #144: the last warm set this manager computed successfully, so a failed read on a later tick
+   *  falls back to it instead of either reaping warm slots or skipping the round outright. */
+  #lastWarm: Set<string> | null = null;
+
   /** The `n` most recently USED sessions that are not archived — 「热备」, the slots whose process is
    *  kept no matter how quiet they go. Explicitly a FLOOR, not a cap: it names which slots may not be
    *  reclaimed for being idle; it never bounds how many may run.
@@ -4629,7 +4652,23 @@ export class SessionManager {
       // Either rule alone is a reason to sweep (idle off + a warm TTL still expires warm slots).
       if (!(idleMs > 0) && !(warmTtlMs > 0)) return;
       const warmN = opts.warmSlots();
-      const warm = warmN > 0 ? this.#warmSet(warmN) : null;
+      let warm: Set<string> | null = null;
+      if (warmN > 0) {
+        try {
+          warm = this.#warmSet(warmN);
+          this.#lastWarm = warm;
+        } catch (err) {
+          // #144: one failed read must not abort the tick. Throwing here used to skip the reclaim
+          // loop below entirely — 回收静默停摆 — while the process stayed up and looked healthy.
+          // The previous round's warm set beats none: `null` drops the exemption and would reap
+          // exactly the slots the operator was using a minute ago. With no previous round either,
+          // skip THIS round only; the next tick tries again.
+          console.warn(`[hermes-studio] idle reaper: warm-set read failed, `
+            + `${this.#lastWarm ? "using the previous round's" : "skipping this round"}: ${describeStoreError(err)}`);
+          warm = this.#lastWarm;
+          if (warm == null) return;
+        }
+      }
       const now = Date.now();
       let reaped = 0;
       for (const s of [...this.#sessions.values()]) {

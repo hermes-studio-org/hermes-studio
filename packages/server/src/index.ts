@@ -272,6 +272,46 @@ try {
 // this process did not write is already worthless — a cheap sweep keeps a home from filling up with
 // credentials that only ever answer 401.
 sweepStaleIdentities();
+/** #143: what `/healthz` reports about the skill channel. Written at boot and after every retry,
+ *  so a health probe never re-reads the operator's config.yaml. */
+let agentEnvHealth = "unknown";
+function agentEnvLabel(plug: { present: boolean; enabled: boolean }): string {
+  return plug.enabled ? "enabled" : plug.present ? "installed-not-enabled" : "absent";
+}
+
+/**
+ * #143: enabling is idempotent and cheap once it has landed (the config read short-circuits), so
+ * 「试一次就放弃」 was the wrong shape — a first attempt that hit a dependency resolver, an
+ * unreachable package mirror or a launcher-managed refusal left the skill channel dead for the life
+ * of the install, with no second chance and nothing but a boot log line to say so. Re-check on a
+ * widening backoff until it lands. Every round logs, and `/healthz` reports the current state
+ * whether or not it ever does.
+ */
+const AGENT_ENV_RETRY_DELAYS_MS = [30_000, 120_000, 600_000, 1_800_000, 7_200_000];
+function scheduleAgentEnvRetry(hermesHome: string, attempt: number): void {
+  const delay = AGENT_ENV_RETRY_DELAYS_MS[attempt];
+  if (delay === undefined) return; // ladder spent: /healthz keeps saying so from here on
+  const timer = setTimeout(() => {
+    let plug: ReturnType<typeof installAgentEnvPlugin>;
+    try {
+      plug = installAgentEnvPlugin(hermesHome);
+    } catch (e) {
+      console.warn(`[hermes-studio] #143 agent env retry ${attempt + 1} threw: ${e instanceof Error ? e.message : e}`);
+      scheduleAgentEnvRetry(hermesHome, attempt + 1);
+      return;
+    }
+    agentEnvHealth = agentEnvLabel(plug);
+    if (plug.enabled) {
+      console.log(`[hermes-studio] #143 agent env: enabled on retry ${attempt + 1} — 技能通道恢复`);
+      return;
+    }
+    console.warn(`[hermes-studio] #143 agent env: still not enabled after retry ${attempt + 1}`
+      + `${plug.reason ? ` (${plug.reason})` : ""}`);
+    scheduleAgentEnvRetry(hermesHome, attempt + 1);
+  }, delay);
+  timer.unref(); // a pending retry must not be the reason the process stays up
+}
+
 // #139: the identity channel has to reach a gateway-owned session's TOOL children as well, and the
 // only per-session channel that exists there is a Hermes plugin (`ctx.register_session_env`, whose
 // resolver runs in the gateway at spawn). Install it and make sure it is enabled. Both steps are
@@ -289,14 +329,18 @@ if ((process.env.HERMES_STUDIO_AGENT_ENV_PLUGIN ?? "1") !== "0") {
         : plug.enableAttempted ? `enable FAILED${plug.reason ? ` (${plug.reason})` : ""}` : "not enabled",
       wrap.written ? "cli wrapper written" : "cli wrapper current",
     ].join(", "));
-    // A launcher-managed Hermes refuses `plugins enable` from inside its own venv, so on those boxes
-    // the one step Studio cannot do for you is the one step that matters. Say it once, plainly, with
-    // the command — the wrapper above already keeps every documented command working meanwhile.
+    agentEnvHealth = agentEnvLabel(plug);
+    // #143: two channels, and only ONE of them has a fallback. Saying 「走兜底」 without that
+    // distinction is what made this read as "degraded but working" while the skill channel was in
+    // fact completely dark — the CLI keeps answering, the skills simply do not exist.
     if (plug.present && !plug.enabled) {
-      console.warn("[hermes-studio] #139: 插件已就位但没启用。跑一次（要在 launcher 外面跑的 Hermes 里）："
-        + `HERMES_HOME=${HERMES_DEFAULT_HOME} hermes plugins enable ${AGENT_ENV_PLUGIN_ID}，`
-        + "然后重启 gateway。没启用之前会话里走的是 ~/.hermes-studio/bin/hermes-studio 兜底。");
+      console.warn("[hermes-studio] #143: 插件已就位但没启用，两条通道要分开看 ——"
+        + "① CLI 通道有兜底，会话里 \"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}\" 照样能跑；"
+        + "② 技能通道没有兜底：技能根只由这个插件注册（#142），没启用就是彻底看不见，skill_view 会回 not found。"
+        + ` remedy：在 launcher 外面跑 HERMES_HOME=${HERMES_DEFAULT_HOME} hermes plugins enable ${AGENT_ENV_PLUGIN_ID}，`
+        + "然后重启 gateway。Studio 会按退避自动重试；当前状态见 /healthz 的 agentEnv。");
     }
+    scheduleAgentEnvRetry(HERMES_DEFAULT_HOME, 0);
   } catch (e) {
     console.warn(`[hermes-studio] #139 agent env skipped: ${e instanceof Error ? e.message : e}`);
   }
@@ -2280,7 +2324,14 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
       return res.end(JSON.stringify({ ok: true, revoked }));
     }
     if (url.pathname === "/healthz") {
-      return send(res, 200, { ok: true, ts: Date.now(), backends: store.listBackends().map((r) => r.id) });
+      // #143: the skill channel's liveness IS health. A box where the plugin never got enabled is
+      // indistinguishable from a working one from the outside — the CLI fallback keeps every
+      // documented command answering — so say it here rather than leaving it in a boot log line.
+      // The label carries no path and no secret, which keeps this public endpoint harmless.
+      return send(res, 200, {
+        ok: true, ts: Date.now(), backends: store.listBackends().map((r) => r.id),
+        agentEnv: agentEnvHealth,
+      });
     }
     // ---- backend registry (M6) --------------------------------------------------------------
     // A row says which COMMAND, which HERMES_HOME and which profile a slot spawns with; `plan`
