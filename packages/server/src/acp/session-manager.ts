@@ -2889,6 +2889,9 @@ export class SessionManager {
        * 记成边会让图上出现一堆来回的环；不传 = 不记。
        */
       originKind?: "handoff" | "dispatch" | "spawn";
+      /** 实时通话（live 档）的委派：语音模型在后台会话里跑的这一行不是操作者说的，页面按「委托」卡片
+       *  渲染，而不是冒充用户气泡（#148）。 */
+      via?: "live-call";
       /**
        * Client-generated id of the prompt that is being sent (issue #26). Echoed on the `turn-start`
        * this call causes, so a page can prove its frame landed instead of assuming `ws.send()` did
@@ -3047,6 +3050,7 @@ export class SessionManager {
           text: opts.localText ?? text,
           attachments: summarize(attachments),
           ...(opts.origin ? { origin: { sessionId: opts.origin.sessionId, title: opts.origin.title ?? null } } : {}),
+          ...(opts.via ? { via: opts.via } : {}),
           ...(opts.completion ? { completion: opts.completion } : {}),
         },
         createdAt: Date.now(),

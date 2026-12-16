@@ -708,6 +708,10 @@ button { font: inherit; }
    not pass for their own typing: accented label, dashed border, so one glance separates the two. */
 .msg.user.from-agent .role { color: var(--accent, #6ea8fe); letter-spacing: 0.2px; }
 .msg.user.from-agent .bubble { border-style: dashed; border-color: var(--accent, #6ea8fe); }
+/* 实时通话委派给后台的那一行（#148）：同样是 turn boundary，但话不是操作者说的 —— 跟跨会话消息一样
+   右对齐不冒充，用虚线框 + 暗色 label 区分开来。 */
+.msg.user.delegated .role { color: var(--text-dim); letter-spacing: 0.2px; }
+.msg.user.delegated .bubble { border-style: dashed; border-color: var(--text-dim); }
 .msg.plan, .msg.meta { align-items: stretch; } /* a plan/error block is a panel, not a bubble: it keeps the column */
 .msg .role { font-size: 11px; color: var(--text-dim); margin-bottom: 3px; letter-spacing: 0.4px; }
 /* WHO is speaking, on the message: the agent's own face + name, instead of the word "AGENT" (which

@@ -61,6 +61,30 @@ export function emoTagHint(): string {
   );
 }
 
+/** `[emo:x]` / `[emotion: x]` —— 控制信号，不是内容。正则也住 shared：提示词在这里写、剥离点在这里定义，
+ *  服务端的历史摘要、页面的渲染与朗读都用同一份，词表和剥离才不会互相漂移（剥离点漏一处，标记就被逐字
+ *  念出来）。
+ *
+ *  VALUE 部分故意放宽（任意非括号非换行、最多 32 字）：合法性由词表判定，不由正则判定。窄字符类会让
+ *  `[emo:very.happy]` / `[emo:开心😊]` / `[emo:two words]` 漏网被念出来，还会把 `[emo:surprised!]`
+ *  从 `!` 处劈开留下一个孤零零的 `]`。 */
+export const EMO_TAG = /\[\s*(?:emo|emotion)\s*[:：]\s*([^\]\[\n]{0,32}?)\s*\]/gi;
+
+/** 流式帧末尾的半截标记：`[emo:hap` / `[emo:开心`。VALUE 字符允许中文（流中途截断的中文值要整段去掉，
+ *  不能被念出来），但不含标点 —— 于是 `[emo:ha气真好呀，阳光灿烂。` 不会一路匹配到句末把正文吃掉。 */
+export const EMO_HALF_TAG = /\s*\[\s*(?:emo|emotion)\s*[:：]\s*[a-zA-Z\u4e00-\u9fa5_-]{0,16}$/i;
+
+/** Non-global twin —— `.test()` on a `/g` regex is stateful and would skip matches. */
+const EMO_TAG_TEST = new RegExp(EMO_TAG.source, "i");
+
+/** 剥掉标记。调用点必须在**念出来之前**和**渲染/落库之前**；没有标记时字节恒等返回（不改空白、
+ *  不破坏代码块缩进与对齐的表格行）。 */
+export function stripEmoTags(text: string): string {
+  const src = String(text ?? "");
+  if (!EMO_TAG_TEST.test(src) && !EMO_HALF_TAG.test(src)) return src;
+  return src.replace(EMO_TAG, "").replace(EMO_HALF_TAG, "").trim();
+}
+
 export type BackendId = "hermes" | "qoder" | "mock" | (string & {});
 
 export type SessionStatus =
@@ -875,7 +899,10 @@ export type ClientCommand =
       /** The QUEUE row this prompt came from (issue #104). The same row can reach the wire twice — two
        *  drains in one frame storm, a retry after a dead socket — and row ids are stable across both
        *  copies, so the server can recognise the second delivery instead of running the words twice. */
-      rowId?: string }
+      rowId?: string;
+      /** 实时通话（live 档）把语音模型的请求改写后交给本会话 —— 这一行不是操作者说的，聊天记录里
+       *  不能冒充成用户气泡（#148）。 */
+      via?: "live-call" }
   | { t: "cancel"; sessionId: string }
   | { t: "set-mode"; sessionId: string; modeId: string }
   | { t: "set-config"; sessionId: string; configId: string; value: string | number | boolean }

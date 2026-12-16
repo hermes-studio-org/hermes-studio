@@ -6,6 +6,7 @@
 //   · 事件解析（用户转写 / 模型转写 / 语音 delta / function call 结算 / 打断 flush）；
 //   · 把 Studio 会话的回复包成 `<system>…</system>` 消息让前台模型逐字念出来（ElevenLabs 同款套路）。
 import { resampleToPcm16 } from "./voice";
+import type { TusMood } from "./tusMood";
 
 export type LivePhase = "idle" | "connecting" | "listening" | "thinking" | "speaking" | "error";
 
@@ -25,13 +26,16 @@ export interface LiveHandlers {
   onAssistantText(text: string, final: boolean, info?: { item?: string; relayed?: boolean }): void;
   /** 语音被打断：item 这一行用户只听到了 heard 这些字 */
   onAssistantCut?(item: string, heard: string): void;
+  /** 开始念一段 Hermes 的回答：这一段的句首标记声明了哪个表情（#147）。
+   *  在 response.created 时触发 —— 音频紧跟着就开始播，和「这一句开播即换脸」对齐。 */
+  onMood?(mood: TusMood | null): void;
   /** 一轮完成的 function call（只在 response.done completed 后结算一次） */
   onToolCall(callId: string, name: string, args: string): void;
   onError(message: string): void;
   onClosed(reason: string): void;
 }
 
-interface PendingSpeech { kind: "say" | "create"; text?: string; }
+interface PendingSpeech { kind: "say" | "create"; text?: string; mood?: TusMood | null; }
 
 const INPUT_RATE = 16000;
 const OUTPUT_RATE = 24000;
@@ -77,6 +81,8 @@ export class LiveSession {
   private curItem = "";
   private curRelayed = false;
   private nextRelayed = false;
+  /** 下一段 say 的逐句表情（#147）：随队列项一起排队，response.created 时交给 onMood。 */
+  private nextMood: TusMood | null = null;
   private cutHeard = new Map<string, string>();
   private userTexts = new Map<string, string>();
   private userText = "";
@@ -258,6 +264,10 @@ export class LiveSession {
         this.curItem = String(resp.id ?? ev.response_id ?? `resp-${Date.now()}`);
         this.curRelayed = this.nextRelayed;
         this.nextRelayed = false;
+        const mood = this.nextMood;
+        this.nextMood = null;
+        // 这一段的句首标记 → 脸随「这一句开播」切换；没有标记时交给文本启发式（LiveCall）。
+        if (this.curRelayed && mood) this.h.onMood?.(mood);
         this.h.onAssistantText("", false, { item: this.curItem, relayed: this.curRelayed });
         this.syncPhase();
         return;
@@ -383,10 +393,10 @@ export class LiveSession {
   }
 
   /** Queue the text to be said word-for-word by the voice model (system note + response.create). */
-  say(text: string): void {
+  say(text: string, mood: TusMood | null = null): void {
     const clean = text.replace(/\s+/g, " ").trim();
     if (!clean) return;
-    this.speechQueue.push({ kind: "say", text: clean });
+    this.speechQueue.push({ kind: "say", text: clean, mood });
     this.pump();
   }
 
@@ -426,6 +436,7 @@ export class LiveSession {
     const next = this.speechQueue.shift();
     if (!next) return;
     this.nextRelayed = next.kind === "say";
+    this.nextMood = next.kind === "say" ? (next.mood ?? null) : null;
     if (next.kind === "say") {
       const text = `<system>Say this to the user now, word for word, then stop: ${next.text}</system>`;
       this.wsSend({
@@ -452,6 +463,7 @@ export class LiveSession {
     if (this.responding) this.wsSend({ type: "response.cancel" });
     this.delegateBusy = false;
     this.nextRelayed = false;
+    this.nextMood = null;
     if (this.ready) this.setPhase("listening");
   }
 
