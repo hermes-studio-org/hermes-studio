@@ -100,6 +100,17 @@ function sliceLine(raw: string): string {
  *  slices are still recognised by exact equality against our own `deriveTitle`. */
 const SLICE_MIN_PREFIX = 12;
 
+/** Strip the quotation/bracket furniture `cleanAgentTitle` removes from both ENDS of an agent
+ *  supplied name. Issue #149: the agent's slice frame is cleaned by `cleanAgentTitle` before it gets
+ *  here, so a prompt opening with 「【任务】…」 arrives as 「任务】…」 — while the reproductions below
+ *  (`deriveTitle` / `sliceLine`) strip only markdown furniture and keep the bracket. Comparing them
+ *  raw made every bracketed opener fail both tests, tier the slice as `llm`, and drop the REAL model
+ *  title arriving at the same rank. Normalising both sides with the cleaner's own rule keeps the
+ *  comparison in one normal form even if the cleaner grows more ornaments later. */
+function stripTitleDecor(s: string): string {
+  return s.replace(/^["'“”‘’《【\[]+/, "").replace(/["'“”‘’》】\]]+$/, "").trim();
+}
+
 /** Is `title` the operator's own words rather than a name the agent wrote?
  *
  *  Issue #89 established the mechanism: hermes announces TWO titles in the opening turn through the
@@ -119,13 +130,14 @@ const SLICE_MIN_PREFIX = 12;
  *  of the store instead of walking the transcript — this runs on every title frame.
  *  Callers pass TEXTS, so the live path and the one-time repair share exactly one implementation. */
 export function isPromptSliceText(title: string, prompts: Array<string | null | undefined>): boolean {
-  const cand = title.replace(/\s+/g, " ").trim();
+  const cand = stripTitleDecor(title.replace(/\s+/g, " ").trim());
   if (!cand) return false;
-  const body = cand.replace(/[…]+$/u, "").replace(/\.{2,}$/, "").trim();
+  const body = stripTitleDecor(cand.replace(/[…]+$/u, "").replace(/\.{2,}$/, "").trim());
   for (const raw of prompts) {
     if (!raw) continue;
-    if (deriveTitle(raw) === cand) return true;
-    const line = sliceLine(raw);
+    const derived = deriveTitle(raw);
+    if (derived && stripTitleDecor(derived) === cand) return true;
+    const line = stripTitleDecor(sliceLine(raw));
     if (!line) continue;
     if (body.length >= SLICE_MIN_PREFIX && line.startsWith(body)) return true;
   }

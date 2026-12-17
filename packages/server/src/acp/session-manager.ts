@@ -1744,6 +1744,13 @@ export class SessionManager {
     live.info.lastAt = this.#store.lastActivityAt().get(id) ?? live.info.createdAt;
     // the home is recorded with the row: it is the thing a later resume has to be checked against
     this.#store.upsertSession(sessionRow(live.info, plan.home));
+    // #149: an explicit title on CREATE (CLI `create --title`, the cockpit's create form, the bridge's
+    // cross-workspace transfer) is the operator NAMING this session — the same statement a manual
+    // rename makes. The INSERT above leaves `title_src` NULL, which reads as "never named", so the
+    // very first title frame (the agent's instant slice) outranked it and the operator's name was
+    // lost for good. Route it through the rename door so it is pinned at operator rank and later
+    // generated names only update the `auto_title` fallback.
+    if (title && title.trim()) this.#store.renameSession(id, title, null);
 
     child.stderr?.on("data", (d: Buffer) => {
       // stderr never touches the ndjson stream (design.md §8-2); keep tail for errors.
