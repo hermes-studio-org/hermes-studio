@@ -467,6 +467,13 @@ interface PendingCompletion {
  * so the card can colour itself honestly (a cancelled turn is not a failure, and a neutral
  * "still running at 30 min" is not a completion). Everything here is frozen at delivery time.
  */
+/** #151 — WHO stopped the running turn (identity, not the shape of the request). The operator
+ *  pressing stop is `user`; another session taking the floor (interrupt / steer fallback) or a
+ *  session calling `session stop` is `session` with the title read at stop time. */
+export type TerminatedBy =
+  | { kind: "user" }
+  | { kind: "session"; id: string; title: string | null };
+
 export interface CompletionBlock {
   source: string;
   sourceTitle: string | null;
@@ -476,8 +483,12 @@ export interface CompletionBlock {
   body: string;
   bodyChars: number;
   truncated: boolean;
-  /** A merged batch (>1 receipt in one wake): one entry per job, each with its own body. */
+  /** A merged batch (>1 receipt in one wake): one entry per job, each with their own body. */
   items?: CompletionBlock[];
+  /** #151: this is a 终止回推 — the turn was stopped by the operator or another session. The page
+   *  draws the one-row card; `prompt` is the full text of the prompt that was sent to the waiter
+   *  (it is the ONLY place the 「不要重新发起；等用户决定下一步。」 sentence lives). */
+  termination?: { by: TerminatedBy; prompt: string };
 }
 
 /** What the 主 agent reads about itself, written once into `<data>/main-bot/AGENTS.md` (issue #84).
@@ -725,7 +736,8 @@ interface LiveSession {
   /** #93-3: who took the floor with `--interrupt`, and WHICH turn it killed. Bound to the turn
    *  number rather than kept as a bare name: a stale name would exempt the wrong receipt later.
    *  Consumed (and cleared) only by the settle that reports that exact turn. */
-  cancelledBy?: { origin: string; turnSeq: number } | null;
+  /** #151 / #93-3: who stopped (or interrupted) THIS turn — consumed by its cancel settle. */
+  cancelledBy?: { by: TerminatedBy; turnSeq: number } | null;
   /** The spawn-time handshake, while it is still running.
    *
    *  `create()` no longer waits for it (that wait is what made 「新建会话」 feel broken), so the slot
@@ -3101,8 +3113,17 @@ export class SessionManager {
           // #93-3: remember WHO took the floor and WHICH turn is being killed — the receipt for that
           // turn is owed to every waiter EXCEPT this one (「我主动打断的，为什么还给我发取消通知」).
           const victim = s.turnSeq;
-          const by = opts.origin?.sessionId ?? null;
-          if (by) s.cancelledBy = { origin: by, turnSeq: victim };
+          // #151: the actor is the interrupting session when the prompt came from one; an
+          // interrupt with no origin (legacy UI interrupt / operator at the keyboard) is the user.
+          const by: TerminatedBy = opts.origin?.sessionId
+            ? {
+                kind: "session",
+                id: opts.origin.sessionId,
+                title: opts.origin.title ?? this.#store.getSession(opts.origin.sessionId)?.title
+                  ?? this.#sessions.get(opts.origin.sessionId)?.info.title ?? null,
+              }
+            : { kind: "user" };
+          s.cancelledBy = { by, turnSeq: victim };
           await this.cancel(sessionId);
           const mine = s.turnSeq;
           while ((s.busy || s.foreignBusy) && s.turnSeq === mine && Date.now() < deadline) {
@@ -3415,7 +3436,7 @@ export class SessionManager {
     entries: (TurnReply & { id?: string })[],
     outcome: {
       failed?: string; failureKind?: "send" | "turn"; note?: string; durationMs?: number;
-      stopReason?: string | null; cancelledBy?: string | null;
+      stopReason?: string | null; terminatedBy?: TerminatedBy | null;
     } = {},
   ): Promise<void> {
     if (!entries.length) return;
@@ -3423,8 +3444,62 @@ export class SessionManager {
     for (const e of entries) {
       // 自己发给自己的那种派活不回推：那就是一次普通发言，回一条「你跑完了」会变成乒乓。
       if (e.origin === target) continue;
-      // #93-3：取消的回执只送给**没参与这次打断**的等待者。自己抢的话头，自己不必被告知。
-      if (outcome.stopReason === "cancelled" && outcome.cancelledBy && e.origin === outcome.cancelledBy) continue;
+      // #93-3：取消的回执只送给**没参与这次打断**的等待者 —— 自己抢的话头，自己不必被告知。
+      // #151：操作者停的（actor=user）对所有等待者都发；终止方是会话时只豁免那个会话本人。
+      if (outcome.stopReason === "cancelled" && outcome.terminatedBy?.kind === "session"
+        && e.origin === outcome.terminatedBy.id) continue;
+      // #151：被用户或别的会话终止 → 独立的「终止回推」：一行折叠卡 + 原文 prompt。
+      // 所有等待方都收到并被唤醒（不再静默）；谁终止的写进卡片与 prompt。
+      const by = outcome.stopReason === "cancelled" && outcome.terminatedBy ? outcome.terminatedBy : null;
+      if (by) {
+        const targetTitle0 = this.#store.getSession(target)?.title
+          ?? this.#sessions.get(target)?.info.title ?? null;
+        const whoTitle = by.kind === "session" ? (by.title?.trim() || by.id) : "";
+        const byCard = by.kind === "user" ? "被用户终止了" : `被会话「${whoTitle}」终止了`;
+        const byPrompt = by.kind === "user"
+          ? "被用户终止了"
+          : `被会话「${whoTitle}」（${by.id.slice(0, 8)}）终止了`;
+        const quoted = payloadText(this.#store.lastAgentPayload(target, e.turnSeq));
+        const { body, bodyChars, truncated } = clipBody(quoted, replyBodyMax());
+        const secStr = secs ?? "?";
+        const head = `【终止回推】『${e.brief}』${byPrompt}（${secStr} 秒）。`;
+        const promptText = body
+          ? `${head}\n\n${body}${truncated ? truncationTail(target, bodyChars) : ""}\n不要重新发起；等用户决定下一步。`
+          : `${head}\n不要重新发起；等用户决定下一步。`;
+        const completion: CompletionBlock = {
+          source: target,
+          sourceTitle: receiptSourceTitle(targetTitle0, target),
+          status: "cancelled",
+          durationMs: outcome.durationMs ?? null,
+          doneWhen: e.doneWhen ?? null,
+          body, bodyChars, truncated,
+          termination: { by, prompt: promptText },
+        };
+        const item: PendingCompletion = {
+          text: promptText, kind: "reply",
+          origin: { sessionId: target, title: e.brief },
+          line: `『${e.brief}』${byCard}（${secStr} 秒）`,
+          target, completion,
+        };
+        if (e.id) {
+          try {
+            this.#store.patchTurnReply(e.id, { body, body_truncated: truncated ? 1 : null });
+          } catch { /* best effort: the in-memory entry already carries it */ }
+        }
+        const liveOrigin = this.#sessions.get(e.origin);
+        if (liveOrigin) {
+          this.#queueOrWakeCompletion(liveOrigin, item);
+          continue;
+        }
+        try {
+          await this.resume(e.origin);
+          const back = this.#sessions.get(e.origin);
+          if (back) this.#queueOrWakeCompletion(back, item);
+        } catch (err) {
+          console.log(`[hermes-studio] termination reply dropped for ${e.origin}: ${errMessage(err)}`);
+        }
+        continue;
+      }
       // #93-2：说清的是「哪一笔活」（登记时刻固化），不是目标此刻叫什么名字。
       const line = outcome.note
         ? `『${e.brief}』${outcome.note}`
@@ -3505,7 +3580,7 @@ export class SessionManager {
     // number and consume it here (a leftover name would silently excuse a later receipt).
     const live = this.#sessions.get(target);
     const mark = live?.cancelledBy ?? null;
-    const cancelledBy = mark && upToTurn !== null && mark.turnSeq === upToTurn ? mark.origin : null;
+    const terminatedBy = mark && upToTurn !== null && mark.turnSeq === upToTurn ? mark.by : null;
     if (mark && (upToTurn === null || upToTurn >= mark.turnSeq)) live!.cancelledBy = null;
     if (upToTurn !== null) {
       const before = this.#lastSettledTurn.get(target);
@@ -3559,7 +3634,7 @@ export class SessionManager {
     if (terminal) {
       if (!rows.size) this.#turnReplies.delete(target);
       void this.#deliverTurnReplies(target, entries, {
-        ...outcome, cancelledBy,
+        ...outcome, terminatedBy,
         ...(noSuccess ? { note: `这一轮没能做完（${outcome.stopReason}），不是完成回执；要看内容用 session messages ${target}` } : {}),
       });
       // The 主 agent's rail row draws one dot per outstanding delegation; a settled receipt is exactly
@@ -3766,7 +3841,7 @@ export class SessionManager {
   /** @returns whether a turn was actually interrupted — `false` for an idle/absent slot, so a caller
    *  (the cockpit CLI's `session stop`) can tell the operator "nothing was running" instead of
    *  reporting a stop that never happened. */
-  async cancel(sessionId: string): Promise<boolean> {
+  async cancel(sessionId: string, by?: TerminatedBy): Promise<boolean> {
     const s = this.#sessions.get(sessionId);
     if (!s) return false;
     if (!s.conn || !s.info.acpSessionId) return false;
@@ -3782,6 +3857,8 @@ export class SessionManager {
       console.log(`[hermes-studio] cancel ignored for ${sessionId}: no turn is running`);
       return false;
     }
+    // #151: remember WHO is stopping this turn — the cancel settle turns it into a 终止回推.
+    if (by) s.cancelledBy = { by, turnSeq: s.turnSeq };
     console.log(`[hermes-studio] cancel sent for ${sessionId}`);
     await s.conn.cancel({ sessionId: s.info.acpSessionId }).catch(() => {});
     return true;
@@ -3800,10 +3877,10 @@ export class SessionManager {
    *      `stopped:true`（#108 假成功）。
    *   3. **什么都没有**：老实说没有。
    */
-  async stopTurn(id: string): Promise<StopOutcome> {
+  async stopTurn(id: string, by: TerminatedBy = { kind: "user" }): Promise<StopOutcome> {
     const live = this.#sessions.get(id);
     if (live?.busy && live.conn && live.info.acpSessionId) {
-      await this.cancel(id);
+      await this.cancel(id, by);
       if (await this.#awaitTurnGone(id, STOP_SETTLE_MS)) return { status: "stopped", woke: false };
       // Delivered, but a turn boundary is still ahead of us (#109). Waiting longer inline would
       // hold the request for as long as the agent's current tool call runs, so answer "delivered,
