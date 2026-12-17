@@ -76,7 +76,7 @@ try {
 
   // 记录真正写进 socket 的 prompt 帧（不吞，让 ack 正常回来）
   await ev(`(() => { window.__sent = []; window.__origSend = WebSocket.prototype.send;
-    WebSocket.prototype.send = function (data) { try { const m = JSON.parse(data); if (m && m.t === 'prompt') window.__sent.push({ text: String(m.text), interrupt: m.interrupt === true }); } catch (e) {} return window.__origSend.call(this, data); };
+    WebSocket.prototype.send = function (data) { try { const m = JSON.parse(data); if (m && m.t === 'prompt') window.__sent.push({ text: String(m.text), steer: m.steer === true, interrupt: m.interrupt === true }); } catch (e) {} return window.__origSend.call(this, data); };
     return 1; })()`);
   await ev(`(document.querySelector('button[aria-label="开始语音通话"]').click(), 1)`);
   if (!(await waitFor(`document.querySelector('.call-mode') ? 1 : 0`, 12000))) throw new Error("call overlay never opened");

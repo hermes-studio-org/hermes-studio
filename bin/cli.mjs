@@ -122,10 +122,12 @@ another one
   hermes-studio session archive <id>        OPERATOR ONLY — hide it from the rail (live: its process stops).
                                        NOT a delete: the transcript stays and "unarchive" brings it back.
   hermes-studio session unarchive <id>      OPERATOR ONLY — bring it back into the rail
-  hermes-studio session send <id> <text…> [--wake] [--interrupt] [--reply-on-done]
+  hermes-studio session send <id> <text…> [--wake] [--steer] [--reply-on-done]
                                        deliver a message into another session (stdin if no text);
                                        --wake also starts the target when it is cold;
-                                       --interrupt cancels the turn it is running first (explicit)
+                                       --steer inserts your message into the running turn when busy
+                                       (Hermes steer — no cancel, the turn keeps going); idle = a
+                                       plain turn. Older name --interrupt means the same.
   hermes-studio session replies list [--all] [--table]
                                        list your outstanding --reply-on-done registrations (target,
                                        state, brief, elapsed); --all is operator-only (everyone's)
@@ -880,16 +882,16 @@ if (cmd === "capabilities") {
     // build JSON to say it. With no words, stdin is accepted: either a JSON `{"message": "…"}` (what
     // older callers sent) or the raw text.
     const wantWake = args.includes("--wake");
-    const wantInterrupt = args.includes("--interrupt");
+    const wantSteer = args.includes("--steer") || args.includes("--interrupt");
     // #59：`--reply-on-done` 不是"抢话头"，是"回我一声"。现在两种 send 都立即返回（不再等目标
     // 回合跑完）；带这个标志时额外让服务端在目标回合结束时往本会话投一条【完成回推】。
     // 派活给一个要跑十分钟的会话时，用这个标志才拿得到"跑完了"的信号。
     const wantReply = args.includes("--reply-on-done");
     // #133: `--done-when "<完成判据>"` — what the caller will judge the job by. It takes a VALUE, so
     // it is consumed as a pair; leaving it in the text would inject the flag into the target's prompt.
-    const FLAGS = new Set(["--wake", "--interrupt", "--reply-on-done", "--done-when"]);
+    const FLAGS = new Set(["--wake", "--steer", "--interrupt", "--reply-on-done", "--done-when"]);
     const straySend = args.slice(1).filter((a) => a.startsWith("--") && !FLAGS.has(a));
-    if (straySend.length) fail("bad_request", `unknown flag ${straySend[0]} (usage: hermes-studio session send <id> <text…> [--wake] [--interrupt] [--reply-on-done] [--done-when "<判据>"])`);
+    if (straySend.length) fail("bad_request", `unknown flag ${straySend[0]} (usage: hermes-studio session send <id> <text…> [--wake] [--steer] [--reply-on-done] [--done-when "<判据>"])`);
     let doneWhen = "";
     const words = [];
     for (let i = 1; i < args.length; i += 1) {
@@ -918,7 +920,7 @@ if (cmd === "capabilities") {
       res = await fetch(`${EP}/api/cockpit/send`, {
         method: "POST",
         headers: headers(true),
-        body: JSON.stringify({ to: id, message, ...(wantWake ? { wake: true } : {}), ...(wantInterrupt ? { interrupt: true } : {}), ...(wantReply ? { replyOnDone: true } : {}), ...(doneWhen ? { doneWhen } : {}) }),
+        body: JSON.stringify({ to: id, message, ...(wantWake ? { wake: true } : {}), ...(wantSteer ? { steer: true } : {}), ...(wantReply ? { replyOnDone: true } : {}), ...(doneWhen ? { doneWhen } : {}) }),
       });
     } catch (e) {
       fail("unreachable", `the cockpit did not answer: ${e?.message ?? e}`);
@@ -945,8 +947,8 @@ if (cmd === "capabilities") {
           body?.delivered_after_wake
             ? "the target was COLD: this call woke it (a process now exists) and then delivered."
             : null,
-          body?.interrupted
-            ? "the target was BUSY: its turn was interrupted (cancelled, then the session was waited to really stop) before yours started — the words it had already produced stay in its transcript."
+          body?.steered
+            ? "the target was BUSY: your message was steered INTO its running turn (Hermes steer — nothing was cancelled, no new turn was started); the answer will include it."
             : null,
           body?.reply_on_done
             ? "reply-on-done: this call returned as soon as the target's turn STARTED. The cockpit now posts a 【完成回推】 only when the WHOLE dispatch chain goes idle (not merely when one turn ends) — a delegation that spawns subagents reports when they finish, not the 29-second 'i dispatched them' turn. The notice carries the target id and wall-clock duration, NOT the answer body; read that with `session messages <target>`. Track/regret it with `session replies list` / `session replies cancel <id>`."

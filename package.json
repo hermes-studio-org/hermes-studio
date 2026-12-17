@@ -116,6 +116,7 @@
     "reply-on-done-v2-restart": "node scripts/qa/reply-on-done-v2-restart.mjs",
     "idle-grace-gap": "node scripts/qa/idle-grace-gap.mjs",
     "busy-refusal-0444": "node scripts/qa/busy-refusal-0444.mjs",
+    "steer-busy": "node scripts/qa/steer-busy.mjs",
     "turn-usage": "tsx scripts/qa/turn-usage.mts",
     "turn-usage-sweep": "node scripts/qa/turn-usage-sweep.mjs",
     "tts-stream-units": "tsx scripts/qa/tts-stream-units.mts",

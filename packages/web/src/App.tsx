@@ -3452,7 +3452,7 @@ function DelegationCard({ m, busy }: { m: Extract<MsgView, { kind: "user" }>; bu
   const [open, setOpen] = useState(false);
   return (
     <div className="msg user delegated" data-via="live-call">
-      <div className="role">实时通话 · 已委托后台{busy ? " · 后台处理中…" : ""}</div>
+      <div className="role">实时通话 · 已委托后台{m.steer ? " · 插话" : ""}{busy ? " · 后台处理中…" : ""}</div>
       <div className="bubble delegation">
         {m.original ? <div className="delegation-orig">🎙 {m.original}</div> : null}
         <button
@@ -3483,12 +3483,13 @@ function Bubble({ m, sid, backend, last, busy, live, base }: { m: MsgView; sid: 
       // foldVoiceIntoDelegations 收进 m.original。
       if (m.via === "live-call") return <DelegationCard m={m} busy={busy} />;
       return (
-        <div className={`msg user${m.from ? " from-agent" : ""}`}>
+        <div className={`msg user${m.from ? " from-agent" : ""}${m.steer ? " steered" : ""}`}>
           {/* «YOU» is only true when the operator typed it. A cross-session message is a turn
               boundary too, but presenting another agent's words as the operator's own is exactly the
               kind of quiet lie this cockpit must not tell. */}
           <div className="role" title={m.from ? `会话 ${m.from.id}` : undefined}>
             {m.from ? `来自「${m.from.title}」` : "YOU"}
+            {m.steer ? " · 插话（塞进正在跑的回合）" : ""}
           </div>
           <div className="bubble">
             {m.files.length > 0 ? (
@@ -5452,7 +5453,7 @@ function Composer({ v, call, onCloseCall }: { v: SessionView; call: boolean; onC
   const modKey = /Mac|iPhone|iPad/.test(navigator.platform ?? "") ? "⌘" : "Ctrl+";
   // `<= 720`, matching the CSS drawer breakpoint (`max-width: 720px`): `< 720` made 720px itself
   // advertise the desktop shortcut while the layout had already switched to the drawer.
-  const busyHint = window.innerWidth <= 720 ? "message… (Enter queues)" : `message… (${modKey}Enter interrupts · Enter queues)`;
+  const busyHint = window.innerWidth <= 720 ? "message… (Enter queues)" : `message… (${modKey}Enter steers · Enter queues)`;
   const [pick, setPick] = useState(0); // highlighted row in the slash palette
   // @ 跨工作空间转交：两段式选择器的**打开态**（纯 UI；排序与过滤的规则在 mention.ts 里）。
   // `start` 是那个 `@` 在文本里的下标 —— 取消时要把这个字符删掉，恢复成操作员打字前的样子。
@@ -5746,9 +5747,10 @@ function Composer({ v, call, onCloseCall }: { v: SessionView; call: boolean; onC
    *  (issue #14). Two steps with the mouse (Enter, then the queue row's ↑) become one keystroke.
    *
    *  `cockpit.sendNow` is enqueue + `sendQueuedNow`, so the words still get a queue row (✕/✎), the
-   *  `#takingFloor` guard, and the server's `interrupt: true` hand-over. Idle is the same call:
-   *  interrupt with no turn running is a plain prompt. A COLD slot has nothing to interrupt — it goes
-   *  through `sendToCold` like Enter does (one wake, deduped, and its drain already interrupts). */
+   *  `#takingFloor` guard, and the server's `steer: true` hand-over (0.55.0：忙时把这句话塞进正在
+   *  跑的那一回合 —— Hermes steer，不取消重开). Idle is the same call: steer with no turn running is
+   *  a plain prompt. A COLD slot has nothing to steer — it goes through `sendToCold` like Enter does
+   *  (one wake, deduped, and its drain is a plain prompt as well). */
   const sendNow = () => {
     const t = text.trim();
     maybeLearnFromAsr(t);

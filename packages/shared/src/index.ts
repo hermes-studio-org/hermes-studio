@@ -596,6 +596,10 @@ export type ServerEvent =
    *  (issue #74 review): the message is in the server's hands, and reporting it as lost invites a
    *  retry that sends it twice. */
   | { t: "prompt-held"; sessionId: string; pid: string }
+  /** 0.55.0 忙时插话（Hermes steer）落地：这一句被塞进了**正在跑的回合**，不会再起新回合 ——
+   *  所以没有 `turn-start` 可等。页面像拿到 turn-start 一样结清这一发（队列行退休、看门狗停表），
+   *  但不动「这一轮在忙」：同一轮还在跑。 */
+  | { t: "prompt-steered"; sessionId: string; pid: string }
   /** The server recognises this prompt as a SECOND delivery of one it already ran (#104): same session,
    *  same queue row (`rowId`), inside the duplicate window. The words are in the transcript — the frame
    *  is a confirmation, not a refusal, so the page retires the row instead of asking for a resend. */
@@ -887,11 +891,14 @@ export interface AttachmentSummary {
 
 export type ClientCommand =
   | { t: "resume"; lastSeq: Record<string, number> }
-  /** `interrupt: true` = "I am taking the floor": if a turn is still running, cancel it and
-   *  wait for it to actually stop before sending this prompt. Call mode sends every utterance
-   *  this way (the operator speaking over the agent IS the interrupt), which is also what
-   *  removes the race between an async cancel and the next prompt. */
-  | { t: "prompt"; sessionId: string; text: string; attachments?: PromptAttachment[]; interrupt?: boolean;
+  /** `steer: true` = 「忙时插话」: if a turn is still running, put this sentence INTO that running
+   *  turn (Hermes' own steer, ACP `/steer <text>` → gateway `session.steer`) instead of cancelling
+   *  and starting over — the agent adjusts while it works. Call mode sends every utterance this way
+   *  (the operator speaking over the agent is steering it). On an idle session it is a plain prompt;
+   *  when the running turn cannot be steered (attachments, a turn we did not submit, a non-gateway
+   *  agent) the server falls back to cancel → wait-until-stopped → new turn. `interrupt` is the
+   *  pre-0.55.0 name of the same intent and is still accepted as an alias. */
+  | { t: "prompt"; sessionId: string; text: string; attachments?: PromptAttachment[]; steer?: boolean; interrupt?: boolean;
       /** Client-generated id for THIS prompt, echoed back on the `turn-start` it causes (issue #26).
        *  Without it a page can only guess whether its frame landed: a socket that dies without a FIN
        *  stays `OPEN` in JS, so `send()` returns true for a frame nobody received and the operator's

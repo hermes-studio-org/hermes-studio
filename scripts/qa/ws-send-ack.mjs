@@ -89,14 +89,24 @@ try {
   check("that turn-start echoed the prompt's pid", started?.pid === pid, `pid=${String(started?.pid)}`);
 
   // A prompt without a pid must not invent one (the page turns it into a confirmed send by session).
-  ws.send(JSON.stringify({ t: "prompt", sessionId: sid, text: "second", interrupt: true }));
-  const until2 = Date.now() + 8000;
+  // 0.55.0: sent on an IDLE second session — a busy session now steers the running turn instead of
+  // starting a new one, and this assertion is about the pid echo, not about busy handling.
+  const created2 = await (await fetch(`${BASE}/api/sessions`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify({ backend: "mock", cwd: "/tmp", title: "ack probe 2（自动删除）" }),
+  })).json();
+  const sid2 = created2?.id;
+  await sleep(300);
+  ws.send(JSON.stringify({ t: "prompt", sessionId: sid2, text: "second" }));
+  const until2 = Date.now() + 15000;
   let second = null;
   while (Date.now() < until2 && !second) {
-    second = frames.filter((f) => f.t === "turn-start" && f.sessionId === sid)[1];
+    second = frames.find((f) => f.t === "turn-start" && f.sessionId === sid2);
     if (!second) await sleep(100);
   }
   check("a pid-less prompt answers with a pid-less turn-start", Boolean(second) && second.pid === undefined);
+  await fetch(`${BASE}/api/sessions/${sid2}`, { method: "DELETE", headers: { authorization: `Bearer ${token}` } }).catch(() => {});
 
   // ---- 2. a peer that never answers a ping is reaped --------------------------------------------
   // `pong` is what the ws client calls when the server pings; making it a no-op is exactly the

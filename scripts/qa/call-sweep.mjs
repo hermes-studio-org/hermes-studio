@@ -690,8 +690,8 @@ try {
   await feed(0, "这是一句完整的话");
   const sentFull = await waitFrames("prompt", promptsBefore + 1, 5000);
   const fullFrame = await ev2(`window.__frames.filter((f) => f && f.t === "prompt").slice(-1)[0] ?? null`);
-  check("a full sentence IS auto-sent, and it carries interrupt (说话即接管)",
-    sentFull === true && fullFrame?.interrupt === true && String(fullFrame?.text ?? "").includes("完整"),
+  check("a full sentence IS auto-sent, and it carries steer (说话即插话接管)",
+    sentFull === true && fullFrame?.steer === true && String(fullFrame?.text ?? "").includes("完整"),
     JSON.stringify(fullFrame));
   check("the call goes to thinking once the sentence is out", await waitPhase2("thinking", 2000));
   await feed(0, "");       // the injected transcript is the harness's to clear, not the app's

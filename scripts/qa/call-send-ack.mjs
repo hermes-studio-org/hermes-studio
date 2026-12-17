@@ -84,7 +84,7 @@ try {
     window.__swallowed = 0; window.__drop = [];
     window.__origSend = WebSocket.prototype.send;
     WebSocket.prototype.send = function (data) {
-      try { const m = JSON.parse(data); if (m && m.t === 'prompt') { window.__swallowed++; (window.__drop = window.__drop || []).push({ pid: m.pid ?? null, hasPid: 'pid' in m, interrupt: m.interrupt === true, text: String(m.text).slice(0,40) }); return; } } catch (e) {}
+      try { const m = JSON.parse(data); if (m && m.t === 'prompt') { window.__swallowed++; (window.__drop = window.__drop || []).push({ pid: m.pid ?? null, hasPid: 'pid' in m, steer: m.steer === true, text: String(m.text).slice(0,40) }); return; } } catch (e) {}
       return window.__origSend.call(this, data);
     }; return 1;
   })()`);
@@ -124,10 +124,10 @@ try {
 
   await sleep(800);
   check("the probe really swallowed the prompt frame (half-open socket)", (await ev("window.__swallowed")) >= 1, `swallowed=${await ev("window.__swallowed")} drop=${await ev("JSON.stringify(window.__drop)")}`);
-  // 核心主张有两条，任何一条回退都必须转红：帧带 pid（有回执）且 interrupt 保留（抢话语义）。
+  // 核心主张有两条，任何一条回退都必须转红：帧带 pid（有回执）且 steer 保留（抢话/插话语义）。
   const drop0 = JSON.parse((await ev("JSON.stringify(window.__drop)")) || "[]")[0] ?? {};
   check("the swallowed frame carries a pid (so the watchdog can judge it)", drop0.hasPid === true, JSON.stringify(drop0));
-  check("…and interrupt:true (the call still takes the floor)", drop0.interrupt === true, JSON.stringify(drop0));
+  check("…and steer:true (the call still takes the floor — 0.55.0 steers into the running turn)", drop0.steer === true, JSON.stringify(drop0));
   // 发送那一刻就落盘：页面在这 8s 里被回收/崩溃，这句话也不能消失（0–8s 的持久化窗口）。
   check("the sentence is persisted BEFORE the ack timeout (survives a discarded page)",
     await ev(`(()=>{try{const r=JSON.parse(localStorage.getItem('hermes-studio.queue.${sid}')||'[]'); return r.some(x=>String(x.text||'').includes('通话发送探针'))}catch{return false}})()`));

@@ -64,6 +64,9 @@ export type MsgView =
       original?: string;
       /** 属于哪一轮（#148）：通话字幕按它归组；undefined = 未归属（旧行）。 */
       turnId?: number;
+      /** 0.55.0 忙时插话（Hermes steer）：这句话塞进了**正在跑的那一回合** —— 它是一条用户气泡，
+       *  但**不是**回合边界（不推进 `v.turn`、不切断上一轮的答复）。 */
+      steer?: true;
     }
   | { key: string; kind: "agent"; text: string; open: boolean; at?: number; turnId?: number }
   | { key: string; kind: "thought"; text: string; open: boolean; at?: number; turnId?: number }
@@ -1018,11 +1021,11 @@ export class Cockpit {
    *  with a `pid` and registered in `#pendingSends`; the server echoes the pid on the `turn-start` it
    *  causes. Silence within `SEND_ACK_MS` means nobody received it, and the words go back into the
    *  queue as an `unsure` row rather than vanishing. */
-  sendPrompt(sessionId: string, text: string, attachments: PromptAttachment[] = [], interrupt = false, persist = false, via?: "live-call"): void {
+  sendPrompt(sessionId: string, text: string, attachments: PromptAttachment[] = [], steer = false, persist = false, via?: "live-call"): void {
     if (!text.trim() && !attachments.length) return;
     this.#sendAcked(sessionId, {
       text, attachments,
-      ...(interrupt ? { interrupt: true } : {}),
+      ...(steer ? { steer: true } : {}),
       ...(persist ? { persist: true } : {}),
       ...(via ? { via } : {}),
     });
@@ -1035,7 +1038,8 @@ export class Cockpit {
   #sendAcked(sessionId: string, opts: {
     text: string;
     attachments: PromptAttachment[];
-    interrupt?: boolean;
+    /** 0.55.0 忙时插话（Hermes steer）：忙时把话塞进正在跑的那一回合，不取消重开。 */
+    steer?: boolean;
     rowId?: string;
     /** 只记在本地、不上线：操作者亲手重发（↑）时不能带 rowId（服务器的 #104 幂等会把它当同一行的
      *  第二份吞掉），但看门狗超时后必须知道「退回哪一行」——否则会另插一条 unsure，旧行永远卡在
@@ -1057,7 +1061,7 @@ export class Cockpit {
       }]);
     }
     const cmd: ClientCommand = { t: "prompt", sessionId, text: opts.text, attachments: opts.attachments, pid,
-      ...(opts.interrupt ? { interrupt: true } : {}), ...(opts.rowId ? { rowId: opts.rowId } : {}),
+      ...(opts.steer ? { steer: true } : {}), ...(opts.rowId ? { rowId: opts.rowId } : {}),
       ...(opts.via ? { via: opts.via } : {}) };
     // 队列里已经有这一行时，断线分支必须**不再排一份**（否则重连后同一句话说两遍）。
     const delivered = this.send(cmd, { queueIfOffline: !trackRowId });
@@ -1172,7 +1176,7 @@ export class Cockpit {
       // A prompt is not a wire-level command we may replay later: the replay knows nothing about what
       // the agent did in the meantime, so a message pressed during a blip can land on a busy turn and
       // be refused. File it in the queue instead — the queue is the operator's, it survives a reload,
-      // and it hands over at the next turn-end with `interrupt: true`, which is safe either way.
+      // and it hands over at the next turn-end with `steer: true` while idle (a plain prompt), which is safe either way.
       // 调用方已经有这一行在队列里（通话持久行 / 重发）时不准再排一份：两份同文行会让重连后的
       // drain 把同一句话说两遍，而且两行互相顶住。
       if (opts?.queueIfOffline !== false) this.enqueuePrompt(cmd.sessionId, cmd.text, cmd.attachments ?? []);
@@ -1366,8 +1370,9 @@ export class Cockpit {
       : rows.filter((r) => r.id !== id)); // emptied = dropped, not an empty prompt in line
   }
 
-  /** The ↑: take the floor NOW. `interrupt: true` is the server's own "cancel the running turn and
-   *  wait for it to really stop" hand-over — the same path a spoken call utterance uses. */
+  /** The ↑: take the floor NOW. `steer: true` is the server's own hand-over — while a turn is
+   *  running your sentence is steered INTO it (Hermes steer, no cancel, no new turn); nothing
+   *  running means a plain prompt. Same path a spoken call utterance uses. */
   sendQueuedNow(sessionId: string, id: string): void {
     const rows = this.#queues.get(sessionId) ?? [];
     const item = rows.find((r) => r.id === id);
@@ -1381,21 +1386,22 @@ export class Cockpit {
     // the watchdog restore THIS row instead of filing a duplicate of the same sentence.
     // NO `rowId`: ↑ / ⌘Enter 是操作者**亲手**再发一次（他刚在一行 unsure 上按了按钮）。带上行号会让
     // 服务器的幂等（#104）把这一次当成「同一行的第二份副本」吞掉 —— 幂等只属于自动 drain，不属于人。
-    this.#sendAcked(sessionId, { text: item.text, attachments: item.attachments, interrupt: true, trackRowId: id });
+    this.#sendAcked(sessionId, { text: item.text, attachments: item.attachments, steer: true, trackRowId: id });
   }
 
-  /** ⌘/Ctrl+Enter — 插话: put what is in the box on the floor NOW, interrupting the running turn.
+  /** ⌘/Ctrl+Enter — 插话: put what is in the box on the floor NOW, steered into the running turn
+   *  (Hermes steer — the turn is not cancelled, it adjusts).
    *
    *  Deliberately composed of the two verbs above rather than a third send path: file it
    *  (`enqueuePrompt`), then force it through (`sendQueuedNow`). That way the operator's words get
    *  exactly what a queued message gets — a ✕/✎ row in history, the `#takingFloor` guard against
-   *  two turns racing, and the same `interrupt: true` hand-over the queue's ↑ button and a spoken
-   *  call utterance both use. A separate "send with interrupt" call site would be a second place for
+   *  two turns racing, and the same `steer: true` hand-over the queue's ↑ button and a spoken
+   *  call utterance both use. A separate "send with steer" call site would be a second place for
    *  the queue and the wire to disagree.
    *
-   *  Idle/ready is not a special case: `interrupt` on a session with no turn running is a plain
-   *  prompt (the server only cancels when there is something to cancel). A COLD slot has no turn to
-   *  interrupt either, so App routes it through `sendToCold` (one wake, deduped, interrupt on drain). */
+   *  Idle/ready is not a special case: `steer` on a session with no turn running is a plain
+   *  prompt (/steer only exists while a turn runs). A COLD slot has no turn to steer either, so App
+   *  routes it through `sendToCold` (one wake, deduped, steer on drain). */
   sendNow(sessionId: string, text: string, attachments: PromptAttachment[] = []): void {
     if (!text.trim() && !attachments.length) return;
     this.#loadQueue(sessionId);
@@ -2723,6 +2729,14 @@ export class Cockpit {
         this.#armHeldWatch(e.pid);
         break;
       }
+      case "prompt-steered": {
+        // 0.55.0 忙时插话（Hermes steer）：这一句被塞进了**正在跑的回合**，不会再有 turn-start 来
+        // 证明它落地。像拿到 turn-start 一样结清这一发（队列行退休、看门狗停表），但**不**动 v.busy：
+        // 同一轮还在跑。
+        this.#settleQueue(e.sessionId);
+        this.#confirmSent(e.sessionId, e.pid);
+        break;
+      }
       case "workflow-started": {
         // 发起实例的服务端回执：带新实例 id。面板据此明确选中刚发起的那一个（试玩 #1），
         // 不用列表顺序/时序猜。用 window 事件而非直接改面板 state —— 实例数据仍由面板 REST 轮询自取。
@@ -2844,6 +2858,7 @@ export class Cockpit {
           at,
           ...(completion ? { completion } : {}),
           ...(p.via === "live-call" ? { via: "live-call" as const } : {}),
+          ...(p.steer === true ? { steer: true as const } : {}),
           ...(m.turnId !== undefined ? { turnId: m.turnId } : {}),
           ...(raw && typeof raw.sessionId === "string"
             ? { from: { id: raw.sessionId, title: String(raw.title ?? "").trim() || "另一个会话" } }
@@ -2854,9 +2869,11 @@ export class Cockpit {
                 .map((a) => ({ kind: String(a.kind ?? ""), name: String(a.name ?? "file") }))
             : [],
         });
-        // A user row IS a turn boundary. Only the live fold counts them: a paged older batch
-        // is history, and letting it bump the counter would retire the live plan behind our back.
-        if (!opts?.list) {
+        // A user row IS a turn boundary — except a 0.55.0 steered insertion, which lands INSIDE the
+        // running turn and must not retire the live plan or start a new turn. Only the live fold
+        // counts them: a paged older batch is history, and letting it bump the counter would retire
+        // the live plan behind our back.
+        if (!opts?.list && p.steer !== true) {
           v.turn += 1;
           v.turnStart = list.length - 1;
         }

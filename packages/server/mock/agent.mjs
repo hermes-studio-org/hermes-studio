@@ -316,6 +316,8 @@ const agent = () => ({
           { name: "compress", description: "Compress conversation context" },
           { name: "mock", description: "Mock-only no-op command" },
           { name: "slow", description: "Stream slowly for reconnect drills" },
+          // 0.55.0 忙时插话（Hermes steer）：真网关的 gateway_session_meta 里也有这一条
+          { name: "steer", description: "Inject guidance into the currently running agent turn" },
         ],
       }).catch(() => {});
     }, 30);
@@ -547,12 +549,20 @@ const agent = () => ({
       err.data = { details: "unknown_execution" };
       throw err;
     }
-    if (!LEASE) return this._prompt(args);
-    leaseSet(args.sessionId);
+    // 0.55.0 忙时插话（Hermes steer）：一个会话同时被两个 prompt 打到（我们 + `/steer`）就是真网关
+    // 里「admission 在跑、steer 命令从同一连接进来」的形状 —— 用它决定 `/steer` 是插话还是普通话。
+    const s0 = sessions.get(args.sessionId);
+    if (s0) s0.activeTurns = (s0.activeTurns || 0) + 1;
     try {
-      return await this._prompt(args);
+      if (!LEASE) return await this._prompt(args);
+      leaseSet(args.sessionId);
+      try {
+        return await this._prompt(args);
+      } finally {
+        leaseClear(args.sessionId);
+      }
     } finally {
-      leaseClear(args.sessionId);
+      if (s0 && s0.activeTurns > 0) s0.activeTurns -= 1;
     }
   },
 
@@ -560,7 +570,23 @@ const agent = () => ({
     const s = sessions.get(sessionId);
     if (!s) throw new Error("no such session");
     s.cancelled = false;
-    const text = prompt.map((p) => p.text || "").join(" ");
+    let text = prompt.map((p) => p.text || "").join(" ");
+
+    // 0.55.0 `/steer`: busy → answer with the gateway's own ack line (an agent_message_chunk the cockpit
+    // swallows) and queue the words for the RUNNING turn's stream; idle → strip the prefix and treat it
+    // as a plain prompt, exactly like the gateway's fallback (`acp_adapter/gateway_commands._steer`).
+    if (/^\/steer(\s|$)/.test(text.trim())) {
+      const arg = text.trim().replace(/^\/steer\s*/, "");
+      if ((s.activeTurns || 0) > 1) {
+        await send(agent._conn, sessionId, {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: `⏩ Steer queued for the active turn: ${arg.slice(0, 80)}${arg.length > 80 ? "..." : ""}\n` },
+        });
+        s.steers = [...(s.steers || []), arg];
+        return { stopReason: "end_turn" };
+      }
+      text = arg;
+    }
 
     // QA: report the SHAPE of what arrived, not just its text. A client may attach STRUCTURED
     // blocks — the cockpit hands a resumed agent the session's plan as an ACP `resource` — and the
@@ -1435,6 +1461,16 @@ const agent = () => ({
         content: { type: "text", text: w + " " },
       });
       await sleep(slow);
+    }
+    // 插话进来的话在回答继续的地方念出来（QA 靠它在回复里看到 STEERED: …，证明话进了这一轮）。
+    if ((s.steers || []).length) {
+      const joinedSteers = s.steers.join(" ");
+      s.steers = [];
+      await send(agent._conn, sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        messageId,
+        content: { type: "text", text: `\nSTEERED: ${joinedSteers}\n` },
+      });
     }
     // A markdown sample: the cockpit renders replies as markdown (headings, lists,
     // tables, quotes, code with highlighting), so the mock emits all of it — offline QA

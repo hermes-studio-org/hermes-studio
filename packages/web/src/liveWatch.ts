@@ -37,7 +37,8 @@ export function turnResult(
   let meta: string | null = null;
   for (let i = userIdx + 1; i < msgs.length; i++) {
     const m = msgs[i];
-    if (m.kind === "user") break; // 下一轮开始了 —— 这一轮到此为止，别把别人的答复算进来
+    // 0.55.0 忙时插话（Hermes steer）的 user 行属于同一轮，不是下一轮 —— 跳过它，别在这里截止。
+    if (m.kind === "user" && m.steer !== true) break; // 下一轮开始了 —— 这一轮到此为止，别把别人的答复算进来
     if (m.kind === "agent") agent = m.text;
     else if (m.kind === "meta") meta = m.text;
   }

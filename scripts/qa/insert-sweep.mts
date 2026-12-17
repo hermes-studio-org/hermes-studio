@@ -60,8 +60,8 @@ await tick();
 const after = prompts();
 check("⌘Enter puts exactly one prompt on the wire", after.length === 1, JSON.stringify(after));
 check("…carrying the text he typed", after[0]?.text === "别改了，先跑测试", String(after[0]?.text));
-check("…with `interrupt: true` (the server's cancel-then-wait hand-over, same as the queue's ↑)",
-  after[0]?.interrupt === true, JSON.stringify(after[0]?.interrupt));
+check("…with `steer: true` (0.55.0 忙时插话 hand-over, same as the queue's ↑ — inserted, not cancelled)",
+  after[0]?.steer === true, JSON.stringify(after[0]?.steer));
 check("…for the right session", after[0]?.sessionId === SID, String(after[0]?.sessionId));
 
 const q = queue();
@@ -77,15 +77,15 @@ await tick();
 check("⌘Enter on an empty box sends nothing and files nothing",
   prompts().length === before && queue().length === 2, `${prompts().length - before} frames, ${queue().length} rows`);
 
-// ---- 4. the same verb is harmless when NO turn is running: interrupt with nothing to cancel is a
+// ---- 4. the same verb is harmless when NO turn is running: steer with nothing running is a
 //         plain prompt server-side, so the shortcut never needs a busy check of its own ----
 cockpit.apply({ t: "session", session: { ...row(SID), status: "ready" } } as never);
 await tick();
 sent.length = 0;
 cockpit.sendNow(SID, "空闲时也走同一条路", []);
 await tick();
-check("with nothing running the shortcut still sends (one frame, interrupt is a no-op there)",
-  prompts().length === 1 && prompts()[0]?.interrupt === true, JSON.stringify(prompts()));
+check("with nothing running the shortcut still sends (one frame, steer is a plain prompt there)",
+  prompts().length === 1 && prompts()[0]?.steer === true, JSON.stringify(prompts()));
 
 console.log(`\n${fail === 0 ? "PASS" : "FAIL"} — ${pass} ok, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

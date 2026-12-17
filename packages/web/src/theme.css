@@ -708,6 +708,8 @@ button { font: inherit; }
    not pass for their own typing: accented label, dashed border, so one glance separates the two. */
 .msg.user.from-agent .role { color: var(--accent, #6ea8fe); letter-spacing: 0.2px; }
 .msg.user.from-agent .bubble { border-style: dashed; border-color: var(--accent, #6ea8fe); }
+/* 0.55.0 忙时插话（Hermes steer）：这句话落在正在跑的回合里，不是新回合的开头 */
+.msg.user.steered .role { color: var(--accent, #6ea8fe); letter-spacing: 0.2px; }
 /* 实时通话委派卡片（#148）：不是用户气泡 —— 虚线框 + 暗色标签；改写请求默认折叠，🎙 原话一行。 */
 .msg.user.delegated .role { color: var(--text-dim); letter-spacing: 0.2px; }
 .msg.user.delegated .bubble { border-style: dashed; border-color: var(--text-dim); background: transparent; }
