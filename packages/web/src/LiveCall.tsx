@@ -16,6 +16,7 @@ import { cleanForSpeech, speechChunks } from "./liveSpeech";
 import { IconClose, IconKeyboard, IconMic, IconMicOff, IconPhone, IconPhoneDown, IconSettings } from "./Icons";
 import { INTERRUPT_MODES, patchCallSettings, useCallSettings, type CallSettings } from "./callSettings";
 import { LiveSession, type LivePhase } from "./liveSession";
+import { liveCancelledNote, liveFinishedNote, liveIdleNote, liveProgressNote, liveStartNote } from "./liveNotes";
 import { LiveVoiceCaptions } from "./liveCaptions";
 import { findDelegationRow, findPushbackRow, lastToolTitle, turnResult } from "./liveWatch";
 import type { CallPhase } from "./CallMode";
@@ -85,6 +86,8 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
   const pushCursorRef = useRef<number | null>(null);
   /** 接通时刻（稍放宽）：比这更早落库的回推行是历史，不是这次通话里发生的。 */
   const pushSinceRef = useRef(0);
+  /** #152：接通后已给前台模型发过「现在没有任务在跑」的静默注记没有（每次接通发一次）。 */
+  const idleNotedRef = useRef(false);
   const logSeq = useRef(0);
   // 正式成行的字幕规则（对齐官方 LiveVoiceCaptions：relayed 不落库、backchannel 丢弃、被打断只留听到的、
   // 被委派接管的用户句丢掉；小闲聊等语音回完再成行）。
@@ -162,7 +165,7 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
     const chunks = speechChunks(text);
     if (!chunks.length) { session?.say("完成了。"); return; }
     for (const chunk of chunks) session?.say(chunk.text, chunk.mood);
-    session?.note("Status note (do not read out): the task is finished and its result is being said to the user now; the full text is in the chat.");
+    session?.note(liveFinishedNote());
   };
 
   const finishDelegation = (text: string): void => {
@@ -199,6 +202,9 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
         request,
       };
       session.setDelegateBusy(true);
+      // #152：委托一成立就告诉前台「已经在跑了」，不再靠 12s 空窗期的人设兜底；没这一步时
+      // 「没注记」分不清「在跑但还没到进度注记」和「压根没委托」。
+      session.note(liveStartNote());
     };
 
     if (name === "ask_hermes") {
@@ -225,6 +231,7 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
       if (busyNow(cockpit.byId.get(sessionId))) cockpit.send({ t: "cancel", sessionId });
       pendingRef.current = null;
       session.setDelegateBusy(false);
+      session.note(liveCancelledNote());
       session.sendToolOutput(callId, { status: "cancelled" }, { respond: true });
       return;
     }
@@ -246,6 +253,7 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
     setPhase("connecting");
     setCallActive(true);
     pushSinceRef.current = Date.now() - 2_000;
+    idleNotedRef.current = false;
     const reportCall = (on: boolean): void => {
       void fetch("/api/notify/presence", {
         method: "POST",
@@ -256,7 +264,16 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
     };
     reportCall(true);
     const session = new LiveSession(sessionId, {
-      onPhase: (p) => { if (!dead) setPhase(p); },
+      onPhase: (p) => {
+        if (dead) return;
+        setPhase(p);
+        // #152：真实接通（phase 走到 listening 说明 WS 已 ready）时先给一条「现在没有任务在跑」
+        // 的注记——用户一上来问进展时前台看的是这条，而不是靠「没注记=还在跑」猜。
+        if (p === "listening" && !idleNotedRef.current) {
+          idleNotedRef.current = true;
+          liveRef.current?.note(liveIdleNote());
+        }
+      },
       onUserText: (text, final, info) => {
         if (dead) return;
         const key = info?.item || "user";
@@ -367,9 +384,7 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
               if (now - (p.progressAt ?? p.submittedAt) >= PROGRESS_NOTE_MS) {
                 p.progressAt = now;
                 const step = lastToolTitle(arr, p.userIdx);
-                session.note(
-                  `Status note (do not read out): Hermes is still working on the user's request; nothing is finished yet. If the user asks how it is going, say in one sentence that it is still working.${step ? ` Current step: ${step}.` : ""}`,
-                );
+                session.note(liveProgressNote(step));
               }
             } else {
               const userAt = (arr[p.userIdx] as { at?: number }).at ?? p.submittedAt;
