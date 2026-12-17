@@ -2910,7 +2910,18 @@ export class SessionManager {
     s: LiveSession,
     sessionId: string,
     text: string,
-    opts: { via?: "live-call"; pid?: string; onTurnStarted?: (turnSeq: number) => void; onSteered?: () => void },
+    opts: {
+      via?: "live-call";
+      pid?: string;
+      onTurnStarted?: (turnSeq: number) => void;
+      onSteered?: () => void;
+      /** Cross-session provenance — carried here EXACTLY like the normal prompt path below: a
+       *  steered message from another session is still that session's words, not the operator's
+       *  (#149 follow-up). Dropping it rendered a cross-session steer as a «YOU» bubble. */
+      origin?: { sessionId: string; title?: string | null };
+      originKind?: "handoff" | "dispatch" | "spawn";
+      localText?: string;
+    },
   ): Promise<TurnOutcome> {
     const outcome: { how: "ack" | "sent" | "failed" | "timeout"; failure: unknown } = { how: "timeout", failure: null };
     await new Promise<void>((resolve) => {
@@ -2943,10 +2954,19 @@ export class SessionManager {
     const msg = this.#store.appendMessage({
       sessionId,
       kind: "user",
-      payload: { text, steer: true, ...(opts.via ? { via: opts.via } : {}) },
+      payload: {
+        text: opts.localText ?? text,
+        steer: true,
+        ...(opts.origin ? { origin: { sessionId: opts.origin.sessionId, title: opts.origin.title ?? null } } : {}),
+        ...(opts.via ? { via: opts.via } : {}),
+      },
       createdAt: Date.now(),
     });
     this.#touch(s, msg.createdAt);
+    if (opts.origin?.sessionId && opts.originKind) {
+      try { this.#store.recordEdge(opts.origin.sessionId, sessionId, opts.originKind, msg.createdAt); }
+      catch (e) { console.error(`[hermes-studio] recordEdge failed: ${String((e as Error)?.message ?? e)}`); }
+    }
     this.#emit({ t: "message", message: msg });
     // 网关的 cross-session 派活（`session send --reply-on-done --steer`）要靠这一下把回推登记
     // 绑到**正在跑的**那一轮上：steer 没有新回合，回合号就是这一轮的。

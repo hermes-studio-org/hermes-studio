@@ -163,6 +163,42 @@ try {
     end4?.stopReason === "end_turn" && framesOf("turn-start", p4).length === 1,
     JSON.stringify({ stopReason: end4?.stopReason, turnStarts: framesOf("turn-start", p4).length }));
 
+  // ---- 4. 跨会话插话：origin 必须跟着 steer 行落库（#149 follow-up） ----------------------------
+  // 之前 steer 路径丢了 origin，来源会话的插话在目标页显示成「YOU」气泡，还丢了回推识别的依据。
+  const fromA = await api("/api/sessions", {
+    method: "POST",
+    body: JSON.stringify({ backend: "mock", cwd: "/tmp", title: "发起方 A（自动删除）" }),
+  });
+  const fromId = fromA.body?.id;
+  for (let i = 0; i < 80; i += 1) {
+    const sn = await api("/api/sessions");
+    const r = (sn.body?.live ?? []).find((s) => s.id === fromId && s.status === "ready");
+    if (r) break;
+    await sleep(250);
+  }
+  check("4a fixture: the origin session is ready", Boolean(fromId), String(fromId ?? "no id"));
+  const endsBefore4 = framesOf("turn-end").length;
+  const p5 = "p-qa-steer-5";
+  ws.send(JSON.stringify({ t: "prompt", sessionId: sid, text: "[slow] 第三件长活", pid: p5 }));
+  await waitFor(() => framesOf("turn-start", p5)[0], 8000);
+  const bridge = await api("/api/bridge", {
+    method: "POST",
+    body: JSON.stringify({ from: fromId, to: { kind: "session", id: sid }, text: "来自别的会话的转交插话" }),
+  });
+  check("4b bridge handoff into a busy target answers 200 (steered into the running turn)",
+    bridge.status === 200 && bridge.body?.id === sid, JSON.stringify({ status: bridge.status, body: bridge.body }));
+  await sleep(600);
+  const originFrame = frames.find((f) => f.t === "message" && f.message?.sessionId === sid
+    && f.message?.kind === "user" && f.message?.payload?.steer === true
+    && f.message?.payload?.origin?.sessionId === fromId);
+  check("4c the steered row keeps payload.origin (sessionId + title) — 来自「…」 is not lost",
+    originFrame?.message?.payload?.origin?.title === "发起方 A（自动删除）",
+    JSON.stringify(frames.filter((f) => f.t === "message" && f.message?.kind === "user").map((f) => f.message?.payload)));
+  const end5 = await waitFor(() => framesOf("turn-end")[endsBefore4], 60000);
+  check("4d and the steered turn still ended normally (end_turn)", end5?.stopReason === "end_turn",
+    JSON.stringify({ stopReason: end5?.stopReason }));
+  await api(`/api/sessions/${fromId}`, { method: "DELETE" }).catch(() => {});
+
   ws.close();
   await api(`/api/sessions/${sid}`, { method: "DELETE" }).catch(() => {});
 } catch (e) {
