@@ -719,7 +719,8 @@ export interface BackgroundTask {
   /** Delegations only: the ledger's own phase (`running` / `stalling` / `finalizing`). `status`
    *  stays the host's two-state vocabulary, so a `finalizing` child still reads as running. */
   phase?: string;
-  /** Delegations only: how many children one row stands for (a batch of N counts N). */
+  /** Delegations only: 这一行所属**整批**的子代理总数（`subagent.*` 投影是一行一个子代理，
+   *  `id = subagent:<subagent_id>`；`taskCount` 是批大小，不是「这一行已经完成了几个」）。 */
   taskCount?: number;
   /** Does this process OWE the session a wake-up (`notify_on_complete`)? Issue #35: that is the
    *  difference between 「agent 已经收工」 and 「agent 还在等这次唤醒才能继续」. Optional — an
@@ -740,7 +741,7 @@ export interface BgDoneTask {
   status?: string;
   exitCode?: number | null;
   uptimeSeconds?: number | null;
-  /** Delegations only: 这一行代表几个子代理（批量的 N 就数 N）。 */
+  /** Delegations only: 这一行所属整批的子代理总数（一行仍只代表一个子代理）。 */
   taskCount?: number | null;
   phase?: string | null;
 }
