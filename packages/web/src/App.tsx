@@ -31,7 +31,7 @@ const PANEL_MAX_KEY = "hermes-studio.panel-maximized";
 import { MIN_CHAT, usePaneWidth } from "./paneWidth";
 import { onOpenLocalFile, openLocalFile } from "./fileBus";
 import { diffLines, mergeChanges, type DiffLine, type FileChange, type ToolChange } from "./changes";
-import { completionFold, completionRoleLine, completionSourceLine, type CompletionReceipt } from "./completion";
+import { completionFold, completionRoleLine, completionSourceLine, terminationLine, type CompletionReceipt } from "./completion";
 import { delegationColor, groupByStage, MAIN_BOT_GROUP, nextRailLimit, RAIL_ALL, RAIL_LIMIT_MAX, RAIL_RECENT, railRows, splitRecent } from "./rail";
 import {
   backspaceToken, caretInsideToken, insertToken, mentionChoices, mentionWorkspaces, stripToken,
@@ -3391,6 +3391,34 @@ const completionTip = (c: CompletionReceipt): string | undefined => {
   return parts.length ? parts.join("\n") : undefined;
 };
 
+/** #151 终止回推：一行横向折叠卡（与 BgDoneCard 同形态）。卡片行只写谁终止的、来自哪里、多久；
+ *  点开才显示发给等待方的原始 prompt 全文（「不要重新发起；等用户决定下一步。」只在原文里）。 */
+function TerminationCard({ c, at }: { c: CompletionReceipt; at?: number }): JSX.Element {
+  const [open, setOpen] = useState(false);
+  const t = c.termination;
+  if (!t) return <></>;
+  return (
+    <div
+      className={`bg-notice term-notice ${open ? "open" : ""}`}
+      data-source="termination"
+      data-by={t.by.kind}
+      title={at ? stamp(at) : undefined}
+    >
+      <button type="button" className="bg-notice-head" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span className="bg-notice-dot" aria-hidden="true" />
+        <span className="bg-notice-title">{terminationLine(c)}</span>
+        <span className="bg-notice-caret" aria-hidden="true">{open ? "▾" : "▸"}</span>
+      </button>
+      {open ? (
+        <div className="bg-notice-body">
+          <div className="bg-notice-label">原始 prompt</div>
+          <pre className="bg-notice-pre">{t.prompt}</pre>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function CompletionCard({ c, at }: { c: CompletionReceipt; at?: number }): JSX.Element {
   const rows = c.items ?? null;
   return (
@@ -3483,6 +3511,9 @@ function Bubble({ m, sid, backend, last, busy, live, base }: { m: MsgView; sid: 
     case "user":
       // #133: a receipt that carries its answer is drawn as a card; everything else — including
       // every receipt written before this release — keeps the plain bubble below, untouched.
+      // #151: a termination receipt is its own card — one horizontal row like BgDoneCard, no role
+      // line, no bubble; expanding it shows the raw prompt that was sent to the waiting session.
+      if (m.completion?.termination) return <TerminationCard c={m.completion} at={m.at} />;
       if (m.completion) return <CompletionCard c={m.completion} at={m.at} />;
       // 实时通话委派行（#148）：不是用户气泡，是一张可折叠的「已委托后台」卡片；紧邻的 🎙 原话已由
       // foldVoiceIntoDelegations 收进 m.original。

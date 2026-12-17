@@ -303,6 +303,9 @@ button { font: inherit; }
    `Command:` / `Output:` / shell noise is a stack trace in the middle of a conversation. */
 .bg-notice { border: 1px solid var(--line); border-left: 3px solid var(--accent-dim); border-radius: 7px; background: var(--bg-panel); max-width: 100%; }
 .bg-notice[data-ok="fail"] { border-left-color: var(--err); }
+/* #151 终止回推：一行横向卡片（同 BgDoneCard 形态），标题占满余宽、过长省略 */
+.bg-notice[data-source="termination"] { margin-bottom: 14px; }
+.bg-notice[data-source="termination"] .bg-notice-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bg-notice-head { display: flex; align-items: center; gap: 7px; width: 100%; padding: 4px 8px; background: none; border: 0; color: var(--text-dim); font: inherit; text-align: left; cursor: pointer; }
 .bg-notice-dot { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 .bg-notice[data-ok="fail"] .bg-notice-dot { background: var(--err); }

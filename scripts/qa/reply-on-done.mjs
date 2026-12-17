@@ -106,7 +106,7 @@ const messages = async (id) => {
   return r.body?.messages ?? [];
 };
 const textOf = (m) => String(m?.payload ?? m?.text ?? m?.content ?? "");
-const startsWithReply = (t) => /^【(完成回推|任务回报)/.test(String(t).trim());
+const startsWithReply = (t) => /^【(完成回推|终止回推|任务回报)/.test(String(t).trim());
 
 try {
   await api("/api/settings", { method: "PUT", body: JSON.stringify({ agent: { cockpitSend: true } }) });
@@ -162,8 +162,8 @@ try {
   check("a BUSY target still answers target_busy (reply-on-done does not buy a queue slot)",
     refused.code !== 0 && /target_busy/.test(JSON.stringify(refused.doc)), JSON.stringify(refused.doc).slice(0, 160));
   // #93-1：只说「忙」不够 —— 调用方多半是另一个 agent，它得知道下一步要么等、要么 --interrupt。
-  check("…and the refusal names both ways forward (retry later / --interrupt)",
-    /--interrupt/.test(JSON.stringify(refused.doc)), JSON.stringify(refused.doc).slice(0, 200));
+  check("…and the refusal names both ways forward (retry later / --steer)",
+    /--steer/.test(JSON.stringify(refused.doc)), JSON.stringify(refused.doc).slice(0, 200));
   await sleep(9000);   // 让上面那条慢回合跑完
   const rowsAfter = await messages(A.id);
   // the mock ECHOES whatever it is given, so each notice shows up twice in the transcript (the
@@ -193,18 +193,25 @@ try {
   const interlaced = cli(asA, ["session", "send", C.id, "[hold:2500] 抢话头", "--interrupt", "--reply-on-done"]);
   check("`--interrupt --reply-on-done` is accepted", interlaced.code === 0 && interlaced.doc?.data?.reply_on_done === true,
     interlaced.stderr || JSON.stringify(interlaced.doc?.data));
-  check("…and the receipt says it interrupted", interlaced.doc?.data?.interrupted === true, JSON.stringify(interlaced.doc?.data));
+  // 0.55.0: --interrupt is an alias of --steer on a steer-capable agent — the running turn is
+  // steered in place (not killed) and the new registration binds to that same turn, so BOTH the
+  // original job and the steered one get their receipt when the turn ends.
+  check("…and the receipt says it steered into the running turn (0.55.0)",
+    interlaced.doc?.data?.steered === true, JSON.stringify(interlaced.doc?.data));
   let got = null;
-  for (let i = 0; i < 40; i += 1) {
+  for (let i = 0; i < 60; i += 1) {
     await sleep(500);
     const rows = await messages(A.id);
-    const fresh = rows.map(textOf).filter((t) => startsWithReply(t) && (t.includes("抢话头") || t.includes("被打断C")));
-    if (fresh.length > 0) { got = fresh[fresh.length - 1]; break; }
+    const fresh = rows.map(textOf).filter((t) => startsWithReply(t) && t.startsWith("【完成回推】")
+      && (t.includes("抢话头") || t.includes("先占住")));
+    if (fresh.some((t) => t.includes("抢话头")) && fresh.some((t) => t.includes("先占住"))) {
+      got = fresh[fresh.length - 1]; break;
+    }
   }
-  await sleep(2000);
+  await sleep(1500);
   const afterInterrupt = (await messages(A.id)).map(textOf).filter((t) => t.startsWith("【完成回推】"));
-  check("…and exactly ONE notice arrives for it (the killed turn's registration is not delivered)",
-    got != null && afterInterrupt.length === preNotices + 1, `notices=${afterInterrupt.length} expected=${preNotices + 1}`);
+  check("…and both registrations on that turn settle with a receipt (steer no longer kills the original job)",
+    got != null && afterInterrupt.length === preNotices + 2, `notices=${afterInterrupt.length} expected=${preNotices + 2}`);
 
   // ---- 7. 关掉「后台任务完成唤醒」不许把派活回执一起关掉 -------------------------------------
   await api("/api/settings", { method: "PUT", body: JSON.stringify({ agent: { completionWake: false } }) });
@@ -239,38 +246,40 @@ try {
   }
   check("closing a target with a reply outstanding tells the dispatcher instead of leaving it waiting",
     closeNotice != null, String(closeNotice).slice(0, 120));
-  // ---- 9. #93-3：自我打断不出「被取消」回执；第三方打断照发 ---------------------------
-  // 「我主动抢了话头，为什么还给我发一条取消通知」—— 取消的回执只该送给**没参与打断**的等待者。
+  // ---- 9. #151：操作者/别的会话 stop 一个挂了 reply-on-done 的回合 → 终止回推；steer 不算终止 ----
+  // 0.55.0 起 `--interrupt` 在 steer-capable agent 上是插话（不取消）：不产生终止回推。
   const F = await mkSession("自我打断F");
-  const selfJob = cli(asA, ["session", "send", F.id, "[hold:9000] 我自己派的长活", "--reply-on-done"]);
+  const selfJob = cli(asA, ["session", "send", F.id, "[hold:6000] 我自己派的长活", "--reply-on-done"]);
   check("#93-3 a dispatch is running on F", selfJob.code === 0 && selfJob.doc?.data?.reply_on_done === true, selfJob.stderr);
   await sleep(700);
-  const selfInterrupt = cli(asA, ["session", "send", F.id, "[hold:600] 我自己插一句", "--interrupt"]);
-  check("#93-3 …the dispatcher interrupts its own delegated turn", selfInterrupt.code === 0 && selfInterrupt.doc?.data?.interrupted === true,
-    selfInterrupt.stderr || JSON.stringify(selfInterrupt.doc?.data));
+  const selfSteer = cli(asA, ["session", "send", F.id, "我自己插一句", "--interrupt"]);
+  check("#151 …the dispatcher steers its own delegated turn (--interrupt = steer on a modern agent)",
+    selfSteer.code === 0 && selfSteer.doc?.data?.steered === true, selfSteer.stderr || JSON.stringify(selfSteer.doc?.data));
   await sleep(4000);
-  const selfNotices = (await messages(A.id)).map(textOf).filter((t) => startsWithReply(t)
+  const selfTerm = (await messages(A.id)).map(textOf).filter((t) => t.startsWith("【终止回推】")
     && (t.includes("我自己派的长活") || t.includes("自我打断F")));
-  check("#93-3 …and it gets NO 「被取消」 receipt for a turn IT interrupted itself",
-    selfNotices.length === 0, `notices=${JSON.stringify(selfNotices).slice(0, 200)}`);
+  check("#93-3 / #151 steering is not a termination — no 终止回推 is sent to the dispatcher",
+    selfTerm.length === 0, `termination notices=${JSON.stringify(selfTerm).slice(0, 200)}`);
 
-  // 反例：**别的**会话打断，等活的人有权知道 —— 这条不许被上一条的豁免顺带吞掉。
+  // 反例：**别的**会话 stop，等活的人必须知道，而且写清是谁终止的。
+  for (let i = 0; i < 40 && ((await api("/api/sessions")).body?.live ?? []).find((s) => s.id === F.id)?.status !== "ready"; i += 1) await sleep(300);
   const G = await mkSession("第三方打断G");
   const asG = identityOf(G.pid);
   const peerJob = cli(asA, ["session", "send", F.id, "[hold:9000] A派给F的长活", "--reply-on-done"]);
-  check("#93-3 a second dispatch is running on F", peerJob.code === 0, peerJob.stderr);
+  check("#151 a second dispatch is running on F", peerJob.code === 0, peerJob.stderr);
   await sleep(700);
-  const peerInterrupt = cli(asG, ["session", "send", F.id, "[hold:600] 第三方插话", "--interrupt"]);
-  check("#93-3 …a THIRD PARTY interrupts it", peerInterrupt.code === 0, peerInterrupt.stderr);
+  const peerStop = cli(asG, ["session", "stop", F.id]);
+  check("#151 …a THIRD PARTY session stops it", peerStop.code === 0, peerStop.stderr || JSON.stringify(peerStop.doc?.data));
   let peerNotice = null;
-  for (let i = 0; i < 30; i += 1) {
+  for (let i = 0; i < 40; i += 1) {
     await sleep(400);
     const hit = (await messages(A.id)).map(textOf).find((t) => startsWithReply(t)
-      && (t.includes("A派给F的长活") || t.includes("自我打断F")));
+      && t.startsWith("【终止回推】") && t.includes("A派给F的长活"));
     if (hit) { peerNotice = hit; break; }
   }
-  check("#93-3 …and the WAITING dispatcher still hears about it (someone else took the floor)",
-    peerNotice != null && /取消/.test(peerNotice), String(peerNotice).slice(0, 160));
+  check("#151 …and the WAITING dispatcher hears about it, named as a session termination",
+    peerNotice != null && peerNotice.includes("被会话「第三方打断G」")
+      && peerNotice.includes("（" + G.id.slice(0, 8) + "）终止了"), String(peerNotice).slice(0, 160));
 
   // ---- 10. #93-4：同一回合边界上的多条回执合并成一条消息 ------------------------------
   // 三笔派活的回执各开一个回合 = 三次完整模型调用，正文全是「一条通知」。合并只发生在投递打包层。

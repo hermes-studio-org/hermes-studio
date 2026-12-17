@@ -13,6 +13,15 @@
 
 export type CompletionStatus = "done" | "failed" | "cancelled" | "timeout" | "neutral" | "not_delivered";
 
+/** #151 — who stopped the turn. Mirrors the server's `TerminatedBy`. */
+export type TerminatedBy = { kind: "user" } | { kind: "session"; id: string; title: string | null };
+export interface TerminationInfo {
+  by: TerminatedBy;
+  /** The full prompt text sent to the waiting session — the only place the 「不要重新发起…」 line
+   *  lives; the card shows it only when expanded. */
+  prompt: string;
+}
+
 export interface CompletionReceipt {
   source: string;
   sourceTitle: string | null;
@@ -24,6 +33,8 @@ export interface CompletionReceipt {
   truncated: boolean;
   /** A merged batch: one row per job, each folding on its own. */
   items?: CompletionReceipt[];
+  /** #151: a 终止回推 — the turn was stopped by the operator or another session. */
+  termination?: TerminationInfo;
 }
 
 const STATUSES: ReadonlySet<string> = new Set<CompletionStatus>([
@@ -32,6 +43,21 @@ const STATUSES: ReadonlySet<string> = new Set<CompletionStatus>([
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+
+function parseTermination(raw: unknown): TerminationInfo | null {
+  if (!raw || typeof raw !== "object") return null;
+  const t = raw as Record<string, unknown>;
+  const prompt = str(t.prompt);
+  const byRaw = t.by as Record<string, unknown> | null;
+  if (!prompt || !byRaw || typeof byRaw !== "object") return null;
+  if (byRaw.kind === "user") return { by: { kind: "user" }, prompt };
+  if (byRaw.kind === "session") {
+    const id = str(byRaw.id);
+    if (!id) return null;
+    return { by: { kind: "session", id, title: str(byRaw.title) || null }, prompt };
+  }
+  return null;
+}
 
 function one(raw: unknown, depth = 0): CompletionReceipt | null {
   if (!raw || typeof raw !== "object" || depth > 2) return null;
@@ -43,9 +69,11 @@ function one(raw: unknown, depth = 0): CompletionReceipt | null {
   const items = Array.isArray(r.items)
     ? r.items.map((x) => one(x, depth + 1)).filter((x): x is CompletionReceipt => Boolean(x))
     : [];
+  const termination = parseTermination(r.termination);
   // A single receipt with no body AND no rows to show is not worth a card: the operator would have
-  // to expand it to learn nothing. Old/empty notices stay plain text.
-  if (!body && !items.length) return null;
+  // to expand it to learn nothing. Old/empty notices stay plain text. A termination receipt is the
+  // exception: its one row IS the card, and the raw prompt lives behind the expand.
+  if (!body && !items.length && !termination) return null;
   return {
     source,
     sourceTitle: str(r.sourceTitle) || null,
@@ -56,6 +84,7 @@ function one(raw: unknown, depth = 0): CompletionReceipt | null {
     bodyChars: num(r.bodyChars) ?? body.length,
     truncated: r.truncated === true,
     ...(items.length ? { items } : {}),
+    ...(termination ? { termination } : {}),
   };
 }
 
@@ -102,4 +131,15 @@ export function completionSourceLine(c: CompletionReceipt): string {
 
 export function completionRoleLine(c: CompletionReceipt): string {
   return `完成回推 · ${completionSourceLine(c)}`;
+}
+
+/** #151 — the ONE line of the 终止回推 card (same shape as a 后台任务完成 row):
+ *    `终止回推 · 来自「<目标会话>」· 被用户终止了 · 23 秒`
+ *    `终止回推 · 来自「<目标会话>」· 被会话「小二」终止了 · 23 秒`
+ *  No 「未跑完」, no 「不要重新发起」 here — that sentence belongs to the raw prompt only. */
+export function terminationLine(c: CompletionReceipt): string {
+  const t = c.termination;
+  const who = !t || t.by.kind === "user" ? "被用户终止了" : `被会话「${t.by.title || t.by.id}」终止了`;
+  const secs = completionSeconds(c);
+  return `终止回推 · 来自「${c.sourceTitle || c.source}」· ${who}${secs ? ` · ${secs}` : ""}`;
 }

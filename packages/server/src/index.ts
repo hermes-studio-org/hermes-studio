@@ -1916,7 +1916,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         // 停是操作者对「会话」的动作，不是对起那一轮的人的动作（#107/#108）：冷槽位也占着租约时，
         // manager 会先把 viewer 叫起来再停；停完只认租约，没清就回答 unconfirmed —— 这一层不许把
         // 「发出去了」说成「停了」。
-        const outcome = await mgr.stopTurn(id);
+        // #151: the stop carries its ACTOR — an agent session calling `session stop` is a session
+        // termination (named on the receipt), an operator-mode call is the user.
+        const stopBy = caller
+          ? { kind: "session" as const, id: caller, title: rowOf(caller)?.title ?? null }
+          : { kind: "user" as const };
+        const outcome = await mgr.stopTurn(id, stopBy);
         // 叫起来过就该广播：rail 要靠它知道多了一个 live 槽位，哪怕这一停没确认（review D8）。
         if (outcome.status === "stopped" || outcome.woke) emit(sessionsEvent());
         if (outcome.status !== "stopped") {
@@ -3202,7 +3207,7 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
         // #107: 操作者不想等那一轮跑完时的唯一动作 —— 先打断它（哪怕它是定时任务/通知回合/另一个浏览器
         // 起的），再把这个槽位接管过来。两件事必须是同一个请求：分开做的那段窗口正是「停也停不了、恢复
         // 也恢复不了」——先是租约挡着 resume，停完槽位又还空着。
-        const stop = await mgr.stopTurn(id);
+        const stop = await mgr.stopTurn(id, { kind: "user" });
         console.log(`[hermes-studio] takeover ${id}: stop ${stop.status}${stop.woke ? " (woke the slot first)" : ""}`);
         try {
           const info = await mgr.resume(id, { takeover: stop.status !== "stopped" });
@@ -3658,7 +3663,7 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
         // REST twin of the WS "cancel" command (API symmetry: QA#21 found the
         // endpoint missing, so scripted checks could not stop a turn)
         if (!mgr.hasSession(id)) return send(res, 404, { error: `no such session: ${id}` });
-        await mgr.cancel(id);
+        await mgr.cancel(id, { kind: "user" });
         return send(res, 200, { ok: true });
       }
       if (req.method === "POST" && sub === "/permission") {
@@ -3857,7 +3862,7 @@ wss.on("connection", (ws) => {
         case "cancel": {
           // 同一个入口，同一条真相（#107/#108）：操作者的停也要能落到「别处起的那一轮」上，并且
           // 停没停要回话 —— 以前这里只是 `mgr.cancel`，冷槽位直接被拒，页面上什么都不会变。
-          const outcome = await mgr.stopTurn(cmd.sessionId);
+          const outcome = await mgr.stopTurn(cmd.sessionId, { kind: "user" });
           // #109: 三种回执各说各的。`stopping` 不是失败 —— 硬中断要等回合边界，2.5 s 内看不到
           // 租约消失是**成功停**的常态；写成「还在跑」会让操作者去点第二、第三次。
           if (outcome.status === "stopping") {
