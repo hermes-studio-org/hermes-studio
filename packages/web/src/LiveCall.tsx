@@ -46,7 +46,7 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
   onClose: () => void;
   onKeyboard: () => void;
   pending?: number;
-  renderTranscript?: (p: { msgs: MsgView[]; sid: string; backend: string; busy: boolean; base: string; speaking?: boolean }) => JSX.Element | null;
+  renderTranscript?: (p: { msgs: MsgView[]; sid: string; backend: string; busy: boolean; base: string; speaking?: boolean; groupByTurn?: boolean }) => JSX.Element | null;
 }): JSX.Element {
   const [cfg] = useCallSettings();
   const [dialed, setDialed] = useState(false);
@@ -525,6 +525,7 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
                 busy: busyNow(active),
                 base: active.info.workspace || active.info.cwd,
                 speaking: phase === "speaking",
+                groupByTurn: true,
               })
               : null}
             {log.map((m) => (

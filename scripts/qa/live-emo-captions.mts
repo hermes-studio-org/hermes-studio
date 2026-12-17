@@ -10,7 +10,8 @@
 import { cleanForSpeech, speechChunks } from "../../packages/web/src/liveSpeech.ts";
 import { stripEmoTags } from "../../packages/shared/src/index.ts";
 import { historyBriefOf } from "../../packages/server/src/realtime.ts";
-import { relayEchoKey } from "../../packages/server/src/live-echo.ts";
+import { relayEchoKey, voiceTurnId } from "../../packages/server/src/live-echo.ts";
+import { foldVoiceIntoDelegations } from "../../packages/web/src/liveTranscript.ts";
 
 let pass = 0, fail = 0;
 const check = (name: string, ok: boolean, detail = ""): void => {
@@ -95,6 +96,38 @@ console.log("— #148 回灌比对键（同文拒收）—");
   check("emo tags are ignored", relayEchoKey("[emo:happy]你好。") === relayEchoKey("你好"), show(relayEchoKey("[emo:happy]你好。")));
   check("different sentences hash differently", relayEchoKey(agent) !== relayEchoKey("完全不同的一句话。"));
   check("an empty transcript hashes to empty", relayEchoKey("  。  ") === "");
+}
+
+console.log("— #148 委托卡片：一次说话一条目 —");
+{
+  const msgs = [
+    { key: "u0", kind: "user", text: "上一句打字的话", files: [] },
+    { key: "v1", kind: "voice", role: "user", text: "帮我看下今天的新闻", at: 1000, turnId: 3 },
+    { key: "m1", kind: "user", text: "请帮我汇总今天的头条新闻", at: 1500, via: "live-call", files: [], turnId: 3 },
+    { key: "a1", kind: "agent", text: "新闻摘要…", open: false, turnId: 3 },
+    { key: "v2", kind: "voice", role: "assistant", text: "好了。", at: 9000, turnId: 3 },
+  ] as unknown as Parameters<typeof foldVoiceIntoDelegations>[0];
+  const out = foldVoiceIntoDelegations(msgs) as unknown as { key: string; kind: string; original?: string }[];
+  check("🎙 原话收进委托卡片，不再单独一行", out.length === 4 && out[1].key === "m1" && out[1].original === "帮我看下今天的新闻", show(out.map((x) => x.key)));
+  check("合并后顺序不变", out.map((x) => x.key).join(",") === "u0,m1,a1,v2", show(out.map((x) => x.key)));
+}
+{
+  const msgs = [
+    { key: "v1", kind: "voice", role: "user", text: "你好", at: 1 },
+    { key: "v2", kind: "voice", role: "assistant", text: "你好呀", at: 2 },
+  ] as unknown as Parameters<typeof foldVoiceIntoDelegations>[0];
+  const out = foldVoiceIntoDelegations(msgs);
+  check("没有委托行（前台自答）→ 🎙 行原样保留", out.length === 2 && out[0].kind === "voice", show(out.map((x) => x.key)));
+}
+
+console.log("— #148 轮次归属（voice 行 turn_id）—");
+{
+  const starts = [{ turnId: 3, startedAt: 1000 }, { turnId: 4, startedAt: 5000 }];
+  check("assistant 念后台答案 → at 之前最近开始的那一轮", voiceTurnId(starts, 3000, "assistant") === 3);
+  check("user 说话 → 紧接着开始的那一轮（委托几秒后才开）", voiceTurnId(starts, 900, "user") === 3);
+  check("user 说话在两轮之间 → 归到下一轮", voiceTurnId(starts, 4000, "user") === 4);
+  check("user 说话离下一轮超过 90 秒 → 落到之前最近一轮", voiceTurnId(starts, 1000 - 91_000, "user") === undefined);
+  check("没有任何轮次 → undefined（旧行按未归属渲染）", voiceTurnId([], 1000, "assistant") === undefined);
 }
 
 console.log("");

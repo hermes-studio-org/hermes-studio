@@ -961,4 +961,8 @@ export interface StoredMessage {
   payload: unknown; // raw ACP content/update fragment (kept lossless)
   toolCallId?: string; // set for kind=tool; upsert key
   createdAt: number;
+  /** 这一行属于哪一轮（`messages.turn_id`）。库里一直有这一列，现在随消息下发给页面：实时通话的
+   *  字幕要按轮次归组（#148），而 `voice` 行是在轮次之外、由服务端按说话时刻补的归属。旧行没有
+   *  这个字段（undefined），渲染按「未归属」处理。 */
+  turnId?: number;
 }

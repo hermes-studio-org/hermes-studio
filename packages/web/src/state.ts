@@ -60,9 +60,13 @@ export type MsgView =
       /** 实时通话（live 档）把语音模型改写后的请求交给后台：这一行不是操作者说的，渲染成「已委托」
        *  卡片而不是用户气泡（#148）。 */
       via?: "live-call";
+      /** 委托卡片里那句 🎙 原话（`foldVoiceIntoDelegations` 在渲染前塞进来的，不落库）。 */
+      original?: string;
+      /** 属于哪一轮（#148）：通话字幕按它归组；undefined = 未归属（旧行）。 */
+      turnId?: number;
     }
-  | { key: string; kind: "agent"; text: string; open: boolean; at?: number }
-  | { key: string; kind: "thought"; text: string; open: boolean; at?: number }
+  | { key: string; kind: "agent"; text: string; open: boolean; at?: number; turnId?: number }
+  | { key: string; kind: "thought"; text: string; open: boolean; at?: number; turnId?: number }
   | {
       key: string; kind: "tool"; toolCallId: string; title: string; status: string; kind2: string;
       /** best-effort detail: tool output/content text (AionUi F-DISPLAY-03 wants it viewable) */
@@ -87,7 +91,7 @@ export type MsgView =
     }
   | { key: string; kind: "meta"; text: string }
   /** 实时语音通话里说的一句（落库 kind `voice`）：挂断/退出时写进会话记录，标注是语音通话。 */
-  | { key: string; kind: "voice"; role: "user" | "assistant"; text: string; at?: number }
+  | { key: string; kind: "voice"; role: "user" | "assistant"; text: string; at?: number; turnId?: number }
   /** 一条状态行（`messages.kind = "note"`）：不是谁说过的话，是过程 —— 「这一轮回忆了几条记忆」
    *  「上下文压缩过」「有个警告」。它现在是**落库的行**（操作者 2026-10-18），所以刷新、重连、
    *  换设备之后都还在；`category` 是家族，`hits` 是折叠掉的次数（压缩会心跳十几条）。 */
@@ -2840,6 +2844,7 @@ export class Cockpit {
           at,
           ...(completion ? { completion } : {}),
           ...(p.via === "live-call" ? { via: "live-call" as const } : {}),
+          ...(m.turnId !== undefined ? { turnId: m.turnId } : {}),
           ...(raw && typeof raw.sessionId === "string"
             ? { from: { id: raw.sessionId, title: String(raw.title ?? "").trim() || "另一个会话" } }
             : {}),
@@ -2866,8 +2871,11 @@ export class Cockpit {
         const { at: idx } = foldTextRow(
           list,
           index,
-          { key, kind, text, delta, n: opts?.n },
-          (k, row) => ({ key: k, kind: row.kind, text: row.text, open: true, at }),
+          { key, kind, text, delta, n: opts?.n, ...(m.turnId !== undefined ? { turnId: m.turnId } : {}) },
+          (k, row) => ({
+            key: k, kind: row.kind, text: row.text, open: true, at,
+            ...(row.turnId !== undefined ? { turnId: row.turnId } : {}),
+          }),
         );
         // A live frame keeps ITS bubble marked as the growing one, even when a tool card or a
         // thinking block arrived after it: that flag is what draws the streaming state.
@@ -3061,7 +3069,10 @@ export class Cockpit {
         const key = `v${m.seq}`;
         if (list.some((x) => x.key === key)) break;
         const role = p.role === "assistant" ? "assistant" : "user";
-        list.push({ key, kind: "voice", role, text: typeof p.text === "string" ? p.text : "", at });
+        list.push({
+          key, kind: "voice", role, text: typeof p.text === "string" ? p.text : "", at,
+          ...(m.turnId !== undefined ? { turnId: m.turnId } : {}),
+        });
         break;
       }
     }
