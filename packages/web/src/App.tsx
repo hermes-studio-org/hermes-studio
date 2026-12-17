@@ -61,6 +61,7 @@ import { settledReplies, type SpeakMode } from "./autoRead";
 import { createHoldToTalk, finePointer, holdHintText, HOLD_HINT_KEY, type HoldToTalk } from "./holdToTalk";
 import { hotkeyAllowed, hotkeyOf, HOT_KEY_HOLD_MS, isHotkeyDown, isHotkeyUp } from "./voiceHotkey";
 import { orderTranscriptMessages } from "./voiceOrder";
+import { foldVoiceIntoDelegations } from "./liveTranscript";
 import { IconActivity, IconArrowDown, IconArrowLeft, IconArrowUp, IconArchive, IconCheck, IconChevronDown, IconChevronRight, IconClose, IconCopy, IconDot, IconDotsV, IconDownload, IconEye, IconFile, IconFolder, IconFolderOpen, IconGauge, IconChip, IconFork, IconHome, IconMenu, IconMic, IconPaperclip, IconPencil, IconPhone, IconPlus, IconPower, IconRefresh, IconResume, IconSearch, IconSend, IconSettings, IconShield, IconStop, IconVolume, IconVolumeOff, IconBrain, IconStar, IconClock, IconWorkflow, IconMemory } from "./Icons";
 import { PANES, headPanes, readPair, useIdeStatus, useWide, type ViewTab } from "./panes";
 import { stripEmoTags } from "./tusMood";
@@ -2725,12 +2726,16 @@ function StatusNoteRow({ n }: {
  *
  *  `App` passes this function down to `CallMode` as a prop instead of `CallMode` importing it, so
  *  the two modules do not import each other. */
-function TranscriptRows({ msgs, sid, backend, busy, base, notes = [], speaking = false }: {
+function TranscriptRows({ msgs, sid, backend, busy, base, notes = [], speaking = false, groupByTurn = false }: {
   msgs: MsgView[]; sid: string; backend: string; busy: boolean; base: string; notes?: StatusNote[];
   /** 通话里已经开口了：思考块照常留着，但不再标成“还在写”的思考中。 */
   speaking?: boolean;
+  /** 实时通话视图：按轮次把字幕归组（#148）。普通会话的 transcript 不分组、行序与行为不变。 */
+  groupByTurn?: boolean;
 }): JSX.Element {
-  const folded = foldWork(orderTranscriptMessages(msgs));
+  const ordered = orderTranscriptMessages(msgs);
+  // 实时通话：🎙 原话紧跟着委托行时合成一张卡片（同一次说话，不画两份，见 liveTranscript.ts）。
+  const folded = foldWork(groupByTurn ? foldVoiceIntoDelegations(ordered) : ordered);
   // 转录里的「💭 思考中…」是 m.open（这个思考块还在长），不是相位。真实 agent 会在
   // 回答已经开始播放之后才补上最后一段思考 —— 于是耳朵听见回答、眼睛看见「思考中」，
   // 两个信号互相矛盾（操作者 2026-10-24 在 live 上指出）。通话里说话时把思考行的
@@ -2742,28 +2747,41 @@ function TranscriptRows({ msgs, sid, backend, busy, base, notes = [], speaking =
   // 回复之前、压缩发生在回合中间，堆在末尾等于把时间顺序讲错。锚点消息不在本页（翻页翻掉了、或
   // 还在后面的页里）时退到末尾：宁可位置不精确，也不能让一行状态凭空消失。
   const out: JSX.Element[] = [];
+  // 每一元素属于哪一轮（与 out 平行）。只有 groupByTurn 时用于分节（#148）。
+  const turns: (number | undefined)[] = [];
+  const emit = (el: JSX.Element, turn: number | undefined): void => { out.push(el); turns.push(turn); };
   let n = 0;
+  let lastTurn: number | undefined;
+  /** 这一行算哪一轮：带 turnId 的更新游标；工具卡/状态行/旧行（没有 turnId）跟着上一行走。 */
+  const turnOf = (row: (typeof rows)[number]): number | undefined => {
+    let t: number | undefined;
+    if (row.kind === "msg") t = (row.m as { turnId?: number }).turnId;
+    else t = (row.items.find((i) => typeof (i as { turnId?: number }).turnId === "number") as { turnId?: number } | undefined)?.turnId;
+    if (typeof t === "number") lastTurn = t;
+    return lastTurn;
+  };
   // #38 文件变更：挂在**那次工具执行**旁边，不再攒到回合末尾（操作者 2026-10-21）。
   // 原先的回合级 flush 有个真实的读法错误：一轮里改了 5 个文件、之后又跑了 20 分钟命令，
   // 那块「N 个文件变更」落在回合尾巴，离改动已经隔了一屏工具卡，看的人以为最后那条命令改的。
   // 现在每一段折叠（WorkRun）后紧跟它自己那几次调用改出的文件，位置就是执行的位置。
   while (n < notes.length && notes[n].afterKey === null) {
-    out.push(<StatusNoteRow key={notes[n].key} n={notes[n]} />);
+    emit(<StatusNoteRow key={notes[n].key} n={notes[n]} />, lastTurn);
     n++;
   }
   for (const row of rows) {
+    const turn = turnOf(row);
     if (row.kind === "work") {
-      out.push(<WorkRun key={row.key} items={row.items} />);
-      out.push(<FileChangesPanel key={`fc-${row.key}`} msgs={row.items} />);
+      emit(<WorkRun key={row.key} items={row.items} />, turn);
+      emit(<FileChangesPanel key={`fc-${row.key}`} msgs={row.items} />, turn);
     } else if (row.m.kind === "note") {
       // 落库的状态行：它本来就是一条消息行（kind `note`），位置由 seq 定，所以直接画在这一行上，
       // 不需要 `afterKey` 锚点那套（那套是给内存里、没有 seq 的临时状态行用的）。
       // 后台任务「结束了」（issue #97）不走状态行那张小字条：它带着退出码，要有自己的折叠卡。
       if (row.m.category === "bg-done" && row.m.bgTask) {
-        out.push(<BgDoneCard key={row.m.key} n={row.m} />);
+        emit(<BgDoneCard key={row.m.key} n={row.m} />, turn);
         continue;
       }
-      out.push(
+      emit(
         <StatusNoteRow
           key={row.m.key}
           n={{
@@ -2771,23 +2789,44 @@ function TranscriptRows({ msgs, sid, backend, busy, base, notes = [], speaking =
             hits: row.m.hits, items: row.m.items, truncated: row.m.truncated,
           }}
         />,
+        turn,
       );
     } else {
-      out.push(<Bubble key={row.m.key} m={row.m} sid={sid} backend={backend} busy={busy} last={row.tail} live={row.live} base={base} />);
+      emit(<Bubble key={row.m.key} m={row.m} sid={sid} backend={backend} busy={busy} last={row.tail} live={row.live} base={base} />, turn);
       // 不折叠的单条工具消息（夹在气泡之间、够不上一段）也把它的文件变更挂在自己下面。
-      if (row.m.kind === "tool") out.push(<FileChangesPanel key={`fc-${row.m.key}`} msgs={[row.m]} />);
+      if (row.m.kind === "tool") emit(<FileChangesPanel key={`fc-${row.m.key}`} msgs={[row.m]} />, turn);
     }
     const keys = new Set<string>(row.kind === "msg" ? [row.m.key] : row.items.map((i) => i.key));
     for (let cand = notes[n]; cand && cand.afterKey !== null && keys.has(cand.afterKey); cand = notes[n]) {
-      out.push(<StatusNoteRow key={cand.key} n={cand} />);
+      emit(<StatusNoteRow key={cand.key} n={cand} />, turn);
       n++;
     }
   }
   while (n < notes.length) {
-    out.push(<StatusNoteRow key={notes[n].key} n={notes[n]} />);
+    emit(<StatusNoteRow key={notes[n].key} n={notes[n]} />, lastTurn);
     n++;
   }
-  return <>{out}</>;
+  if (!groupByTurn) return <>{out}</>;
+  // 实时通话：同一轮的连续行包进一个 .turn 节里面（左侧一根细线），一屏就能看出哪几句属于同一轮；
+  // 没有 turnId 的旧行照常画，只是不参与归组（向后兼容存量通话）。
+  const sections: JSX.Element[] = [];
+  let i = 0;
+  let gi = 0;
+  while (i < out.length) {
+    const t = turns[i];
+    const inner: JSX.Element[] = [];
+    while (i < out.length && turns[i] === t) inner.push(out[i++]);
+    sections.push(
+      <div
+        className={`turn${t === undefined ? " turn-legacy" : ""}`}
+        key={`turn-${t ?? "x"}-${gi++}`}
+        data-turn={t !== undefined ? String(t) : undefined}
+      >
+        {inner}
+      </div>,
+    );
+  }
+  return <>{sections}</>;
 }
 
 function Stream({ v }: { v: SessionView }): JSX.Element {
@@ -3396,20 +3435,53 @@ function CompletionBody({ c }: { c: CompletionReceipt }): JSX.Element {
   );
 }
 
+/** 实时通话委托卡片（#148）：前台语音模型改写后的委托请求，不是操作者的气泡。
+ *
+ *  - 标题写清来源（实时通话 · 已委托后台）；`busy` 时补「后台处理中…」。
+ *  - 改写后的请求默认折叠：它是一条发给 agent 的指令，不是人说的话，常驻展开会把字幕区淹掉。
+ *  - 🎙 原话（`foldVoiceIntoDelegations` 把紧邻的 user voice 行收进 `m.original`）常驻一行，
+ *    做到「一次说话 = 一条目」：原话 + 委托合成一张卡片。 */
+function DelegationCard({ m, busy }: { m: Extract<MsgView, { kind: "user" }>; busy: boolean }): JSX.Element {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="msg user delegated" data-via="live-call">
+      <div className="role">实时通话 · 已委托后台{busy ? " · 后台处理中…" : ""}</div>
+      <div className="bubble delegation">
+        {m.original ? <div className="delegation-orig">🎙 {m.original}</div> : null}
+        <button
+          type="button"
+          className="delegation-toggle"
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+        >
+          {open ? "收起委托请求 ▾" : "查看委托请求 ▸"}
+        </button>
+        {open ? <div className="delegation-text">{m.text}</div> : null}
+        <div className="bubble-actions">
+          {m.at ? <span className="msg-at" title={stamp(m.at)}>{messageTime(m.at)}</span> : null}
+          <CopyButton text={m.text} what="这条委托请求" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function Bubble({ m, sid, backend, last, busy, live, base }: { m: MsgView; sid: string; backend: string; last: boolean; busy: boolean; live?: boolean; base?: string }): JSX.Element | null {
   switch (m.kind) {
     case "user":
       // #133: a receipt that carries its answer is drawn as a card; everything else — including
       // every receipt written before this release — keeps the plain bubble below, untouched.
       if (m.completion) return <CompletionCard c={m.completion} at={m.at} />;
+      // 实时通话委派行（#148）：不是用户气泡，是一张可折叠的「已委托后台」卡片；紧邻的 🎙 原话已由
+      // foldVoiceIntoDelegations 收进 m.original。
+      if (m.via === "live-call") return <DelegationCard m={m} busy={busy} />;
       return (
-        <div className={`msg user${m.from ? " from-agent" : ""}${m.via === "live-call" ? " delegated" : ""}`}>
+        <div className={`msg user${m.from ? " from-agent" : ""}`}>
           {/* «YOU» is only true when the operator typed it. A cross-session message is a turn
               boundary too, but presenting another agent's words as the operator's own is exactly the
-              kind of quiet lie this cockpit must not tell. 实时通话委派给后台的那一行同理（#148）：
-              那是语音模型改写后的请求，不是操作者说的。 */}
+              kind of quiet lie this cockpit must not tell. */}
           <div className="role" title={m.from ? `会话 ${m.from.id}` : undefined}>
-            {m.from ? `来自「${m.from.title}」` : m.via === "live-call" ? "实时通话 · 已委托后台" : "YOU"}
+            {m.from ? `来自「${m.from.title}」` : "YOU"}
           </div>
           <div className="bubble">
             {m.files.length > 0 ? (

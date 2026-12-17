@@ -270,6 +270,7 @@ function rowToMessage(r: RawMessageRow): StoredMessage {
     payload: parseJson(r.payload),
     toolCallId: r.tool_call_id ?? undefined,
     createdAt: r.created_at,
+    ...(typeof r.turn_id === "number" ? { turnId: r.turn_id } : {}),
   };
 }
 
@@ -1724,11 +1725,22 @@ export class Store {
     const seq = this.nextSeq(m.sessionId);
     this.#db
       .prepare(
-        `insert into messages (seq, session_id, kind, payload, tool_call_id, block_key, created_at)
-         values (?,?,?,?,?,?,?)`,
+        `insert into messages (seq, session_id, kind, payload, tool_call_id, block_key, created_at, turn_id)
+         values (?,?,?,?,?,?,?,?)`,
       )
-      .run(seq, m.sessionId, m.kind, JSON.stringify(m.payload), m.toolCallId ?? null, null, m.createdAt);
+      .run(seq, m.sessionId, m.kind, JSON.stringify(m.payload), m.toolCallId ?? null, null, m.createdAt, m.turnId ?? null);
     return { ...m, seq };
+  }
+
+  /** 每一轮的开轮时刻（`turn_id` → 这一轮第一行的 createdAt），升序。实时通话的 `voice` 行不在任何
+   *  一轮的写入路径里，落库时靠它反查归属（#148）；归属规则见 `live-echo.ts` 的 `voiceTurnId`。 */
+  turnStarts(sessionId: string): { turnId: number; startedAt: number }[] {
+    return this.#db
+      .prepare(
+        `select turn_id as turnId, min(created_at) as startedAt from messages
+         where session_id = ? and turn_id is not null group by turn_id order by turn_id asc`,
+      )
+      .all(sessionId) as { turnId: number; startedAt: number }[];
   }
 
   /**

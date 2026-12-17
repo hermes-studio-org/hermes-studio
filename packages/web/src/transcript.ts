@@ -46,6 +46,8 @@ export interface TextRow {
   delta?: string;
   /** the block's TOTAL length after this frame — the version of a growing frame (rule 3 above) */
   n?: number;
+  /** 这一块属于哪一轮（#148）：通话字幕按轮次归组，流式增量要带着它，否则新块会掉出所在组。 */
+  turnId?: number;
 }
 
 /** What one frame does to the block it targets. */

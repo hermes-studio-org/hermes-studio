@@ -69,7 +69,7 @@ import {
   NODE_STATUS_LABEL, INSTANCE_STATUS_LABEL, JUDGE_VERDICT_LABEL,
 } from "../../shared/src/index.js";
 import { isSessionStage } from "../../shared/src/index.js";
-import { relayEchoKey } from "./live-echo.js";
+import { relayEchoKey, voiceTurnId } from "./live-echo.js";
 import { wireSessions } from "./session-wire.js";
 
 const PORT = Number(process.env.HERMES_STUDIO_PORT ?? 8788);
@@ -3253,6 +3253,8 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
         const recentAgentKeys = new Set(
           store.messagesLastKinds(id, ["agent"], 8).map((m) => relayEchoKey(textOf(m.payload))),
         );
+        // #148：voice 行不在任何一轮的写入路径里，按说话时刻反查轮次归属（规则见 live-echo.ts）。
+        const turnStarts = store.turnStarts(id);
         for (const item of raw.slice(0, 200)) {
           if (!item || typeof item !== "object") continue;
           const e = item as { role?: unknown; text?: unknown; at?: unknown };
@@ -3267,8 +3269,10 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
           // 只接受不晚于现在的值（宽容 5 秒），其余回落到写库时刻。
           const rawAt = typeof e.at === "number" && Number.isFinite(e.at) && e.at > 0 ? e.at : Date.now();
           const at = Math.min(rawAt, Date.now() + 5_000);
+          const turnId = voiceTurnId(turnStarts, at, role);
           const message = store.appendMessage({
             sessionId: id, kind: "voice", payload: { role, text }, createdAt: at,
+            ...(turnId !== undefined ? { turnId } : {}),
           });
           storedCount++;
           emit({ t: "message", message });
