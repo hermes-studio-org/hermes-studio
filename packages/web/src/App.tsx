@@ -1894,7 +1894,8 @@ function Main({ onMenu, settingsOpen, onCloseSettings, onLogout, onPermClick, pa
   panelWidth: number;
   panelHandle: JSX.Element;
 }): JSX.Element {
-  const { active } = useSyncExternalStore(cockpit.subscribe, cockpit.getSnapshot);
+  const snap = useSyncExternalStore(cockpit.subscribe, cockpit.getSnapshot);
+  const { active } = snap;
   // The panel (files · terminal) is per-slot UI state, not a server thing: it lives
   // here so switching slots keeps the panel open on the new slot's workspace.
   const [panelOpen, setPanelOpen] = useState(false);
@@ -1970,9 +1971,13 @@ function Main({ onMenu, settingsOpen, onCloseSettings, onLogout, onPermClick, pa
       body: JSON.stringify({ sessionId: active?.info.id ?? null, visible: visible || onCall, call: onCall }),
     }).catch(() => { /* presence is a hint, never a requirement */ });
   }, [call, active?.info.id]);
-  // Voice capabilities are fetched once; the buttons fall back to browser-only until
-  // the answer arrives.
-  useEffect(() => { void loadVoiceCaps(); }, []);
+  // Voice capabilities: probe once the session is usable, and again when auth flips. A 401
+  // before login is not cached (#150), so signing in re-asks instead of staying browser-only
+  // for the rest of the page's life; with auth disabled snap.auth is "in" from the start.
+  useEffect(() => {
+    if (snap.auth !== "in") return;
+    void loadVoiceCaps();
+  }, [snap.auth]);
   // 喇叭档位是**这个会话**的 (issue #68): resolved here once, then read by the head, the auto-read
   // and the brief speaker — one answer, three consumers.
   const speak = useSessionSpeak(active?.info.id);
