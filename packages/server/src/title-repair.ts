@@ -25,7 +25,10 @@ import { isPromptSliceText } from "./title.js";
 import { assertSqliteColumns, warnSqliteUnavailable } from "./acp/sqlite-schema.js";
 
 export const SLICE_TITLE_REPAIR = "title-slice-tier";
-export const SLICE_TITLE_REPAIR_VERSION = 1;
+// 2: #149 — `isPromptSliceText` now compares in the cleaner's normal form (bracket-stripped ends), so
+// slices announced for a `【…`-opened prompt are recognised at last. Re-running the pass once more
+// picks up rows that were locked at `llm` rank under the old discriminator (v1 already recorded).
+export const SLICE_TITLE_REPAIR_VERSION = 2;
 
 export interface TitleRepairResult {
   /** rows that looked like a mis-tiered slice */

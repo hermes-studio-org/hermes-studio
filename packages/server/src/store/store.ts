@@ -2321,7 +2321,17 @@ export class Store {
     const current = row.title_src as TitleSrc | null;
     const named = current != null && row.auto_title != null && row.auto_title !== "";
     const wins = force || !named || TITLE_RANK[src] > TITLE_RANK[current];
-    if (!wins) return this.getSession(id) ?? null;
+    if (!wins) {
+      // #149: when the OPERATOR pinned the row (a rename, or `create --title`), the generated name
+      // still loses the visible title — but it is the best FALLBACK this session ever got. Keep
+      // `auto_title` current so clearing the rename (or `--auto`) lands on the model's name instead
+      // of the placeholder the row was born with. Among generated sources the churn rule stands: a
+      // second `agent` name is not news and must not rewrite auto_title either.
+      if (current === "operator" && TITLE_RANK[src] > TITLE_RANK.derived) {
+        this.#db.prepare("update sessions set auto_title = ? where id = ?").run(clean, id);
+      }
+      return this.getSession(id) ?? null;
+    }
     this.#db
       .prepare("update sessions set auto_title = ?, title = ?, title_src = ? where id = ?")
       .run(clean, clean, src, id);
