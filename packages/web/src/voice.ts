@@ -132,6 +132,14 @@ export async function loadVoiceCaps(force = false): Promise<VoiceCaps> {
   if (caps && !force) return caps;
   try {
     const res = await fetch("/api/voice", { credentials: "same-origin" });
+    if (res.status === 401 || res.status === 403) {
+      // #150: "not answered yet", NOT "no voice". On an auth-enabled instance the very first
+      // page load happens before the operator signs in, so /api/voice answers 401 — caching
+      // NO_CAPS from that folded the whole page lifecycle into browser-only TTS/ASR, with no
+      // hint anywhere (only a save in the settings page forced a re-probe). Leave `caps`
+      // untouched so the next probe (the auth-flip effect in App) asks again.
+      return caps ?? NO_CAPS;
+    }
     if (!res.ok) throw new Error(String(res.status));
     caps = (await res.json()) as VoiceCaps;
   } catch {

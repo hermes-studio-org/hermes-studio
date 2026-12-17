@@ -1894,7 +1894,8 @@ function Main({ onMenu, settingsOpen, onCloseSettings, onLogout, onPermClick, pa
   panelWidth: number;
   panelHandle: JSX.Element;
 }): JSX.Element {
-  const { active } = useSyncExternalStore(cockpit.subscribe, cockpit.getSnapshot);
+  const snap = useSyncExternalStore(cockpit.subscribe, cockpit.getSnapshot);
+  const { active } = snap;
   // The panel (files · terminal) is per-slot UI state, not a server thing: it lives
   // here so switching slots keeps the panel open on the new slot's workspace.
   const [panelOpen, setPanelOpen] = useState(false);
@@ -1970,9 +1971,13 @@ function Main({ onMenu, settingsOpen, onCloseSettings, onLogout, onPermClick, pa
       body: JSON.stringify({ sessionId: active?.info.id ?? null, visible: visible || onCall, call: onCall }),
     }).catch(() => { /* presence is a hint, never a requirement */ });
   }, [call, active?.info.id]);
-  // Voice capabilities are fetched once; the buttons fall back to browser-only until
-  // the answer arrives.
-  useEffect(() => { void loadVoiceCaps(); }, []);
+  // Voice capabilities: probe once the session is usable, and again when auth flips. A 401
+  // before login is not cached (#150), so signing in re-asks instead of staying browser-only
+  // for the rest of the page's life; with auth disabled snap.auth is "in" from the start.
+  useEffect(() => {
+    if (snap.auth !== "in") return;
+    void loadVoiceCaps();
+  }, [snap.auth]);
   // 喇叭档位是**这个会话**的 (issue #68): resolved here once, then read by the head, the auto-read
   // and the brief speaker — one answer, three consumers.
   const speak = useSessionSpeak(active?.info.id);
@@ -3452,7 +3457,7 @@ function DelegationCard({ m, busy }: { m: Extract<MsgView, { kind: "user" }>; bu
   const [open, setOpen] = useState(false);
   return (
     <div className="msg user delegated" data-via="live-call">
-      <div className="role">实时通话 · 已委托后台{m.steer ? " · 插话" : ""}{busy ? " · 后台处理中…" : ""}</div>
+      <div className="role">实时通话 · 已委托后台{m.steer ? " · steered" : ""}{busy ? " · 后台处理中…" : ""}</div>
       <div className="bubble delegation">
         {m.original ? <div className="delegation-orig">🎙 {m.original}</div> : null}
         <button
@@ -3487,9 +3492,16 @@ function Bubble({ m, sid, backend, last, busy, live, base }: { m: MsgView; sid: 
           {/* «YOU» is only true when the operator typed it. A cross-session message is a turn
               boundary too, but presenting another agent's words as the operator's own is exactly the
               kind of quiet lie this cockpit must not tell. */}
-          <div className="role" title={m.from ? `会话 ${m.from.id}` : undefined}>
+          <div
+            className="role"
+            title={m.from ? `会话 ${m.from.id}` : m.steer ? "Steered into the running turn" : undefined}
+          >
             {m.from ? `来自「${m.from.title}」` : "YOU"}
-            {m.steer ? " · 插话（塞进正在跑的回合）" : ""}
+            {m.steer ? (
+              <span className="steer-mark" aria-label="steered into the running turn" title="Steered into the running turn">
+                ↳
+              </span>
+            ) : null}
           </div>
           <div className="bubble">
             {m.files.length > 0 ? (

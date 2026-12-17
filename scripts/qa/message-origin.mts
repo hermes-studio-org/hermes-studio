@@ -45,9 +45,16 @@ apply({ t: "messages", sessionId: SID, hasMore: false, messages: [
     payload: { text: "别的 agent 说的", attachments: [], origin: { sessionId: FROM, title: "帮我修登录" } } },
   { seq: 3, sessionId: SID, kind: "user", createdAt: 300,
     payload: { text: "署名丢了也不能冒充", attachments: [], origin: { sessionId: FROM } } },
+  // #149 follow-up: a STEERED message from another session keeps BOTH the attribution and the
+  // steer flag — the server used to drop `origin` in the steer path, turning it into a «YOU» bubble.
+  { seq: 4, sessionId: SID, kind: "user", createdAt: 400,
+    payload: { text: "来自别的会话的插话", steer: true, attachments: [],
+      origin: { sessionId: FROM, title: "帮我修登录" } } },
+  { seq: 5, sessionId: SID, kind: "user", createdAt: 500,
+    payload: { text: "我自己打的插话", steer: true, attachments: [] } },
 ] });
 
-const msgs = view().active?.msgs as { kind: string; text?: string; from?: { id: string; title: string } }[];
+const msgs = view().active?.msgs as { kind: string; text?: string; steer?: boolean; from?: { id: string; title: string } }[];
 const byText = (t: string) => msgs?.find((m) => m.text === t);
 
 check("a message the operator typed has NO `from` (still labelled YOU)", byText("我打的")?.from === undefined,
@@ -60,6 +67,15 @@ check("an origin WITHOUT a title still marks it as not-the-operator (never falls
   JSON.stringify(byText("署名丢了也不能冒充")?.from ?? null));
 check("it stays a user row (it is a turn boundary, not an agent reply)",
   byText("别的 agent 说的")?.kind === "user", String(byText("别的 agent 说的")?.kind));
+
+// #149 follow-up: steered + cross-session keeps BOTH marks
+check("a steered message from another session keeps `from` AND `steer` (来自「…」 + steer mark, never YOU)",
+  byText("来自别的会话的插话")?.from?.id === FROM && byText("来自别的会话的插话")?.from?.title === "帮我修登录"
+    && byText("来自别的会话的插话")?.steer === true,
+  JSON.stringify({ from: byText("来自别的会话的插话")?.from ?? null, steer: byText("来自别的会话的插话")?.steer }));
+check("a steered message typed by the operator has steer but NO `from`",
+  byText("我自己打的插话")?.steer === true && byText("我自己打的插话")?.from === undefined,
+  JSON.stringify({ from: byText("我自己打的插话")?.from ?? null, steer: byText("我自己打的插话")?.steer }));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
