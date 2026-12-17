@@ -3452,7 +3452,7 @@ function DelegationCard({ m, busy }: { m: Extract<MsgView, { kind: "user" }>; bu
   const [open, setOpen] = useState(false);
   return (
     <div className="msg user delegated" data-via="live-call">
-      <div className="role">实时通话 · 已委托后台{m.steer ? " · 插话" : ""}{busy ? " · 后台处理中…" : ""}</div>
+      <div className="role">实时通话 · 已委托后台{m.steer ? " · steered" : ""}{busy ? " · 后台处理中…" : ""}</div>
       <div className="bubble delegation">
         {m.original ? <div className="delegation-orig">🎙 {m.original}</div> : null}
         <button
@@ -3487,9 +3487,16 @@ function Bubble({ m, sid, backend, last, busy, live, base }: { m: MsgView; sid: 
           {/* «YOU» is only true when the operator typed it. A cross-session message is a turn
               boundary too, but presenting another agent's words as the operator's own is exactly the
               kind of quiet lie this cockpit must not tell. */}
-          <div className="role" title={m.from ? `会话 ${m.from.id}` : undefined}>
+          <div
+            className="role"
+            title={m.from ? `会话 ${m.from.id}` : m.steer ? "Steered into the running turn" : undefined}
+          >
             {m.from ? `来自「${m.from.title}」` : "YOU"}
-            {m.steer ? " · 插话（塞进正在跑的回合）" : ""}
+            {m.steer ? (
+              <span className="steer-mark" aria-label="steered into the running turn" title="Steered into the running turn">
+                ↳
+              </span>
+            ) : null}
           </div>
           <div className="bubble">
             {m.files.length > 0 ? (
