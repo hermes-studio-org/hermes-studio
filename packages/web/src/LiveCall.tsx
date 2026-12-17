@@ -17,6 +17,7 @@ import { IconClose, IconKeyboard, IconMic, IconMicOff, IconPhone, IconPhoneDown,
 import { INTERRUPT_MODES, patchCallSettings, useCallSettings, type CallSettings } from "./callSettings";
 import { LiveSession, type LivePhase } from "./liveSession";
 import { LiveVoiceCaptions } from "./liveCaptions";
+import { findDelegationRow, findPushbackRow, lastToolTitle, turnResult } from "./liveWatch";
 import type { CallPhase } from "./CallMode";
 
 const PHASE_LABEL: Record<LivePhase, string> = {
@@ -36,8 +37,20 @@ interface PendingDelegation {
   userIdx?: number;
   sawBusy: boolean;
   submittedAt: number;
+  /** 上一次发静默进度注记的时刻（节流，官方同款 12s） */
+  progressAt?: number;
   request: string;
 }
+
+/** 一条跨会话回推（别的会话被派活后把【完成回推】投回本会话并叫醒一轮）的观察状态。 */
+interface PushWatch {
+  userIdx: number;
+  sawBusy: boolean;
+  at: number;
+}
+
+/** 委托还在跑时多久给前台一条静默进度注记（官方 `STATUS_NOTE_INTERVAL_S` = 12s）。 */
+const PROGRESS_NOTE_MS = 12_000;
 
 /** 把一段长回复按句子切成小段，每段 ≤ max 字，顺序交给前台逐字念。 */
 
@@ -67,6 +80,11 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
   const [retryTick, setRetryTick] = useState(0);
   const liveRef = useRef<LiveSession | null>(null);
   const pendingRef = useRef<PendingDelegation | null>(null);
+  /** 跨会话回推的观察游标（见 watcher 第 2 段）：常驻，随挂断/重连清零。 */
+  const pushRef = useRef<PushWatch | null>(null);
+  const pushCursorRef = useRef<number | null>(null);
+  /** 接通时刻（稍放宽）：比这更早落库的回推行是历史，不是这次通话里发生的。 */
+  const pushSinceRef = useRef(0);
   const logSeq = useRef(0);
   // 正式成行的字幕规则（对齐官方 LiveVoiceCaptions：relayed 不落库、backchannel 丢弃、被打断只留听到的、
   // 被委派接管的用户句丢掉；小闲聊等语音回完再成行）。
@@ -134,15 +152,23 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
     });
   }
 
-  const finishDelegation = (text: string): void => {
+  /** 把一条后台答案交给前台逐字念（结果播报的公共出口：委托结果、跨会话回推都走这里）。
+   *  念完再给一条静默状态注记（官方 Result policy 的配套做法）：用户追问时语音模型知道自己
+   *  已经说过这条结果，不必再委派一次或自己重答。 */
+  const speakResult = (text: string): void => {
     const session = liveRef.current;
-    pendingRef.current = null;
-    session?.setDelegateBusy(false);
     // 念回的文字要剥掉 `[emo:xxx]`（标记是控制信号，不是内容 —— 前台按 word-for-word 会把它念出来），
-    // 并把逐句表情带进 say 队列，让脸随这一句开播切换（#147）。
+    // 并把逐句表情带进 say 队列，让脸随这一句开播切换（#147）。长答案的截断也在这条链里（liveSpeech）。
     const chunks = speechChunks(text);
     if (!chunks.length) { session?.say("完成了。"); return; }
     for (const chunk of chunks) session?.say(chunk.text, chunk.mood);
+    session?.note("Status note (do not read out): the task is finished and its result is being said to the user now; the full text is in the chat.");
+  };
+
+  const finishDelegation = (text: string): void => {
+    pendingRef.current = null;
+    liveRef.current?.setDelegateBusy(false);
+    speakResult(text);
   };
 
   function handleToolCall(callId: string, name: string, argsJson: string): void {
@@ -217,6 +243,7 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
     setErr("");
     setPhase("connecting");
     setCallActive(true);
+    pushSinceRef.current = Date.now() - 2_000;
     const reportCall = (on: boolean): void => {
       void fetch("/api/notify/presence", {
         method: "POST",
@@ -291,6 +318,8 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
       dead = true;
       aliveRef.current = false;
       pendingRef.current = null;
+      pushRef.current = null;
+      pushCursorRef.current = null;
       session.close();
       if (liveRef.current === session) liveRef.current = null;
       if (typeof window !== "undefined") delete (window as unknown as { __liveCall?: unknown }).__liveCall;
@@ -300,35 +329,82 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, dialed, retryTick]);
 
-  // ---- delegated turn completion watcher ----------------------------------------------------
+  // ---- background-result watcher ------------------------------------------------------------
+  // 两件都在这条 400ms 的轮询里：
+  //   (1) 本次实时委托（ask_hermes / steer_hermes）的那一轮 —— 认 `via: "live-call"` 的 prompt 行，
+  //       忙的时候发静默进度注记，忙完了把最后一条 agent 文本念出来；
+  //   (2) 跨会话回推 —— 后台会话把活派给别的会话（`session send --reply-on-done`），对方完成会投
+  //       【完成回推】叫醒本会话一轮。那也是一次后台结果，同样念出来；以前只有 (1)，所以通话里
+  //       对回推完全失明（派活那句「已派活」念完，真正的结果没人念）。
   useEffect(() => {
     const iv = window.setInterval(() => {
-      const p = pendingRef.current;
-      if (!p || !aliveRef.current) return;
+      if (!aliveRef.current) return;
+      const session = liveRef.current;
+      if (!session) return;
       const snap = cockpit.getSnapshot();
       const cur = snap.active?.info.id === sessionId ? snap.active : cockpit.byId.get(sessionId);
       const arr: MsgView[] = cur?.msgs ?? [];
       const running = busyNow(cur);
-      if (arr.length <= p.baselineLen) {
-        if (running) p.sawBusy = true;
-        return;
+      const now = Date.now();
+
+      // (1) 本次实时委托
+      const p = pendingRef.current;
+      if (p) {
+        if (arr.length <= p.baselineLen) {
+          if (running) p.sawBusy = true;
+        } else {
+          if (running) p.sawBusy = true;
+          if (p.userIdx === undefined) {
+            const i = findDelegationRow(arr, p.baselineUserIdx);
+            if (i >= 0) p.userIdx = i;
+          }
+          if (p.userIdx !== undefined) {
+            if (running) {
+              // 静默进度注记（官方 STATUS_NOTE_INTERVAL 同款，12s 一次）：persona 里写着「被问进展时
+              // 用最新状态注记自己一句话答」，没有注记它只能干说「还在跑」。不念、不触发回复。
+              if (now - (p.progressAt ?? p.submittedAt) >= PROGRESS_NOTE_MS) {
+                p.progressAt = now;
+                const step = lastToolTitle(arr, p.userIdx);
+                session.note(
+                  `Status note (do not read out): Hermes is still working on the user's request; nothing is finished yet. If the user asks how it is going, say in one sentence that it is still working.${step ? ` Current step: ${step}.` : ""}`,
+                );
+              }
+            } else {
+              const userAt = (arr[p.userIdx] as { at?: number }).at ?? p.submittedAt;
+              if (p.sawBusy || now - Math.max(p.submittedAt, userAt) >= 2500) {
+                const r = turnResult(arr, p.userIdx);
+                if (r) finishDelegation(r.kind === "agent" ? r.text : `出了点问题：${r.text}`);
+                else if (now - p.submittedAt > 4000) finishDelegation("这一轮没有返回文字内容。");
+              }
+            }
+          }
+        }
       }
-      const kinds = arr.map((m) => m.kind);
-      const lastU = kinds.lastIndexOf("user");
-      const lastA = kinds.lastIndexOf("agent");
-      const lastM = kinds.lastIndexOf("meta");
-      if (lastU > p.baselineUserIdx) p.userIdx = lastU;
-      if (running) p.sawBusy = true;
-      if (p.userIdx === undefined) return;
-      if (running) return;
-      const userAt = (arr[p.userIdx] as { at?: number }).at ?? p.submittedAt;
-      if (!p.sawBusy && Date.now() - Math.max(p.submittedAt, userAt) < 2500) return;
-      if (lastA > p.userIdx) {
-        finishDelegation((arr[lastA] as { text: string }).text);
-      } else if (lastM > p.userIdx) {
-        finishDelegation(`出了点问题：${(arr[lastM] as { text: string }).text}`);
-      } else if (Date.now() - p.submittedAt > 4000) {
-        finishDelegation("这一轮没有返回文字内容。");
+
+      // (2) 跨会话回推：常驻游标（第一次 tick 把挂载前的历史全跳过，只认新到的）。
+      if (pushCursorRef.current === null) pushCursorRef.current = -1;
+      let push = pushRef.current;
+      if (!push) {
+        const i = findPushbackRow(arr, pushCursorRef.current, pushSinceRef.current);
+        if (i >= 0) {
+          pushCursorRef.current = i;
+          push = { userIdx: i, sawBusy: running, at: now };
+          pushRef.current = push;
+        }
+      }
+      if (push) {
+        if (running) push.sawBusy = true;
+        const userAt = (arr[push.userIdx] as { at?: number } | undefined)?.at ?? push.at;
+        if (!running && (push.sawBusy || now - userAt >= 2500)) {
+          const r = turnResult(arr, push.userIdx);
+          if (r) {
+            pushRef.current = null;
+            speakResult(r.kind === "agent" ? r.text : `出了点问题：${r.text}`);
+          } else if (now - push.at > 4000) {
+            pushRef.current = null;
+            speakResult("这一轮没有返回文字内容。");
+          }
+        }
       }
     }, 400);
     return () => window.clearInterval(iv);

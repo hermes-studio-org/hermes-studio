@@ -7,11 +7,13 @@
 //   #148  历史摘要只有最后 4 条、delta 分支不看 relayed（答案显示两遍）、委托指令冒充用户气泡。
 //
 // Run: npm run live-emo-captions   (tsx; no browser, no server)
-import { cleanForSpeech, speechChunks } from "../../packages/web/src/liveSpeech.ts";
+import { cleanForSpeech, FULL_ANSWER_POINTER, speechChunks, spokenUnits } from "../../packages/web/src/liveSpeech.ts";
 import { stripEmoTags } from "../../packages/shared/src/index.ts";
 import { historyBriefOf } from "../../packages/server/src/realtime.ts";
 import { relayEchoKey, voiceTurnId } from "../../packages/server/src/live-echo.ts";
 import { foldVoiceIntoDelegations } from "../../packages/web/src/liveTranscript.ts";
+import { findDelegationRow, findPushbackRow, lastToolTitle, turnResult } from "../../packages/web/src/liveWatch.ts";
+import type { MsgView } from "../../packages/web/src/state.ts";
 
 let pass = 0, fail = 0;
 const check = (name: string, ok: boolean, detail = ""): void => {
@@ -128,6 +130,73 @@ console.log("— #148 轮次归属（voice 行 turn_id）—");
   check("user 说话在两轮之间 → 归到下一轮", voiceTurnId(starts, 4000, "user") === 4);
   check("user 说话离下一轮超过 90 秒 → 落到之前最近一轮", voiceTurnId(starts, 1000 - 91_000, "user") === undefined);
   check("没有任何轮次 → undefined（旧行按未归属渲染）", voiceTurnId([], 1000, "assistant") === undefined);
+}
+
+console.log("— 长答案截断（对齐官方 spoken_reply：90 → 60 + 指针）—");
+{
+  const short = "好了，新闻已经看完了，头条是这三条。";
+  const chunks = speechChunks(short);
+  check("短答案原样念完（不截）", chunks.map((c) => c.text).join("") === short, show(chunks.map((c) => c.text)));
+  check("spokenUnits 中文按字、拉丁按词", spokenUnits("你好 world") === 3, String(spokenUnits("你好 world")));
+}
+{
+  const long = "这一条正文里边有很多内容需要讲清楚说明白。".repeat(12); // ~220 units
+  const chunks = speechChunks(long);
+  const all = chunks.map((c) => c.text).join("");
+  check("超长答案被截断并补指针", all.includes(FULL_ANSWER_POINTER) && all.length < long.length, `${all.length}/${long.length}`);
+  check("保留下来的正文不超过 60 个 unit + 指针", spokenUnits(all.replace(FULL_ANSWER_POINTER, "")) <= 60 + 5, String(spokenUnits(all)));
+}
+{
+  // 一句话就超长的 run-on（长列表）：保留开头 + 省略号 + 指针，表情还在
+  const runOn = `[emo:happy]${"清单项目".repeat(40)}。`;
+  const chunks = speechChunks(runOn);
+  const all = chunks.map((c) => c.text).join("");
+  check("run-on 一句超长也能截", all.includes("…") && all.includes(FULL_ANSWER_POINTER), show(all.slice(0, 80)));
+  check("run-on 截断后保留开头的表情", chunks[0]?.mood === "happy", show(chunks[0]?.mood));
+}
+{
+  // 以问句收尾：那句问话要留住，别让用户该回答的问题被截掉
+  const long = "这一条正文里边有很多内容需要讲清楚说明白。".repeat(12) + "你想先听哪一条？";
+  const all = speechChunks(long).map((c) => c.text).join("");
+  check("问句结尾被保留（在指针前）", all.includes("你想先听哪一条？") && all.indexOf("你想先听哪一条？") < all.indexOf(FULL_ANSWER_POINTER), all.slice(-60));
+}
+
+console.log("— live watcher：认哪一行是本次委托 / 哪一行是跨会话回推 —");
+{
+  type M = MsgView;
+  const msgs = [
+    { key: "m1", kind: "user", text: "操作者打字", files: [] },
+    { key: "v1", kind: "voice", role: "user", text: "帮我看新闻", at: 100 },
+    { key: "m2", kind: "user", text: "请帮我汇总新闻", via: "live-call", files: [], at: 200 },
+    { key: "t1", kind: "tool", toolCallId: "c1", title: "web_search 搜索今日新闻", status: "completed", kind2: "search", detail: "", input: "", at: 250 },
+    { key: "a1", kind: "agent", text: "已派活给新闻会话。", open: false, at: 300 },
+  ] as unknown as M[];
+  check("findDelegationRow 只认 via=live-call 的行（跳过操作者的 user 行）", findDelegationRow(msgs, 0) === 2, String(findDelegationRow(msgs, 0)));
+  check("turnResult 取本轮最后一条 agent 文本", turnResult(msgs, 2)?.kind === "agent" && turnResult(msgs, 2)?.text === "已派活给新闻会话。", show(turnResult(msgs, 2)));
+  check("lastToolTitle 给进度注记一个当前步骤", lastToolTitle(msgs, 2) === "web_search 搜索今日新闻", show(lastToolTitle(msgs, 2)));
+}
+{
+  // 回推行（带 origin / completion 的 user 行）不能顶替委托行；两轮的答复各归各的
+  const msgs = [
+    { key: "m2", kind: "user", text: "委托请求", via: "live-call", files: [], at: 200 },
+    { key: "m3", kind: "user", text: "【完成回推】…", from: { id: "s9", title: "新闻会话" }, completion: { body: "三条头条" }, files: [], at: 500 },
+    { key: "a2", kind: "agent", text: "新闻会话回推说：三条头条", open: false, at: 600 },
+  ] as unknown as MsgView[];
+  check("findDelegationRow 跳过回推行（从它之后找只能得到 -1）", findDelegationRow(msgs, -1) === 0 && findDelegationRow(msgs, 0) === -1,
+    show([findDelegationRow(msgs, -1), findDelegationRow(msgs, 0)]));
+  check("findPushbackRow 认出回推行", findPushbackRow(msgs, 0) === 1, String(findPushbackRow(msgs, 0)));
+  check("since 过滤：接通前的回推不算", findPushbackRow(msgs, 0, 501) === -1 && findPushbackRow(msgs, 0, 400) === 1);
+  check("turnResult(委托行) 在回推行处止步（不把回推的答复当成委托结果）", turnResult(msgs, 0) === null, show(turnResult(msgs, 0)));
+  check("turnResult(回推行) 拿到那一轮的答复", turnResult(msgs, 1)?.text === "新闻会话回推说：三条头条", show(turnResult(msgs, 1)));
+}
+{
+  const msgs = [
+    { key: "m1", kind: "user", text: "查一下", files: [], at: 10 },
+    { key: "x1", kind: "meta", text: "上游超时" },
+  ] as unknown as MsgView[];
+  check("只有 meta → kind=meta（念「出了点问题」）", turnResult(msgs, 0)?.kind === "meta" && turnResult(msgs, 0)?.text === "上游超时", show(turnResult(msgs, 0)));
+  const empty = [{ key: "m1", kind: "user", text: "查一下", files: [], at: 10 }] as unknown as MsgView[];
+  check("什么都没有 → null（watcher 走超时兜底）", turnResult(empty, 0) === null);
 }
 
 console.log("");

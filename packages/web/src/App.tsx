@@ -2572,7 +2572,10 @@ function BackgroundRow({ v }: { v: SessionView }): JSX.Element | null {
   if (!running.length) return null;
   // #39: a subagent is not a process — it has no pid and no command line, it has a GOAL. Counted
   // separately so the head line can say 「其中 2 个子任务」 instead of pretending they are shell jobs.
-  const subs = running.reduce((n, t) => n + (t.kind === "delegation" ? (t.taskCount ?? 1) : 0), 0);
+  // 按「行」数，不是把每行的 `taskCount` 加起来 —— ACP 投影是一行一个子代理（id = subagent:<id>），
+  // `taskCount` 是它所属**整批**的大小；累加会把 1 个批次算成 N 个子任务（也是「2 个运行中（含 3 个子任务）」
+  // 这种对不上数的来源）。
+  const subs = running.filter((t) => t.kind === "delegation").length;
   // Every row that survives the server's filter is a WAKE-UP process (#35): the agent is not done,
   // it is waiting for this result to continue. Said in words because a number alone reads like
   // 「有个后台程序在跑，跟我没关系」.
@@ -2609,7 +2612,6 @@ function BackgroundRow({ v }: { v: SessionView }): JSX.Element | null {
                 <span className="bg-meta">
                   {t.kind === "delegation" ? (
                     <>
-                      {(t.taskCount ?? 1) > 1 ? `${t.taskCount} 个子代理 · ` : ""}
                       {t.status === "running"
                         ? `运行 ${durationWords((t.uptimeSeconds ?? 0) * 1000)}${t.phase === "stalling" ? " · 停滞中" : t.phase === "finalizing" ? " · 收尾中" : ""}`
                         : "已结束"}
@@ -3261,10 +3263,15 @@ function BgDoneCard({ n }: { n: MsgView & { kind: "note" } }): JSX.Element {
           <div className="bg-notice-label">结果</div>
           <pre className="bg-notice-pre">
             {[
-              isSub ? `${task.taskCount ?? 1} 个子代理` : task.id,
+              // 这一行只代表**一个**子代理（`command` 是它的目标）；`taskCount` 是它所属整批的大小。
+              // 照字面写「2 个子代理 · 成功」会把「批里一个完成了」读成「整批 2 个都成功、结果该来了」。
+              isSub
+                ? `子代理${(task.taskCount ?? 1) > 1 ? `（同批共 ${task.taskCount} 个）` : ""}`
+                : task.id,
               state + (code === null ? "" : ` · exit ${code}`),
               secs ? `用时 ${secs}` : "",
-              task.phase ? `相位 ${task.phase}` : "",
+              // `completed` / `failed` 已经是上一段的意思，再摆一个「相位」只会让人以为还有别的状态。
+              task.phase && !["completed", "failed", "error", "timeout"].includes(task.phase) ? `相位 ${task.phase}` : "",
             ].filter(Boolean).join(" · ")}
           </pre>
         </div>
