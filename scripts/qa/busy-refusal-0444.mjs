@@ -67,7 +67,7 @@ const identityOf = (pid) => {
 // 用 A 的 token 直接打 send，拿完整错误体（CLI 的 fail() 会剥掉 queued/registered 之外的字段）。
 const sendAs = async (I, to, message, flags = {}) => {
   const r = await fetch(`${BASE}/api/cockpit/send`, { method: "POST", headers: { "content-type": "application/json", "x-hermes-studio-cockpit-token": I.HERMES_STUDIO_COCKPIT_TOKEN },
-    body: JSON.stringify({ to, message, ...(flags.replyOnDone ? { replyOnDone: true } : {}), ...(flags.interrupt ? { interrupt: true } : {}) }) });
+    body: JSON.stringify({ to, message, ...(flags.replyOnDone ? { replyOnDone: true } : {}), ...(flags.steer ? { steer: true } : {}) }) });
   const t = await r.text(); return { status: r.status, body: t ? JSON.parse(t) : null };
 };
 const mkSession = async (title) => {
@@ -116,8 +116,8 @@ try {
   check("1b 错误体 code=target_busy / queued:false / registered:false",
     plain.body?.code === "target_busy" && plain.body?.error === "target_busy" &&
     plain.body?.queued === false && plain.body?.registered === false, JSON.stringify(plain.body));
-  check("1c 文案指路 --interrupt / 稍后重发",
-    /--interrupt/.test(String(plain.body?.message)) && /重发/.test(String(plain.body?.message)), String(plain.body?.message));
+  check("1c 文案指路 --steer / 稍后重发",
+    /--steer/.test(String(plain.body?.message)) && /重发/.test(String(plain.body?.message)), String(plain.body?.message));
   check("1d 无回推登记新增", (await replyRows()).length === r0, `before=${r0} after=${(await replyRows()).length}`);
   check("1e 消息未投递到 B", !(await messages(B.id)).some((m) => textOf(m).includes(plainBrief)));
 
@@ -139,9 +139,12 @@ try {
   cli(asA, ["session", "send", B.id, "[hold:5000] 第二个长活"]);
   await sleep(300);
   const interruptBrief = `插话-${Date.now()}`;
-  const interrupted = await sendAs(asA, B.id, `[echo] ${interruptBrief}`, { interrupt: true });
-  check("3a 忙+--interrupt → 202/200 delivered（不是 409）",
-    (interrupted.status === 200 || interrupted.status === 202) && interrupted.body?.delivered === true && interrupted.body?.interrupted === true,
+  const interrupted = await sendAs(asA, B.id, `[echo] ${interruptBrief}`, { steer: true });
+  // mock 后端没有 Hermes 网关的 `/steer`：走的是旧取消重开兜底，回执 interrupted:true；
+  // 真网关（gatewayOwned）才回 steered:true —— 两者都算「忙时插话被接受」。
+  check("3a 忙+--steer → 202/200 delivered（不是 409）",
+    (interrupted.status === 200 || interrupted.status === 202) && interrupted.body?.delivered === true
+      && (interrupted.body?.steered === true || interrupted.body?.interrupted === true),
     JSON.stringify(interrupted));
   const started = await waitFor(async () => (await messages(B.id)).some((m) => textOf(m).includes(interruptBrief)), 6000);
   check("3b 新回合真的起来（插话消息进了 transcript）", Boolean(started), String(started).slice(0, 160));

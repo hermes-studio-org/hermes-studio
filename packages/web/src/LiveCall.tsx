@@ -187,6 +187,8 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
       // 这个 Hermes 回合接管了用户刚说的话：它自己已经有 prompt 行，「你说」不用再落一条。
       captionsRef.current?.delegated();
       if (aliveRef.current) setLiveUser("");
+      // 第 4 个参数是 steer：忙时把话塞进正在跑的那一回合（Hermes steer，不取消重开；ask_hermes 与
+      // steer_hermes 同一路 —— 0.55.0 起语音也走 steer，不再 cancel 重开）。
       cockpit.sendPrompt(sessionId, request, [], true, true, "live-call");
       pendingRef.current = {
         callId,
@@ -216,7 +218,7 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
         return;
       }
       submit(message);
-      session.sendToolOutput(callId, { status: "steered", note: "The running task was redirected; a new result will arrive." }, { respond: true });
+      session.sendToolOutput(callId, { status: "steered", note: "The running task was steered in place (nothing was cancelled); a new result will arrive." }, { respond: true });
       return;
     }
     if (name === "cancel_hermes") {

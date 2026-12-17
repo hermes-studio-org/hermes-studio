@@ -872,7 +872,7 @@ function runPrompt(
   sessionId: string,
   text: string,
   attachments: PromptAttachment[] = [],
-  interrupt = false,
+  steer = false,
   pid?: string,
   rowId?: string,
   via?: "live-call",
@@ -893,10 +893,11 @@ function runPrompt(
   // false #104 duplicate). The dialog fallback still opens if the discard failed or the retry also lost.
   const fire = (attempt: number): void => {
     void mgr.prompt(sessionId, text, attachments, {
-      interrupt,
+      steer,
       pid,
       ...(via ? { via } : {}),
-      // 抢话要先停上一轮：立刻回「held」，页面的 8s 判死才不会被一次合法的等待误判成丢包。
+      // 需要先停上一轮才能起新回合（带附件 / 不是我们起的回合）：立刻回「held」，页面的 8s 判死
+      // 才不会被一次合法的等待误判成丢包。忙时插话（steer）走的是 `prompt-steered`，不经过这里。
       onHeld: () => { if (pid) emit({ t: "prompt-held", sessionId, pid }); },
       // First send opts in to auto-recovery; the resend carries attempt:1 so a second lost turn stops.
       autoRecover: { mode: "resend", ...(attempt === 0 ? {} : { attempt: 1 }) },
@@ -922,7 +923,10 @@ function runPrompt(
       console.error(`[hermes-studio] prompt failed for ${sessionId}: ${msg}${tail ? `\n  agent stderr tail:\n  ${tail}` : ""}`);
       // `rejectedPrompt` is the operator's own sentence, handed back with the refusal so the client can
       // put it back in line instead of losing it with the red bubble (see state.ts, case "message").
-      const lost = msg === "turn already running" || msg === IMAGE_UNSUPPORTED || msg === SURFACE_UNSUPPORTED;
+      const lost = msg === "turn already running" || msg === IMAGE_UNSUPPORTED || msg === SURFACE_UNSUPPORTED
+        // 0.55.0 忙时插话（steer）没被接受：正在跑的那一轮还好好的，绝不能再发一个 turn-end 把它关掉，
+        // 把那句话原样还给操作员（rejectedPrompt）就行。
+        || msg.startsWith("插话没有");
       // 幂等键只在「这句话真的递交了」时才该留着（review D3）。所有失败都注销：重排队那一份必须能跑。
       // #123 review M2: this is now the ONLY forget on the lost-turn path — terminal failures (discard
       // failed / retry also lost / no auto-recovery) leave nothing delivered, so the queue copy must run.
@@ -1731,12 +1735,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             return send(res, 409, { error: COCKPIT_ERRORS.wakeFailed, message: String((e as Error)?.message ?? e) });
           }
         }
-        // NOT interrupt by DEFAULT: a cross-session message must never take the floor from a turn the
-        // OPERATOR started — a busy target answers `target_busy` and the caller reports it as such.
-        // #55: the caller may ASK for the floor (`--interrupt`), which reuses prompt()'s existing
-        // cancel → wait-until-really-stopped → new-turn path. The抢话头 is therefore always explicit
-        // and always visible in the command that did it; nothing on this channel interrupts silently.
-        const wantInterrupt = body.interrupt === true;
+        // NOT steering by DEFAULT: a cross-session message must never cut into a turn the OPERATOR
+        // started — a busy target answers `target_busy` and the caller reports it as such.
+        // 0.55.0: `--steer` (`steer: true`; `interrupt` is its pre-0.55.0 name) asks for the running
+        // turn: the message is INSERTED into it through Hermes' own steer (no cancel, no new turn),
+        // and only when there is nothing of ours to steer does the server fall back to cancel → wait
+        // → new turn. Taking over is therefore always explicit in the command that did it.
+        const wantSteer = body.steer === true || body.interrupt === true;
         // #59：`replyOnDone` = 「它跑完回我一声」。两种 send 现在都是**异步派活**：消息在回合
         // 开始就落库，命令只等「回合真的开始了」就回执，绝不等整轮跑完。带这个标志时额外把回合
         // 结束那一刻的通知登记下来，服务端随后往调用方会话投一条【完成回推】并唤醒它（#39 链子）。
@@ -1753,8 +1758,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             message: "reply-on-done 只能由另一个会话发起（要有一个可以回推的 origin）；操作者模式下没人接这条通知",
           });
         }
-        // 忙的目标照旧拒收：带 --reply-on-done 不等于可以插队，抢话头仍然只有 --interrupt 一条路。
-        if (wantReply && mgr.isBusy(to) && !wantInterrupt) {
+        // 忙的目标照旧拒收：带 --reply-on-done 不等于可以插队，要插话仍然只有 --steer 一条路。
+        if (wantReply && mgr.isBusy(to) && !wantSteer) {
           return send(res, 409, targetBusyBody(to));
         }
         if (wantReply && caller === to) {
@@ -1763,19 +1768,25 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             message: "reply-on-done 不能发给自己：那是一次普通发言，回一条「你跑完了」只会变成乒乓",
           });
         }
-        // 登记必须绑在**这一轮**上，而不是绑在会话上：先登记再 prompt，被 --interrupt 干掉的那一轮
+        // 登记必须绑在**这一轮**上，而不是绑在会话上：先登记再 prompt，被旧式抢话取消掉的那一轮
         // 结束时会把后来的登记一起吞掉，调用方就永远收不到回执（review 实测的形状）。所以登记在
-        // 「prompt 真的拿到话筒」那一刻发生，并带上它自己那一轮的编号。
+        // 「prompt 真的拿到话筒」那一刻发生，并带上它自己那一轮的编号 —— 忙时插话（steer）没有新回合，
+        // 拿到的是**正在跑的那一轮**的编号（`#steerRunning` 会在回执前调 onTurnStarted）。
         let turnStartedSeq: number | null = null;
         let onTurnStarted: ((seq: number) => void) | null = null;
         const turnStarted = new Promise<void>((resolve) => { onTurnStarted = (seq) => { turnStartedSeq = seq; resolve(); }; });
+        let didSteer = false;
+        // 忙时插话有没有真的走 steer：没走到（带附件 / 不是我们起的回合 / 非 Hermes 网关）就退回
+        // 旧的取消重开，回执照实说 interrupted:true；真插进去了才是 steered:true。
+        const busyAtRequest = wantSteer && mgr.isBusy(to);
         let promptErr: unknown = null;
         try {
           // `origin` is not decoration: without it the target's page shows this as a message the
           // OPERATOR typed. With it the bubble says which session it came from.
           const origin = caller ? { sessionId: caller, title: scopeRows().find((s: SessionInfo) => s.id === caller)?.title ?? null } : undefined;
           const turn = mgr.prompt(to, doneWhen ? `${message}\n\n完成判据：${doneWhen}` : message, [], {
-            interrupt: wantInterrupt,
+            steer: wantSteer,
+            onSteered: () => { didSteer = true; },
             origin,
             // #123: a cross-session / CLI send that hits a lost turn settles automatically (discard +
             // a not-delivered receipt to the waiter) and is NEVER silently re-sent — the caller decides
@@ -1824,7 +1835,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             return send(res, 200, {
               delivered: true, to, code: "delivered", reply_on_done: true,
               ...(woke ? { delivered_after_wake: true } : {}),
-              ...(wantInterrupt ? { interrupted: true } : {}),
+              ...(didSteer ? { steered: true } : {}),
+              ...(!didSteer && busyAtRequest ? { interrupted: true } : {}),
             });
           }
           // 普通 send 不再 `await turn`：消息已在回合开始落库，命令到此就返回。回合在后台
@@ -1842,7 +1854,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         return send(res, 200, {
           delivered: true, to, code: "delivered",
           ...(woke ? { delivered_after_wake: true } : {}),
-          ...(wantInterrupt ? { interrupted: true } : {}),
+          ...(didSteer ? { steered: true } : {}),
+          ...(!didSteer && busyAtRequest ? { interrupted: true } : {}),
         });
       }
       if (url.pathname === "/api/cockpit/create" && req.method === "POST") {
@@ -2906,9 +2919,9 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
     // 需要时按工作空间建会话、用服务端那一份信封把来源说清楚、把操作员的话原样接在后面。
     //
     // 为什么不是前端拼文案：信封是这个功能的协议（谁能被读、怎么读、带什么身份），只该有一份。
-    // 为什么默认打断：这是操作员亲手点的转交，不是一条后台广播 —— 他要的是"那边现在就动手"，
-    // 排在别人后面等于没转。`mgr.prompt(..., { interrupt: true })` 走的是已有的
-    // cancel → 等真的停了 → 开新回合 那条路，不会有第二条打断逻辑。
+    // 为什么默认插话：这是操作员亲手点的转交，不是一条后台广播 —— 他要的是"那边现在就动手"，
+    // 排在别人后面等于没转。0.55.0 起走 `mgr.prompt(..., { steer: true })`：那边正忙时把信封
+    // 塞进它正在跑的那一回合（Hermes steer，不取消不重开）；没在忙就是普通一回合。
     if (url.pathname === "/api/bridge" && req.method === "POST") {
       const body = await readJson(req);
       const fromId = String(body.from ?? "");
@@ -2997,7 +3010,7 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
         let markStarted: (() => void) | null = null;
         const started = new Promise<void>((r) => { markStarted = r; });
         const turn = mgr.prompt(targetId, userText, [], {
-          interrupt: true,
+          steer: true,
           origin: { sessionId: fromRow.id, title: fromRow.title ?? null },
           originKind: created ? "spawn" : "handoff",
           // issue #120: the envelope is provenance + "how to read the source", never the operator's
@@ -3360,7 +3373,7 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
         // fire & forget after the liveness/wake gate: stream arrives via WS; the client watches
         // turn-start/end. `delivered` says WHICH path took the words, never just "ok".
         void runPrompt(
-          id, text, attachments, body.interrupt === true,
+          id, text, attachments, body.steer === true || body.interrupt === true,
           typeof body.pid === "string" ? body.pid : undefined,
           typeof body.rowId === "string" ? body.rowId : undefined,
           body.via === "live-call" ? "live-call" : undefined,
@@ -3702,19 +3715,19 @@ function attachmentOf(filePath: string): string {
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
 }
 
-/** 忙只有两条出口：稍后重试，或确认要抢占话头（--interrupt）。0.44.4 issue #131：0.44.3 的
+/** 忙只有两条出口：稍后重试，或确认要插话（--steer；旧名 --interrupt）。0.44.4 issue #131：0.44.3 的
  *  隐式排队是错误设计，已整体撤回——忙目标一律 409，消息不投递、不排队、不登记。只回一个
  *  `target_busy` 码，调用方（多数是另一个 agent）才会盲试——实测连试 11 次。文案写全：**无论
- *  带不带 --reply-on-done 都一样**，指路 --interrupt / 稍后重发。 */
+ *  带不带 --reply-on-done 都一样**，指路 --steer / 稍后重发。 */
 const targetBusyBody = (to: string, interruptible = true): Record<string, unknown> => ({
   error: COCKPIT_ERRORS.targetBusy,
   code: COCKPIT_ERRORS.targetBusy,
   queued: false,
   registered: false,
   message: interruptible
-    ? `目标会话 ${to} 正忙；需要现在就说请带 --interrupt（会取消它正在跑的回合），否则请等这一轮结束后重发。`
+    ? `目标会话 ${to} 正忙；需要现在就说请带 --steer（0.55.0 起把这句话塞进它正在跑的回合，不取消重开），否则请等这一轮结束后重发。`
     : `目标会话 ${to} 正在跑一个回合。请稍后重试；这个动作不支持抢占。`,
-  hint: interruptible ? "retry_later | --interrupt to take the floor" : "retry_later",
+  hint: interruptible ? "retry_later | --steer to insert into the running turn" : "retry_later",
 });
 
 /** 面板操作哪个 hermes 目标：`?backend=<id>` 指定，否则第一个 kind=hermes 的 backend 行。
@@ -3833,7 +3846,7 @@ wss.on("connection", (ws) => {
           // Deferred behind the control frames already in flight on this socket FOR THIS SESSION,
           // and not serialized behind other prompts: the agent owns turn order (issue #74).
           const held = gate.afterControl(cmd.sessionId, () => {
-            void runPrompt(cmd.sessionId, cmd.text, cmd.attachments ?? [], cmd.interrupt === true, cmd.pid, cmd.rowId, cmd.via);
+            void runPrompt(cmd.sessionId, cmd.text, cmd.attachments ?? [], cmd.steer === true || cmd.interrupt === true, cmd.pid, cmd.rowId, cmd.via);
           });
           // Held, not lost: the page's ack budget (8s) would otherwise expire while a cold
           // `set_model` is still probing, and it would report a message that IS about to run as

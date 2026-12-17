@@ -180,6 +180,12 @@ const TITLE_FORK_TIMEOUT_MS = Number(process.env.HERMES_STUDIO_TITLE_TIMEOUT_MS 
 // (an agent that ignores session/cancel must not hang the operator's next sentence forever).
 const TURN_SETTLE_TIMEOUT_MS = Number(process.env.HERMES_STUDIO_SETTLE_TIMEOUT_MS || 15_000);
 
+// 0.55.0 忙时插话（Hermes steer）：网关对 `/steer <text>` 先回一帧 `agent_message_chunk`
+// （「⏩ Steer queued for the active turn: …」）再回 PromptResponse —— 那是命令回执，不是模型的话。
+// 等这帧的最长时间：超过就当作插话没被接受（话不落库，抛错让调用方还给操作员）。
+const STEER_ACK_PREFIX = "⏩ Steer queued for the active turn";
+const STEER_ACK_TIMEOUT_MS = Number(process.env.HERMES_STUDIO_STEER_TIMEOUT_MS || 5_000);
+
 /** How long a close/archive waits for a slot's in-flight handshake before killing it anyway.
  *
  *  `#stop` waits because the agent-side session id only exists once the handshake lands, and a row
@@ -749,6 +755,9 @@ interface LiveSession {
    *  conversation. Cleared the moment the operator actually says something — from then on the agent
    *  really is answering. */
   replaying?: boolean;
+  /** 0.55.0 忙时插话（Hermes steer）：本连接上 `/steer` 命令回执的等待者。网关在命令被本地应答时
+   *  先发一帧 `agent_message_chunk`（「⏩ Steer queued …」），#onSessionUpdate 吃掉那帧并叫醒这里。 */
+  steerAckWaiters?: (() => void)[];
   /** Whether this slot ALREADY held a transcript when the window opened — read once, at spawn/resume
    *  (#103). The replay is dropped only then: it is a re-send of rows we have. Asking `maxSeq()` per
    *  frame instead made the first persisted frame answer "yes" for the rest of the replay.
@@ -2870,12 +2879,89 @@ export class SessionManager {
     };
   }
 
+  /** 0.55.0：这个 agent 认不认 `/steer` —— Hermes 网关面（caps.gatewayOwned）一定有；别的 agent
+   *  看它自己在 `available_commands_update` 里有没有报 `steer`（mock/自建适配器可据此开口）。
+   *  不认的就别硬塞：`/steer xxx` 会被当成普通文字发给模型。 */
+  #supportsSteer(s: LiveSession): boolean {
+    return s.caps.gatewayOwned || Boolean(s.info.commands?.some((c) => c.name === "steer"));
+  }
+
+  /**
+   * 0.55.0 忙时插话：把操作员的一句话用 Hermes 的 steer 塞进**正在跑的这一回合**
+   * （ACP `/steer <text>` 命令 → 网关 `session.steer`），不取消、不开新回合。
+   *
+   * · 对话形状：网关的 `_steer` 在命令被本地应答时先发一帧 `agent_message_chunk`
+   *   （「⏩ Steer queued for the active turn: …」）再回 PromptResponse —— 那是命令回执不是模型的
+   *   话，#onSessionUpdate 把它吃掉并叫醒这里，否则它会粘进正在流的那条回答里。
+   * · 成功才落 user 行（payload `steer: true` —— 它不是回合边界，见 web/src/state.ts）；失败
+   *   （超时 / 连接断了）一个字都不写，抛错让调用方把那句话还给操作员。
+   * · prompt 自己回了 end_turn 而回执帧没来过：老网关把 `/steer` 当普通 prompt 排了队（它的注释
+   *   写明这种 fallback）—— 话已经进了 agent，按成功算。
+   * · 没有 turn-start 可回执：`prompt-steered` 就是这一发的落地证明（携带调用方的 pid）。
+   */
+  async #steerRunning(
+    s: LiveSession,
+    sessionId: string,
+    text: string,
+    opts: { via?: "live-call"; pid?: string; onTurnStarted?: (turnSeq: number) => void; onSteered?: () => void },
+  ): Promise<TurnOutcome> {
+    const outcome: { how: "ack" | "sent" | "failed" | "timeout"; failure: unknown } = { how: "timeout", failure: null };
+    await new Promise<void>((resolve) => {
+      let done = false;
+      const waiters = (s.steerAckWaiters ??= []);
+      const onAck = (): void => finish("ack");
+      const timer = setTimeout(() => finish("timeout"), STEER_ACK_TIMEOUT_MS);
+      function finish(how: typeof outcome.how, err?: unknown): void {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        const i = waiters.indexOf(onAck);
+        if (i >= 0) waiters.splice(i, 1);
+        outcome.how = how;
+        if (err !== undefined) outcome.failure = err;
+        resolve();
+      }
+      waiters.push(onAck);
+      void s.conn!.prompt({
+        sessionId: s.info.acpSessionId!,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any -- ContentBlock union, built by hand
+        prompt: [{ type: "text", text: `/steer ${text}` }] as any,
+      }).then(() => finish("sent"), (e) => finish("failed", e));
+    });
+    if (outcome.how === "failed" || outcome.how === "timeout") {
+      throw new Error(outcome.how === "timeout"
+        ? "插话没有被 agent 接受（等待确认超时）；请稍后再试，或先停止这一轮"
+        : `插话没有送到：${errMessage(outcome.failure)}`);
+    }
+    const msg = this.#store.appendMessage({
+      sessionId,
+      kind: "user",
+      payload: { text, steer: true, ...(opts.via ? { via: opts.via } : {}) },
+      createdAt: Date.now(),
+    });
+    this.#touch(s, msg.createdAt);
+    this.#emit({ t: "message", message: msg });
+    // 网关的 cross-session 派活（`session send --reply-on-done --steer`）要靠这一下把回推登记
+    // 绑到**正在跑的**那一轮上：steer 没有新回合，回合号就是这一轮的。
+    try { opts.onSteered?.(); } catch { /* a bookkeeping callback must never break a turn */ }
+    try { opts.onTurnStarted?.(s.turnSeq); } catch { /* a bookkeeping callback must never break a turn */ }
+    if (opts.pid) this.#emit({ t: "prompt-steered", sessionId, pid: opts.pid });
+    return { stopReason: null, steered: true };
+  }
+
   async prompt(
     sessionId: string,
     text: string,
     attachments: PromptAttachment[] = [],
     opts: {
       interrupt?: boolean;
+      /** 0.55.0 忙时插话（Hermes steer）：这一回合还在跑时，把话塞进**正在跑的那一回合**（ACP `/steer`
+       *  → 网关 `session.steer`），不取消重开。空闲时等同普通 prompt。`interrupt` 是旧名，含义已并入
+       *  `steer`；只有带附件 / 不是我们提交的回合（foreignBusy）/ 非网关 agent 才退回旧的取消重开。 */
+      steer?: boolean;
+      /** 0.55.0：这一发真的走了忙时插话（`#steerRunning` 把话塞进了正在跑的那一回合）时调一次 ——
+       *  给 cockpit `session send --steer` 回执里的 `steered: true` 用。 */
+      onSteered?: () => void;
       /**
        * Who SAID this, when it was not the operator at the keyboard — today only the cockpit's
        * cross-session `send`. It rides the stored payload so the page can label the bubble instead of
@@ -2963,12 +3049,19 @@ export class SessionManager {
       }
       if (s.busy || s.foreignBusy) {
         // Someone is talking over the agent — either our own turn, or a foreign one the watchdog saw.
-        // Plain prompts are refused (the operator's send
-        // button is a stop button), but a call utterance carries `interrupt: true`: give the
-        // floor back by cancelling, then WAIT for the running turn to really end before
-        // starting the new one. Without the wait, the cancel (async) races the new prompt and
-        // the operator got "turn already running" for doing exactly what a call invites.
-        if (!opts.interrupt) throw new Error("turn already running");
+        // Plain prompts are refused (the operator's send button is a stop button).
+        const wantSteer = opts.steer === true || opts.interrupt === true;
+        if (!wantSteer) throw new Error("turn already running");
+        // 0.55.0 忙时插话（Hermes steer）：把话塞进正在跑的这一回合（ACP `/steer` → 网关
+        // `session.steer`），**不取消、不开新回合** —— agent 接着这一轮按新的话调整。需要三件事：
+        // ① 我们自己起的回合（s.busy：网关那边的 admission 是我们的）；② 这个 agent 认 `/steer`
+        // （#supportsSteer：Hermes 网关面一定认，别的看它自己报的命令表）；③ 没有附件
+        // （`/steer` 只吃文字）。缺任何一个才退回下面的旧抢话路径（取消 → 等停 → 开新回合）。
+        if (s.busy && !attachments.length && this.#supportsSteer(s)) {
+          return await this.#steerRunning(s, sessionId, text, opts);
+        }
+        // 旧路径：先把上一轮取消掉，再 WAIT 到它真的停下才起新回合。没有这个等待，异步的 cancel
+        // 会和新 prompt 赛跑，操作员就为了照「抢话」的邀请点了按钮，却拿到 "turn already running"。
         // 帧到了、但服务端要先停上一轮才能起新回合：先回执「held」，客户端的 8s 判死才不会
         // 落在一次合法的 15s 等待里（收到 held 后它改成 90s 预算，见 state.ts #armHeldWatch）。
         opts.onHeld?.();
@@ -4843,6 +4936,12 @@ export class SessionManager {
     // store every frame made the first kept frame answer "yes" for all the rest, so a fork (empty
     // store) persisted one row and dropped its entire history.
     if (live.replaying && (isTextFrame || isToolFrame || isUserFrame) && live.replayHadTranscript === true) {
+      return;
+    }
+    // 0.55.0 忙时插话（Hermes steer）：`/steer` 命令的回执帧（「⏩ Steer queued for the active turn: …」）
+    // 是命令的输出，不是模型的话 —— 吃掉它（不落库、不当成回答的一部分流出去），并叫醒等它的 #steerRunning。
+    if (st === "agent_message_chunk" && textOf(u).startsWith(STEER_ACK_PREFIX) && live.steerAckWaiters?.length) {
+      live.steerAckWaiters.shift()?.();
       return;
     }
     // Issue #70 step 1: 只有真正在流的正文算速度。重放帧在上面就返回了（会二次算一遍历史），

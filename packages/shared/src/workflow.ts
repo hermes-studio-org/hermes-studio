@@ -44,6 +44,8 @@ export interface NodeJudgeView {
 export interface TurnOutcome {
   stopReason: string | null;
   error?: string;
+  /** 0.55.0：这一发是忙时插话（Hermes steer）—— 进了正在跑的那一回合，没有另起新回合。 */
+  steered?: boolean;
   /** 本轮有没有失败的工具调用（由调用方按消息填，非必填）。 */
   failedTool?: boolean;
 }

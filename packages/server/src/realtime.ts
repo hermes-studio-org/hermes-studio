@@ -58,7 +58,7 @@ const LANGUAGE_POLICY = `Language: always answer in the language the user speaks
 
 const SYSTEM_NOTE_POLICY = `Internal notes from Hermes arrive as user text wrapped in <system>...</system>. They are instructions to you from the system, not words the user said: follow them silently (for example, a note asking you to say a result word for word), never quote the tags or mention the note.`;
 
-const DELEGATION_GUIDANCE = `Delegation tools: call ask_hermes with the user's whole request for anything the delegation policy sends to Hermes, in the same turn as the sentence that restates it; never promise work without calling it, and never call it for a side question you can answer yourself. Call steer_hermes to change the task Hermes is already working on, and cancel_hermes only to stop it; confirm either in a few words about the task, never naming the tool. Hermes's result reaches you as a <system> note; say it word for word.`;
+const DELEGATION_GUIDANCE = `Delegation tools: call ask_hermes with the user's whole request for anything the delegation policy sends to Hermes, in the same turn as the sentence that restates it; never promise work without calling it, and never call it for a side question you can answer yourself. Call steer_hermes to change the task Hermes is already working on — the message is steered into the running turn, so Hermes adjusts as it goes (nothing is cancelled or restarted) — and cancel_hermes only to stop it; confirm either in a few words about the task, never naming the tool. Hermes's result reaches you as a <system> note; say it word for word.`;
 
 const TOOLS = [
   {
@@ -76,7 +76,7 @@ const TOOLS = [
   {
     type: "function",
     name: "steer_hermes",
-    description: "Change, extend or redirect the task Hermes is already working on (\"actually make it Thursday\", \"also check the logs\") instead of starting a new one.",
+    description: "Change, extend or redirect the task Hermes is already working on (\"actually make it Thursday\", \"also check the logs\") instead of starting a new one. The message is steered into the running turn (Hermes adjusts in place, nothing is cancelled) when a task is running.",
     parameters: {
       type: "object",
       properties: { message: { type: "string", description: "The user's change, restated completely." } },
