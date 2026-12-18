@@ -31,13 +31,13 @@ const check = (name, ok, detail = "") => {
 // 只挑「这条 note 就在会话尾部」的会话：抽屉只存在于已经渲染出来的那段转录里，挑一条翻页翻到
 // 几十条之前的 note，页面上根本不会有它的 toggle —— 那是脚本的错，不是版式的错（第一版就这么
 // 误报过一次 `a 「20 条」toggle is on the page`）。
-const { execFileSync } = await import("node:child_process");
 const { existsSync } = await import("node:fs");
-// `sqlite3 -json` + execFileSync（参数数组）而不是把 SQL 拼进 shell 字符串：payload 是 JSON（含引号、
-// 换行），过 shell 一次就会被转义成 `\n` 字面量，sqlite 报 `unrecognized token`。第一版还因此读到
-// 了**错的库**（继承了环境里的 HERMES_STUDIO_DATA，指到 live 树），于是造出库里不存在的 session id。
+// #153：读库不再 shell out 到外部 `sqlite3` CLI（它不在依赖里，缺了就静默吞错），改用
+// `node:sqlite` —— 与服务端 `store.ts` 同一范式，零外部依赖；参数化数组而不是拼 shell 字符串
+// （payload 是 JSON，含引号/换行，过 shell 一次就会被转义成 `\n` 字面量）。查询失败会抛，不吞成空。
+const { pickDbFile, readRows } = await import("./lib/qa-db.mjs");
 const dbPath = existsSync(`${DATA}/hermes-studio.sqlite`) ? `${DATA}/hermes-studio.sqlite` : "/tmp/agentus-qa-account/hermes-studio.sqlite";
-const q = (sql) => execFileSync("sqlite3", ["-json", dbPath, sql], { encoding: "utf8" }).trim();
+const q = (sql) => JSON.stringify(readRows(dbPath, sql));
 console.log(`      db = ${dbPath}`);
 let cands = [];
 try {

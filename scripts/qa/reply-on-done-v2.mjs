@@ -6,6 +6,7 @@
 //
 // Run: node scripts/qa/reply-on-done-v2.mjs
 import { execFileSync, spawn } from "node:child_process";
+import { pickDbFile, readPayloadRows, readRows } from "./lib/qa-db.mjs";
 import { createServer as createTcp } from "node:net";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -47,25 +48,17 @@ proc.stderr.on("data", (d) => { log += String(d); });
 const BASE = `http://127.0.0.1:${PORT}`;
 for (let i = 0; i < 120 && !log.includes(`0.0.0.0:${PORT}`); i += 1) await sleep(150);
 const token = () => readFileSync(path.join(DATA, "auth.token"), "utf8").trim();
-const dbFile = () => {
-  for (const name of ["hermes-studio.sqlite", "agentslot.sqlite", "agentus.sqlite"]) {
-    const p = path.join(DATA, name);
-    if (existsSync(p)) return p;
-  }
-  throw new Error("no cockpit sqlite in isolated data dir");
-};
+// #153：读库走 `node:sqlite`（零外部二进制）；查询失败抛，不再吞成「库里没有」。
 // Read the DATA PLANE, not the CLI's text-only view: the card is rendered from payload.completion,
 // and the frozen body is on turn_replies.body. Both must carry the target's actual answer.
-const dbJson = (sql) => {
-  try {
-    const out = execFileSync("sqlite3", ["-json", dbFile(), sql], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    return JSON.parse(out || "[]");
-  } catch { return []; }
+const DB = pickDbFile(DATA);
+const receiptPayloads = (needle) => {
+  const { rows, bad } = readPayloadRows(DB,
+    `select seq, payload from messages where kind='user' and payload like '%${needle}%' order by seq desc limit 20`);
+  if (bad.length) console.log(`  note: unparseable payload rows — ${bad.join(" | ")}`);
+  return rows;
 };
-const receiptPayloads = (needle) => dbJson(
-  `select seq, payload from messages where kind='user' and payload like '%${needle}%' order by seq desc limit 20`,
-).map((r) => { try { return { seq: r.seq, payload: JSON.parse(r.payload) }; } catch { return null; } }).filter(Boolean);
-const replyRow = (needle) => dbJson(
+const replyRow = (needle) => readRows(DB,
   `select id, brief, body, target, origin_title from turn_replies where brief like '%${needle}%' order by at desc limit 1`,
 )[0] ?? null;
 const api = async (p, init = {}) => {

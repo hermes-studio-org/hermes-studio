@@ -227,9 +227,12 @@ export class LiveVoiceCaptions {
     this.clearTimer("releaseTimer");
 
     for (const { backchannel, kind, relayed, startMs, text } of lines) {
-      const clean = text.replace(/\s+/g, " ").trim();
-      if (relayed || backchannel || !WORD_RE.test(clean)) continue;
-      this.options.emit(clean, kind === "heard" ? "user" : undefined, startMs);
+      // #154：清洗只用来**判断**这行值不值得落库（有没有实词），emit 出去的必须是原文。
+      // 之前 emit 的是 `text.replace(/\s+/g," ")` —— `\s` 含 `\n`，于是流式期间看得见的段落换行
+      // 在定稿那一刻被压成空格，落库文本就地损坏（渲染/CSS 都救不回来）。
+      const probe = text.replace(/\s+/g, " ").trim();
+      if (relayed || backchannel || !WORD_RE.test(probe)) continue;
+      this.options.emit(text.replace(/[ \t]+$/gm, "").trim(), kind === "heard" ? "user" : undefined, startMs);
     }
   }
 

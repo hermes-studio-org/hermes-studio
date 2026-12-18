@@ -31,12 +31,18 @@ export interface SpeechChunk {
   mood: TusMood | null;
 }
 
-/** 长答案只念开头这么多（对齐官方 Hermes live 的 spoken_reply：超过 90「词」才截，保留约 60）。
- *  中文按字算、拉丁按词算 —— 汉语没有空格，照抄 `split()` 会把整段中文当 1 个词，永远不截。 */
+/** 超过这个长度才截（对齐官方 Hermes live 的 spoken_reply 阈值）。中文按字算、拉丁按词算 ——
+ *  汉语没有空格，照抄 `split()` 会把整段中文当 1 个词，永远不截。 */
 const SPOKEN_UNIT_CAP = 90;
-const SPOKEN_KEEP_UNITS = 60;
+/** 截断时开头保留这么多 unit（开场白 + 头几点）。 */
+const SPOKEN_HEAD_UNITS = 40;
+/** 截断时**结尾结论**保留这么多 unit（#156）。中文技术答案的常见写法是「开场白 → 第一件…第七件 →
+ *  结论」，结论在最后；只保开头等于永远念不到结论。所以头尾各留一份，中间明示跳过了多少段。 */
+const SPOKEN_TAIL_UNITS = 30;
 /** 被截断时补的一句（官方的英文是 "The full answer is in the chat."；界面是中文就用中文）。 */
 export const FULL_ANSWER_POINTER = "完整内容在聊天记录里。";
+/** 中间被略过的段数要**说出来**，不能静默丢（#156）。 */
+export const spokenSkipNote = (segments: number): string => `中间还有 ${segments} 段，略过。`;
 
 const CJK_RE = /[\u3400-\u9fff\uf900-\ufaff]/;
 const CJK_RUN_RE = /[\u3400-\u9fff\uf900-\ufaff]/g;
@@ -65,6 +71,23 @@ function sliceUnits(text: string, n: number): string {
   return text.slice(0, i).trimEnd();
 }
 
+/** 取**末** `n` 个 unit（#156）：run-on 一句超长时，结论也可能藏在句尾，别只念开头。 */
+function sliceUnitsFromEnd(text: string, n: number): string {
+  let used = 0;
+  let i = text.length;
+  for (; i > 0; i--) {
+    const ch = text[i - 1];
+    if (CJK_RE.test(ch)) {
+      if (used >= n) break;
+      used++;
+    } else if (/[\p{L}\p{N}]/u.test(ch) && (i === text.length || !/[\p{L}\p{N}]/u.test(text[i]))) {
+      if (used >= n) break;
+      used++;
+    }
+  }
+  return text.slice(i).trimStart();
+}
+
 /** 把一段回答切成逐段念的单位（每段 ≤ max 字），并带上这段开播时的表情。
  *
  *  表情来自句首 `[emo:xxx]`：`splitEmoSentences` 已经处理了「无标记句继承上一句」「非法值当无标记」
@@ -84,17 +107,36 @@ export function speechChunks(text: string, max = 600): SpeechChunk[] {
   }
   const total = cleaned.reduce((n, u) => n + spokenUnits(u.text), 0);
   if (total > SPOKEN_UNIT_CAP) {
-    const kept: SpeechChunk[] = [];
-    let used = 0;
+    // #156：**头尾各留一份**，中间明示跳过了几段 —— 只保开头的话，结论后置的中文答案永远念不到结论。
+    const head: SpeechChunk[] = [];
+    let headUsed = 0;
     for (const u of cleaned) {
       const n = spokenUnits(u.text);
-      if (used + n > SPOKEN_KEEP_UNITS) {
-        // 一句就超了（长列表）：保留它的开头并补省略号，别把整条答案都念完。
-        if (!kept.length) kept.push({ text: sliceUnits(u.text, SPOKEN_KEEP_UNITS).replace(/[,，;；:：、]+$/, "") + "…", mood: u.mood });
-        break;
-      }
-      kept.push(u);
-      used += n;
+      if (headUsed + n > SPOKEN_HEAD_UNITS) break;
+      head.push(u);
+      headUsed += n;
+    }
+    const tail: SpeechChunk[] = [];
+    let tailUsed = 0;
+    for (let i = cleaned.length - 1; i >= head.length; i--) {
+      const u = cleaned[i];
+      const n = spokenUnits(u.text);
+      if (tailUsed + n > SPOKEN_TAIL_UNITS) break;
+      tail.unshift(u);
+      tailUsed += n;
+    }
+    const kept: SpeechChunk[] = [...head];
+    // 整条答案只有一句（run-on）：开头切片 + 结尾切片都要，别把结论那半句丢掉。
+    if (cleaned.length === 1) {
+      const u = cleaned[0];
+      const headSlice = sliceUnits(u.text, SPOKEN_HEAD_UNITS).replace(/[,，;；:：、]+$/, "");
+      const tailSlice = sliceUnitsFromEnd(u.text, SPOKEN_TAIL_UNITS);
+      kept.length = 0;
+      kept.push({ text: `${headSlice}…${tailSlice}`, mood: u.mood });
+    } else {
+      const skipped = cleaned.length - head.length - tail.length;
+      if (skipped > 0) kept.push({ text: spokenSkipNote(skipped), mood: null });
+      kept.push(...tail);
     }
     const last = cleaned[cleaned.length - 1];
     // 以问句收尾的答案：那句问话没被保留就补上，别让用户该回答的问题被截掉。

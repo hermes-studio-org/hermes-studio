@@ -132,7 +132,7 @@ console.log("— #148 轮次归属（voice 行 turn_id）—");
   check("没有任何轮次 → undefined（旧行按未归属渲染）", voiceTurnId([], 1000, "assistant") === undefined);
 }
 
-console.log("— 长答案截断（对齐官方 spoken_reply：90 → 60 + 指针）—");
+console.log("— 长答案截断（#156：头 40 + 尾 30 + 明示跳过 + 指针）—");
 {
   const short = "好了，新闻已经看完了，头条是这三条。";
   const chunks = speechChunks(short);
@@ -144,7 +144,20 @@ console.log("— 长答案截断（对齐官方 spoken_reply：90 → 60 + 指�
   const chunks = speechChunks(long);
   const all = chunks.map((c) => c.text).join("");
   check("超长答案被截断并补指针", all.includes(FULL_ANSWER_POINTER) && all.length < long.length, `${all.length}/${long.length}`);
-  check("保留下来的正文不超过 60 个 unit + 指针", spokenUnits(all.replace(FULL_ANSWER_POINTER, "")) <= 60 + 5, String(spokenUnits(all)));
+  // #156：预算 = 头 40 + 尾 30 + 一句「中间还有 N 段，略过。」（~10 unit）
+  check("保留下来的正文不超过 头40+尾30+跳过提示 + 指针", spokenUnits(all.replace(FULL_ANSWER_POINTER, "")) <= 40 + 30 + 12, String(spokenUnits(all)));
+}
+{
+  // #156 本体：中文技术答案「开场白 → 第一件…第七件 → 结论」，结论后置。
+  const body = Array.from({ length: 7 }, (_, i) => `第${i + 1}件：这一条要讲清楚说明白很多内容不然念不完。`);
+  const conclusion = "结论：前六件是插件补的胶水，第七件是透传但要保证身份链路通。";
+  const long = [`好，一个一个对。`, ...body, "", conclusion].join("\n");
+  const all = speechChunks(long).map((c) => c.text).join("");
+  check("#156 结论被念到（不再只念开头标题）", all.includes("结论：前六件是插件补的胶水"), all.slice(-80));
+  check("#156 中间跳过了几段要明示，不静默丢", /中间还有 \d+ 段，略过。/.test(all), all);
+  check("#156 指针仍在（全文可查）", all.includes(FULL_ANSWER_POINTER));
+  check("#156 短答案不受影响（不截、无跳过提示）",
+    !speechChunks("好了，看完了。").map((c) => c.text).join("").includes("略过"));
 }
 {
   // 一句话就超长的 run-on（长列表）：保留开头 + 省略号 + 指针，表情还在
@@ -152,6 +165,8 @@ console.log("— 长答案截断（对齐官方 spoken_reply：90 → 60 + 指�
   const chunks = speechChunks(runOn);
   const all = chunks.map((c) => c.text).join("");
   check("run-on 一句超长也能截", all.includes("…") && all.includes(FULL_ANSWER_POINTER), show(all.slice(0, 80)));
+  // #156：run-on 的**句尾**也留一份（结论可能藏在最后）
+  check("run-on 句尾也被保留（sliceUnitsFromEnd）", all.includes("清单项目清单项目"), show(all.slice(-60)));
   check("run-on 截断后保留开头的表情", chunks[0]?.mood === "happy", show(chunks[0]?.mood));
 }
 {
