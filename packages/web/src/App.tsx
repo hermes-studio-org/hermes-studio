@@ -10,6 +10,7 @@ import { Markdown } from "./Markdown";
 import { SettingsPage } from "./SettingsPage";
 import { TopologyBoard } from "./TopologyBoard";
 import { CronPanel } from "./CronPanel";
+import { ActivityPanel } from "./ActivityPanel";
 import { MemoryPanel } from "./MemoryPanel";
 import { WorkflowPanel } from "./WorkflowPanel";
 import { clockHM, messageTime, relTime, stamp } from "./time";
@@ -123,6 +124,10 @@ export function App(): JSX.Element {
   const [memory, setMemory] = useState(false);
   /** Agent工作流面板（2.0）：独立全局主区视图，与会话列表彻底脱钩。 */
   const [workflowOpen, setWorkflowOpen] = useState(false);
+  /** Activity 面板（issue #157）：watch / attention / reminder 的只读视图 + 操作。 */
+  const [activityOpen, setActivityOpen] = useState(() => {
+    try { return new URLSearchParams(window.location.search).get("view") === "activity"; } catch { return false; }
+  });
   /** 会话行是「导航」：操作者点侧栏的一条会话，就是明确要看那个会话。所有占住主区的
    *  全局面（设置 / 记忆 / 拓扑 / 定时 / 工作流 / 手机抽屉）都必须先让开，否则 URL 已经
    *  切到新会话、画面却还被上一张面盖着。只放在侧栏行的 onClick —— 拓扑内部点会话、
@@ -134,6 +139,7 @@ export function App(): JSX.Element {
     setTopoWin(null);
     setCron(false);
     setWorkflowOpen(false);
+    setActivityOpen(false);
     setDrawer(false);
   }, []);
   // The speaker menu's 「自定义节拍…」 needs to OPEN settings, and it lives four components deep
@@ -164,6 +170,11 @@ export function App(): JSX.Element {
     const open = (): void => { closeViews(); setMemory(true); };
     window.addEventListener("hermes-studio:open-memory", open);
     return () => window.removeEventListener("hermes-studio:open-memory", open);
+  }, [closeViews]);
+  useEffect(() => {
+    const open = (): void => { closeViews(); setActivityOpen(true); };
+    window.addEventListener("hermes-studio:open-activity", open);
+    return () => window.removeEventListener("hermes-studio:open-activity", open);
   }, [closeViews]);
 
   // ---- the two side panes, both resizable and both the operator's to size -----------------
@@ -201,6 +212,7 @@ export function App(): JSX.Element {
   useEscape(cron, () => setCron(false));
   useEscape(workflowOpen, () => setWorkflowOpen(false));
   useEscape(memory, () => setMemory(false));
+  useEscape(activityOpen, () => setActivityOpen(false));
   // The server's palette is the source of truth; the localStorage copy only made the
   // first frame right. Adopted once the operator is in (the endpoint needs a session).
   useEffect(() => {
@@ -241,6 +253,8 @@ export function App(): JSX.Element {
           onOpen={(id) => { cockpit.setActive(id); setTopoWin(id); }}
           openId={topoWin}
         />
+      ) : activityOpen ? (
+        <ActivityPanel onClose={() => setActivityOpen(false)} />
       ) : cron ? (
         <CronPanel onClose={() => setCron(false)} />
       ) : workflowOpen ? (
@@ -839,7 +853,8 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
   /** A rail row is navigation: App closes the full-area surfaces before the session changes. */
   onNavigate: () => void;
 }): JSX.Element {
-  const { sessions, cold, archived, activeId, conn, net, netError } = useSyncExternalStore(cockpit.subscribe, cockpit.getSnapshot);
+  const { sessions, cold, archived, activeId, conn, net, netError, watches } = useSyncExternalStore(cockpit.subscribe, cockpit.getSnapshot);
+  const attentionCount = watches.reduce((n, w) => n + (w.state === "active" ? w.attentions.length : 0), 0);
   // 中文用户改会话名时第一下回车是「选词」(#29)，不是「确认重命名」。
   const ime = useImeGuard();
   // ---- presence: tell the server which session is on screen, so the phone can stay quiet while
@@ -1694,6 +1709,18 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
         >
           <IconClock size={14} />
           <span>定时任务</span>
+        </button>
+        <button
+          type="button"
+          className="rail-nav-item"
+          data-nav="activity"
+          title="Activity —— 监督对象、待处理事项与提醒（watch 状态 + 路由）"
+          aria-label="打开 Activity"
+          onClick={() => window.dispatchEvent(new CustomEvent("hermes-studio:open-activity"))}
+        >
+          <IconActivity size={14} />
+          <span>Activity</span>
+          {attentionCount > 0 ? <span className="act-badge" data-act-badge>{attentionCount}</span> : null}
         </button>
       </nav>
       <div className="rail-nav-divider" role="presentation" />

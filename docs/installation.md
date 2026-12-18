@@ -64,7 +64,7 @@ version and `+build<N>` say exactly which baseline and which fork build this is.
 `studio/vX.Y.Z/...` format used a fork-build counter that could be mistaken for an upstream
 version, so it is retired. `N` counts fork builds of that upstream baseline; a new upstream release starts again at `build1`. The timestamp in the last segment sorts, so "newest" is a `sort -V`.
 
-**Current integration build: `studio/hermes-1.0.3+build4/merge-20261216-2310`** — the newest tag on the fork,
+**Current integration build: `studio/hermes-1.0.3+build5/merge-20261219-0037`** — the newest tag on the fork,
 built on Hermes `v1.0.3`. It carries structured `statusKind` values on status frames and logs
 unknown toolset names requested by a cockpit; both replace silent prose/name guessing in older builds.
 This line is for orientation only, not the source of truth: the
@@ -75,6 +75,12 @@ This build reports each session's tool inventory (names, descriptions, input sch
 server provenance) to the cockpit over ACP at session attach — the gateway's `tools.schema` RPC
 backs the usage preview's schema detail. This capability requires the gateway to load this build;
 a running gateway keeps using the fork modules it imported at startup until it is restarted.
+
+This build also honours the silence contract on Studio completion wakes: a machine turn on the
+`studio-completion` surface that has nothing to say returns `[SILENT]` and is not shown as a chat
+bubble — the marker is never streamed to the page, and a trailing marker is stripped from real
+replies, while the operator's own turns are untouched. The completion note now states the contract
+explicitly so the model does not send an acknowledgement just to confirm receipt.
 
 This build also carries automatic settlement of lost turns: a `unknown` turn left by a restart
 no longer wedges the FIFO for CLI and panel deliveries — it is reported as interrupted and the

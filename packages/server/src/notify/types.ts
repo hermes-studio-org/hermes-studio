@@ -220,6 +220,9 @@ export interface NotifyWebRules {
   turnStart: boolean;
   approval: boolean;
   completion: boolean;
+  /** Watch attention / explicit reminder cards (issue #157). Default on. */
+  watchAttention: boolean;
+  watchReminder: boolean;
 }
 
 export const DEFAULT_NOTIFY_RULES: NotifyRules = {
@@ -229,7 +232,7 @@ export const DEFAULT_NOTIFY_RULES: NotifyRules = {
   quietWhenWatching: true,
   // On by default, but only for the two events worth interrupting a desktop for: a decision waiting
   // on a human, and a reply that finished while the tab was in the background.
-  web: { enabled: true, turnStart: false, approval: true, completion: true },
+  web: { enabled: true, turnStart: false, approval: true, completion: true, watchAttention: true, watchReminder: true },
 };
 
 /**

@@ -58,7 +58,9 @@ cockpit-side failure is diagnosable afterwards), **surface_v1 injection** (dispa
 ACP `api_content` sidecar, keeping the operator's words as the only text in a turn and operator metadata out of durable transcripts), and a **DeepSeek web backend** (search +
 extract on the model key) — come from the fork's integration build instead. That is a five-line install:
 [§ Which Hermes to run](docs/installation.md#which-hermes-to-run) — currently the tag
-`studio/hermes-1.0.3+build4/merge-20261216-2310`, on Hermes `v1.0.3`.
+`studio/hermes-1.0.3+build5/merge-20261219-0037`, on Hermes `v1.0.3`.
+
+This build also honours the silence contract on Studio completion wakes: a machine turn with nothing to say returns `[SILENT]` and produces no chat bubble, and the completion note carries the instruction so no acknowledgement noise is sent.
 
 This build also emits structured `statusKind` values (`memory`, `compacting`, `compacted`) on status frames and warns when a cockpit requests an unknown toolset name, so the cockpit no longer has to guess from English sentences or keep toolset spellings in sync silently.
 

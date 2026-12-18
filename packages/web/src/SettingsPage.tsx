@@ -16,6 +16,7 @@ import { PLAN_GUIDANCE_VARIANTS } from "../../shared/src/index";
 import { NotifySettings } from "./NotifySettings";
 import { TrustCard } from "./TrustCard";
 import { WebNotifySettings } from "./WebNotifySettings";
+import { ProactivitySettingsCard } from "./ProactivitySettingsCard";
 import { BackendsPanel } from "./BackendsPanel";
 import { SkillsPage } from "./SkillsPage";
 import { getBedLevel, loadSfx, playCut, previewBed, previewWork, setBedLevel, sfxStatus, unlockAudio as unlockSfxAudio } from "./sfx";
@@ -57,6 +58,7 @@ const SET_NAV: { id: string; label: string; hint: string; items: { anchor: strin
   {
     id: "notify", label: "通知", hint: "电脑上怎么收到",
     items: [
+      { anchor: "set-proactivity", label: "主动提示（Activity）" },
       { anchor: "set-webnotify", label: "网页通知（这台设备）" },
       { anchor: "set-notify", label: "手机通知（Android 伴侣）" },
       { anchor: "set-roots", label: "根证书（自签 HTTPS）" },
@@ -916,6 +918,8 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
         <BackendsPanel authOk={authOk} />
 
         <h4 className="set-group" id="grp-notify" data-setgroup="notify">通知</h4>
+        {/* ---------- 主动提示（issue #157）：全局开关 + 静默时段 ---------- */}
+        <ProactivitySettingsCard />
         {/* ---------- 网页通知（浏览器系统通知，本机设置） ---------- */}
         <WebNotifySettings />
         {/* ---------- 手机通知（Android 伴侣 + 推送规则） ---------- */}

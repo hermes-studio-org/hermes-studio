@@ -601,6 +601,22 @@ export class NotifyCenter {
     this.emitNotice(n);
   }
 
+  /** Take a watch notice off BOTH channels (phone activity + page card). Cleanup is unconditional. */
+  dismissWatch(activityId: string, kind: "watch_attention" | "watch_reminder" = "watch_attention"): void {
+    this.dismiss(activityId);
+    this.emitNotice({ op: "dismiss", noticeId: activityId, kind, title: "", body: "" });
+  }
+
+  /** Publish an externally-authored activity (watch attention / reminder) through the phone
+   *  channel and, when its rule allows, the page + web-push channel. Returns the activity seq. */
+  publishWatch(activity: ActivityObject, notice: Omit<WebNotice, "at" | "kind">, kind: "watch_attention" | "watch_reminder"): number {
+    const seq = this.publish(activity);
+    const web = this.rules().web;
+    const rule = kind === "watch_attention" ? web.watchAttention : web.watchReminder;
+    if (web.enabled && rule) this.emitNotice({ ...notice, kind });
+    return seq;
+  }
+
   /** The page + push half of a notice, without any rule gate — for the two cleanups (「跑完了」撤掉
    *  「运行中」卡、批准后撤掉批准卡) that must happen even when the rule that would have SENT the card
    *  is off. Taking a dead card off the screen is not an interruption, which is why these two calls

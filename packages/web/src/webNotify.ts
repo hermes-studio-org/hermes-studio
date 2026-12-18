@@ -115,7 +115,7 @@ export function shouldChime(
 ): boolean {
   if (prefs.sound !== "chime" || callLive) return false;
   if (!gate.enabled || !gate.hidden) return false;
-  return kind === "approval" || kind === "agent_done" || kind === "error";
+  return kind === "approval" || kind === "agent_done" || kind === "error" || kind === "watch_attention" || kind === "watch_reminder";
 }
 
 /** Which notes a kind gets (issue #28). All of them are at least TWO notes: a single 0.16s blip is
@@ -131,7 +131,7 @@ export function shouldChime(
 export interface ChimeNote { freq: number; at: number; dur: number }
 
 export function chimePattern(kind: WebNotice["kind"]): ChimeNote[] {
-  if (kind === "approval") {
+  if (kind === "approval" || kind === "watch_attention") {
     return [{ freq: 659.25, at: 0, dur: 0.13 }, { freq: 987.77, at: 0.15, dur: 0.28 }];
   }
   if (kind === "error") {

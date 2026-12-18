@@ -47,17 +47,18 @@ import {
   SUMMARY_CHARS_RANGE, SUMMARY_MODEL_DEFAULT, SUMMARY_PROMPT_DEFAULT,
   SUMMARY_FULL_PROMPT_DEFAULT, SUMMARY_MAX_INPUT_CHARS, SUMMARY_THINKING_BUDGET,
   agentSettings, getSettings, initSettings, observerSettings, planHintSettings, publicSettings,
-  saveAgent, saveCall, saveObserver, savePrefs, saveSettings, saveSummary, saveTheme, summarySettings,
+  saveAgent, saveCall, saveObserver, savePrefs, saveProactivity, saveSettings, saveSummary, saveTheme, summarySettings,
   modelUsage,
 } from "./settings.js";
 import { ObserverHub } from "./observer/hub.js";
+import { WatchService } from "./watch/service.js";
 import {
   SPEAK_INTERVAL_MAX, allSessionSpeak, clearSessionSpeak, initSessionSpeak, resolveSpeak, setSessionSpeak,
 } from "./session-speak.js";
 import * as auth from "./auth.js";
 import { NotifyCenter } from "./notify/center.js";
 import type {
-  BackendId, ClientCommand, PermissionDecision, PromptAttachment, ServerEvent, SessionInfo, TopologyEdge, TopologyNode, TopologyView,
+  BackendId, ClientCommand, PermissionDecision, PromptAttachment, ProactivitySettings, ServerEvent, SessionInfo, TopologyEdge, TopologyNode, TopologyView,
   WorkflowChatMessage, WorkflowDefView, WorkflowInstanceView, NodeRunStatus, InstanceStatus, JudgeVerdict,
 } from "../../shared/src/index.js";
 import {
@@ -718,6 +719,35 @@ const workflow = new WorkflowEngine(workflowDb, emit, {
 }, createJudgeOps({ home: HERMES_DEFAULT_HOME }));
 workflow.recover(); // in-flight 实例标 failed，可人工续跑；必须在 notify 初始化之后（emit 会 observe）。
 console.log("[hermes-studio] workflow 2.0 engine ready · " + workflow.listDefs().length + " templates");
+
+// ---- Activity / watches (issue #157) ---------------------------------------------------------
+// Watches are STATE objects fed by external watcher/cron ticks (`POST /api/watches/:id/events`).
+// This service never wakes an agent and never schedules a watcher: its only timer is housekeeping
+// (folding progress digests, releasing deliveries held by quiet hours/snooze, due reminders).
+const watchService = new WatchService({
+  store,
+  emit,
+  getProactivity: () => getSettings().proactivity,
+  publishNotice: (n) => {
+    const urgent = n.kind === "watch_attention";
+    notify.publishWatch(
+      {
+        schema: 1, op: "upsert", activityId: n.activityId, revision: 1,
+        kind: n.kind, priority: urgent ? "high" : "default", ongoing: false,
+        title: n.title, body: n.body,
+        open: { url: "/?view=activity", prefer: "app" },
+      },
+      {
+        op: "upsert", noticeId: n.activityId, title: n.title, body: n.body,
+        open: "/?view=activity", sticky: false,
+      },
+      n.kind,
+    );
+  },
+  dismissNotice: (activityId) => notify.dismissWatch(activityId),
+  log: (line: string) => console.log(line),
+});
+watchService.start();
 
 // One row per interaction. A notification button carries an opaque actionId plus the ref the
 // publisher attached; the cockpit is the only place that knows what it means. Adding a new
@@ -2501,6 +2531,79 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
       const p = await gateway.probe(t);
       return send(res, 200, p);
     }
+    // ---- Activity / watches (issue #157) --------------------------------------------------------
+    // Read/write API for watches, events, reminders. Auth: the global operator gate above already
+    // ran (watcher scripts use the same machine token as the CLI). Watches keep no scheduler here.
+    if (url.pathname === "/api/watches" && req.method === "GET") {
+      const snap: import("../../shared/src/index.js").WatchSnapshot = {
+        watches: watchService.list(),
+        reminders: store.listReminders(30),
+        proactivity: getSettings().proactivity,
+        serverNow: Date.now(),
+      };
+      return send(res, 200, snap);
+    }
+    if (url.pathname === "/api/watches" && req.method === "POST") {
+      try {
+        const body = await readJson(req);
+        const out = watchService.create(body);
+        return send(res, out.created ? 201 : 200, out);
+      } catch (e) {
+        const field = (e as { field?: unknown })?.field;
+        return send(res, 400, { error: String((e as Error)?.message ?? e), ...(typeof field === "string" ? { field } : {}) });
+      }
+    }
+    {
+      const m = url.pathname.match(/^\/api\/watches\/([^/]+)(?:\/([a-z-]+))?$/);
+      if (m) {
+        const id = decodeURIComponent(m[1]);
+        const action = m[2] ?? "";
+        try {
+          if (!action && req.method === "GET") {
+            const w = watchService.detail(id);
+            return w ? send(res, 200, w) : send(res, 404, { error: "watch not found" });
+          }
+          if (!action && (req.method === "PATCH" || req.method === "POST")) {
+            const w = watchService.patch(id, await readJson(req));
+            return w ? send(res, 200, w) : send(res, 404, { error: "watch not found" });
+          }
+          if (action === "events" && req.method === "POST") {
+            const out = watchService.emitEvent(id, await readJson(req));
+            return out ? send(res, 200, out) : send(res, 404, { error: "watch not found" });
+          }
+          if (action === "snooze" && req.method === "POST") {
+            const w = watchService.snooze(id, await readJson(req));
+            return w ? send(res, 200, w) : send(res, 404, { error: "watch not found" });
+          }
+          if (action === "stop" && req.method === "POST") {
+            const w = watchService.stop(id);
+            return w ? send(res, 200, w) : send(res, 404, { error: "watch not found" });
+          }
+          if (action === "resolve" && req.method === "POST") {
+            const body = await readJson(req);
+            const fp = typeof body.fingerprint === "string" && body.fingerprint ? body.fingerprint : null;
+            const w = watchService.resolveAttention(id, fp);
+            return w ? send(res, 200, w) : send(res, 404, { error: "watch not found" });
+          }
+        } catch (e) {
+          const field = (e as { field?: unknown })?.field;
+          return send(res, 400, { error: String((e as Error)?.message ?? e), ...(typeof field === "string" ? { field } : {}) });
+        }
+      }
+    }
+    if (url.pathname === "/api/reminders" && req.method === "POST") {
+      try {
+        const out = watchService.createReminder(await readJson(req));
+        return send(res, 201, out);
+      } catch (e) {
+        const field = (e as { field?: unknown })?.field;
+        return send(res, 400, { error: String((e as Error)?.message ?? e), ...(typeof field === "string" ? { field } : {}) });
+      }
+    }
+    if (url.pathname === "/api/reminders" && req.method === "GET") {
+      return send(res, 200, { reminders: store.listReminders(50) });
+    }
+
     // ---- 定时作业（issue #92）：读 jobs.json / executions.db，写走 `hermes cron` CLI ----
     //
     // 这里**没有调度器**：作业定义、执行历史、失败账本都住在 Hermes 那边，驾驶舱只做展示与转发。
@@ -2781,7 +2884,8 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
         // minutes of paying for a feature the operator just switched off (issue #23 §3.2).
         if (body.prefs || body.observer) hub?.onPolicyChanged();
         if (body.summary && typeof body.summary === "object") saveSummary(body.summary as Record<string, unknown>);
-        if (!body.voice && !body.theme && !body.call && !body.prefs && !body.agent && !body.observer && !body.summary) saveSettings(body);
+        if (body.proactivity && typeof body.proactivity === "object") saveProactivity(body.proactivity as Record<string, unknown>);
+        if (!body.voice && !body.theme && !body.call && !body.prefs && !body.agent && !body.observer && !body.summary && !body.proactivity) saveSettings(body);
         return send(res, 200, publicSettings());
       } catch (e) {
         // `field` rides along when the validator named one (#65): the page shows it under that input.
@@ -3815,6 +3919,7 @@ wss.on("connection", (ws) => {
   };
   sendEvt({ t: "hello", clientId, resumed: false });
   sendEvt(sessionsEvent());
+  sendEvt(watchService.snapshotEvent()); // Activity surface state (watches + reminders)
   workflow.snapshot(); // 新连接补发实例快照，Agent工作流面板与会话列表各自独立
 
   // One gate per connection: frames on a socket are FIFO, their dispatch is not (issue #74).
@@ -3845,6 +3950,7 @@ wss.on("connection", (ws) => {
             if (msgs.length) sendEvt({ t: "messages", sessionId: sid, messages: msgs, hasMore: false, partial: true });
           }
           sendEvt(sessionsEvent());
+          sendEvt(watchService.snapshotEvent());
           break;
         }
         case "prompt": {
@@ -4306,6 +4412,7 @@ ttsWss.on("connection", (ws: WebSocket, _req: IncomingMessage) => {
 for (const sig of ["SIGINT", "SIGTERM"] as const) {
   process.on(sig, async () => {
     console.log(`[hermes-studio] ${sig}: shutting down sessions`);
+    watchService.close();
     await mgr.shutdown();
     const shells = terms.killAll();
     if (shells) console.log(`[hermes-studio] killed ${shells} terminal shell(s)`);

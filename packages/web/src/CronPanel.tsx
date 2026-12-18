@@ -171,6 +171,9 @@ export function CronPanel({ onClose }: { onClose: () => void }): JSX.Element {
                       <td>{whenLocal(j.nextRunAt)}</td>
                       <td>
                         {j.lastStatus ?? "—"}
+                        {j.lastRunSilent ? (
+                          <span className="cron-silent" data-cron-silent title="上次运行无输出（[SILENT] / monitor 无变化）">静默</span>
+                        ) : null}
                         <span className="cron-ago">{shortAgo(j.lastRunAt)}</span>
                       </td>
                       <td className="cron-acts">
@@ -204,6 +207,15 @@ export function CronPanel({ onClose }: { onClose: () => void }): JSX.Element {
                               <dt>投递</dt><dd>{j.deliver || "—"}</dd>
                               <dt>模型</dt><dd>{j.model ? `${j.provider ?? ""}/${j.model}` : j.noAgent ? "no-agent（脚本直出）" : "—"}</dd>
                               {j.script ? (<><dt>脚本</dt><dd><code>{j.script}</code></dd></>) : null}
+                              {j.monitorScript ? (<><dt>monitor</dt><dd><code>{j.monitorScript}</code></dd></>) : null}
+                              {j.monitorUrl ? (<><dt>monitor url</dt><dd><code>{j.monitorUrl}</code></dd></>) : null}
+                              {j.monitorState ? (
+                                <><dt>monitor state</dt><dd className="cron-mono" data-cron-monitor-state>{typeof j.monitorState === "string" ? j.monitorState : JSON.stringify(j.monitorState).slice(0, 300)}</dd></>
+                              ) : null}
+                              {j.lastRunSilent ? (<><dt>上次静默</dt><dd>是（没有需要展示的输出）</dd></>) : null}
+                              {j.lastFailure ? (
+                                <><dt>最近失败</dt><dd className="cron-err">{j.lastFailure.at ?? ""} {j.lastFailure.detail ?? ""}</dd></>
+                              ) : null}
                               {j.workdir ? (<><dt>目录</dt><dd><code>{j.workdir}</code></dd></>) : null}
                               <dt>创建</dt><dd>{whenLocal(j.createdAt)}</dd>
                               {j.pausedReason ? (<><dt>暂停原因</dt><dd>{j.pausedReason}</dd></>) : null}

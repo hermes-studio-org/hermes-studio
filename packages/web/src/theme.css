@@ -4742,3 +4742,68 @@ html:has(.call-mode)::-webkit-scrollbar { display: none; }
   font-variant-numeric: tabular-nums; word-break: break-all; line-height: 1.5;
 }
 @media (max-width: 560px) { .set-version { text-align: left; } }
+
+/* ── Activity 面板（issue #157） ─────────────────────────────────────────────
+   和定时任务同一形状：替换主区的只读视图。watch 只收事件，服务端路由；面板只画状态与按钮。 */
+.activity-panel { position: relative; flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--bg); overflow: hidden; }
+.act-body { gap: 18px; }
+.act-block h4 { margin: 0 0 8px; font-size: 11.5px; font-weight: 600; color: var(--text-dim); }
+.act-row {
+  display: flex; gap: 10px; align-items: flex-start; justify-content: space-between;
+  padding: 9px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg-panel); margin-bottom: 7px;
+}
+.act-row-main { min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: 3px; }
+.act-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px; font-weight: 600; }
+.act-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); flex: none; }
+.act-dot.done { background: var(--text-dim); }
+.act-dot.stopped { background: var(--err); }
+.act-meta { font-size: 11.5px; color: var(--text); word-break: break-word; }
+.act-dim { color: var(--text-dim); font-size: 11px; }
+.act-tag {
+  font-size: 10px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--line);
+  color: var(--text-dim); font-weight: 400;
+}
+.act-targets { list-style: none; margin: 2px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; font-size: 11px; }
+.act-targets li { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.act-target-id { font-family: var(--mono); font-size: 10.5px; color: var(--text-dim); }
+.act-acts { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; flex: none; max-width: 300px; }
+.act-btn {
+  font: inherit; font-size: 11px; padding: 3px 8px; border-radius: 6px;
+  border: 1px solid var(--line); background: transparent; color: var(--text-dim); cursor: pointer;
+}
+.act-btn:hover:not(:disabled) { color: var(--text); border-color: var(--accent-dim); }
+.act-btn.danger:hover:not(:disabled) { color: var(--err); border-color: var(--err); }
+.act-btn:disabled { opacity: .5; cursor: default; }
+.act-toggle {
+  font: inherit; font-size: 11px; padding: 4px 9px; border-radius: 999px;
+  border: 1px solid var(--line); background: transparent; color: var(--text-dim); cursor: pointer;
+}
+.act-toggle.on { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, transparent); }
+.act-attn { padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--err) 45%, var(--line)); border-radius: 9px; background: var(--bg-panel); margin-bottom: 7px; }
+.act-attn-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; font-size: 12.5px; }
+.act-attn-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.act-attn-list li { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+.act-attn-text { flex: 1 1 180px; min-width: 0; word-break: break-word; }
+.act-reminder-add { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+.act-input {
+  font: inherit; font-size: 12px; padding: 5px 8px; border-radius: 6px;
+  border: 1px solid var(--line); background: var(--bg-panel); color: var(--text); flex: 1 1 200px; min-width: 0;
+}
+.act-input-time { flex: 0 1 180px; }
+.act-reminder-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.act-reminder-list li { padding: 4px 2px; border-bottom: 1px solid var(--line); }
+.act-badge {
+  margin-left: auto; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px;
+  background: var(--err); color: #fff; font-size: 10px; font-weight: 600;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.sidebar.compact .act-badge { position: absolute; }
+.cron-silent {
+  margin-left: 4px; font-size: 9.5px; padding: 0 4px; border-radius: 999px;
+  border: 1px solid var(--line); color: var(--text-dim);
+}
+.cron-mono { font-family: var(--mono); font-size: 10.5px; word-break: break-all; }
+@media (max-width: 720px) {
+  .act-row { flex-direction: column; }
+  .act-acts { max-width: none; justify-content: flex-start; }
+}

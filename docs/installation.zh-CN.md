@@ -55,7 +55,7 @@ tag。`studio/` 这个前缀也把它和上游自己的 tag（`v1.0.3`、`v1.0.3
 `+build<N>`，一眼能看出基座与第几个 fork 构建。旧的 `studio/vX.Y.Z/...` 把 fork 构建序号写成了像上游版本
 的样子，容易混淆，已停用。`N` 是这一上游基座下的第几个 fork 构建；上游发新版本后重新从 `build1` 起算。最后一段是时间戳，可排序，所以「最新」就是一次 `sort -V`。
 
-**当前集成构建：`studio/hermes-1.0.3+build4/merge-20261216-2310`** —— fork 上最新的那个 tag，基座 Hermes
+**当前集成构建：`studio/hermes-1.0.3+build5/merge-20261219-0037`** —— fork 上最新的那个 tag，基座 Hermes
 `v1.0.3`。它携带结构化的 `statusKind` 状态帧，并对驾驶舱传来的未知 toolset 名打日志；两者都取代了旧构建里靠散文和写死名字猜测的静默行为。
 这行只为一眼看个大概，不是权威：下面的 `TAG=$(…)` 每次都会自己解析出最新，觉得这行过期就
 以它为准。
@@ -63,6 +63,10 @@ tag。`studio/` 这个前缀也把它和上游自己的 tag（`v1.0.3`、`v1.0.3
 这个构建会在会话建立时通过 ACP 把工具清单（名称、描述、input schema 和 MCP server 来源）上报给驾驶舱 ——
 gateway 的 `tools.schema` RPC 为用量浮层的 schema 详情提供数据。这项能力需要 gateway 加载这份构建；
 正在运行的 gateway 会一直用启动时 import 的 fork 模块，直到它被重启。
+
+这个构建还补齐了 Studio 完成唤醒的静默契约：`studio-completion` 机器回合无话可说时只回
+`[SILENT]`，不会作为气泡出现在聊天里 —— marker 不会流式外泄，真实回复尾部的 marker 也会被剥掉，
+操作者自己的回合不受影响。完成通知里现在明确写出这条契约，模型不会为了确认收到而多发一句。
 
 这个构建还带「丢失回合自动结算」：重启后遗留的 `unknown` 回合不再把 CLI / 面板投递的会话卡死，
 它被结算为「已中断」、会话继续；cron、automation、webhook、kanban 的行为不变。

@@ -389,6 +389,16 @@ export interface CronJob {
   createdAt?: string | null;
   /** the instruction the job runs; long, so the panel folds it away */
   prompt?: string | null;
+  /** A cheap monitor command (Hermes cron `monitor_script`/`monitor_url`): a tick whose hash did
+   *  not change is silent (`lastRunSilent`). Flattened verbatim from jobs.json. */
+  monitorScript?: string | null;
+  monitorUrl?: string | null;
+  /** Hermes' persisted monitor state (last hash/output/first run); shape is the kernel's. */
+  monitorState?: unknown;
+  /** The run produced nothing to show (agent `[SILENT]`, monitor no_change, empty script). */
+  lastRunSilent?: boolean;
+  /** Sticky last failure stamp (`{at, detail}`) Hermes keeps across later successes. */
+  lastFailure?: { at?: string | null; detail?: string | null } | null;
 }
 
 /** 一次执行尝试（`executions` 表；`hermes cron runs` 的同一份数据）。 */
@@ -442,6 +452,96 @@ export interface CronIncidentsView {
   available: boolean;
   why?: string;
   incidents: CronIncident[];
+}
+
+// ---- Activity / watches (issue #157) ---------------------------------------------------------
+// Quiet-by-default supervision objects. A watch receives events (`liveness`, `progress`,
+// `attention`, `terminal`) from a watcher script / cron job; it owns no scheduler itself.
+export type WatchState = "active" | "done" | "stopped";
+export type WatchEventKind = "liveness" | "progress" | "attention" | "terminal";
+
+export interface WatchTargetView {
+  id: string;
+  label?: string | null;
+  state?: string | null;
+  summary?: string | null;
+  updatedAt?: number;
+}
+
+export interface WatchAttentionView {
+  fingerprint: string;
+  summary: string;
+  since: number;
+  resolvedAt?: number | null;
+  notifiedAt?: number | null;
+}
+
+export interface WatchEventView {
+  id: number;
+  watchId: string;
+  kind: WatchEventKind;
+  fingerprint?: string | null;
+  summary?: string | null;
+  at: number;
+}
+
+export interface WatchView {
+  id: string;
+  /** Caller-chosen idempotency key for `POST /api/watches` (watcher scripts re-create safely). */
+  key?: string | null;
+  title: string;
+  /** Session the server-side notes (digest / terminal / reminder) are written into. */
+  ownerSessionId?: string | null;
+  state: WatchState;
+  /** Monotonic version for all fields/attentions on this watch. */
+  revision: number;
+  /** Per-watch: may `progress` events be folded into a server-side chat note? */
+  chatDigest: boolean;
+  targets: WatchTargetView[];
+  progress?: string | null;
+  summary?: string | null;
+  /** OPEN attentions only (resolved ones move to events / disappear from Needs attention). */
+  attentions: WatchAttentionView[];
+  createdAt: number;
+  updatedAt: number;
+  lastEventAt?: number | null;
+  stoppedAt?: number | null;
+  snoozeUntil?: number | null;
+  /** Detail endpoint only: recent routed events (newest last). */
+  events?: WatchEventView[];
+}
+
+export interface WatchReminderView {
+  id: string;
+  text: string;
+  deliverAt: number;
+  deliveredAt?: number | null;
+  ownerSessionId?: string | null;
+  createdAt: number;
+}
+
+/** Global proactivity switch + quiet-hours window (issue #157; global instead of a 4-level matrix). */
+export interface ProactivitySettings {
+  /** false = watches still record state/attention in the panel, but no notifications/notes. */
+  enabled: boolean;
+  quietHours: {
+    enabled: boolean;
+    /** HH:MM local time; the window may cross midnight (22:00 -> 08:00). */
+    start: string;
+    end: string;
+  };
+}
+
+export const PROACTIVITY_DEFAULT: ProactivitySettings = {
+  enabled: true,
+  quietHours: { enabled: false, start: "22:00", end: "08:00" },
+};
+
+export interface WatchSnapshot {
+  watches: WatchView[];
+  reminders: WatchReminderView[];
+  proactivity: ProactivitySettings;
+  serverNow: number;
 }
 
 export interface UsageView {
@@ -695,6 +795,11 @@ export type ServerEvent =
   | { t: "workflow-node"; instanceId: string; nodeId: string }
   /** 发起实例的服务端确认：带新实例 id。面板据此明确选中刚发起的实例，不靠列表顺序/时序猜。 */
   | { t: "workflow-started"; instanceId: string }
+  /** Activity surface snapshot (issue #157): watches + reminders as STATE, sent on every connect
+   *  (and after reminder changes) so a reloaded page is current without a REST sweep. */
+  | { t: "watch-snapshot"; watches: WatchView[]; reminders: WatchReminderView[] }
+  /** One watch changed (event routed / action applied). Page upserts by id. */
+  | { t: "watch"; watch: WatchView }
   | { t: "error"; error: string };
 
 /**
@@ -758,7 +863,7 @@ export interface WebNotice {
    *  its own (every one of those is a decision still waiting for an answer). */
   noticeId: string;
   /** Semantic kind, for the page's own choices (per-kind sound, and whether a click is expected). */
-  kind: "agent_running" | "approval" | "agent_done" | "error";
+  kind: "agent_running" | "approval" | "agent_done" | "error" | "watch_attention" | "watch_reminder";
   /** What happened (short — the line the OS draws first). */
   title: string;
   /** `<会话名> · <detail>`, the same shape the phone's cards use. */

@@ -52,6 +52,8 @@ const doc = {
       next_run_at: "2026-11-06T06:00:00+08:00", last_run_at: "2026-11-05T06:00:00+08:00", last_status: "ok",
       no_agent: true, script: "daily_download.sh", deliver: "local",
       created_at: "2026-09-01T00:00:00+08:00", prompt: "跑一下每日数据",
+      monitor_script: "check.sh", monitor_state: { last_hash: "abc123", runs: 9 },
+      last_run_silent: true, last_failure: { at: "2026-11-04T06:00:00+08:00", detail: "boom" },
     },
     {
       id: "bad000000000", name: "暂停的",
@@ -75,6 +77,10 @@ check("scheduleDisplay 优先用顶层文本", daily?.scheduleDisplay === "0 6 *
 check("repeat 摊成 {times:null, completed:88}", daily?.repeat?.times === null && daily?.repeat?.completed === 88, JSON.stringify(daily?.repeat));
 check("noAgent / script / deliver 原样透出", daily?.noAgent === true && daily?.script === "daily_download.sh" && daily?.deliver === "local");
 check("state 用 Hermes 原值（不翻译）", daily?.state === "scheduled", String(daily?.state));
+check("monitor_script / last_run_silent 透出（issue #157）", daily?.monitorScript === "check.sh" && daily?.lastRunSilent === true,
+  JSON.stringify([daily?.monitorScript, daily?.lastRunSilent]));
+check("monitor_state 原样透出", (daily?.monitorState as { last_hash?: string } | null)?.last_hash === "abc123", JSON.stringify(daily?.monitorState));
+check("last_failure 透出", daily?.lastFailure?.detail === "boom", JSON.stringify(daily?.lastFailure));
 
 const paused = view.jobs.find((j) => j.id === "bad000000000");
 check("interval 调度取 display", paused?.scheduleDisplay === "every 30m" && paused?.schedule === "", JSON.stringify([paused?.schedule, paused?.scheduleDisplay]));

@@ -91,6 +91,13 @@ function toJob(raw: Record<string, unknown>): CronJob {
     failureStreak: asNum(raw.failure_streak),
     createdAt: asStr(raw.created_at),
     prompt: asStr(raw.prompt),
+    // monitor fields (issue #157): flattened verbatim so the panel can show what makes a tick silent.
+    monitorScript: asStr(raw.monitor_script),
+    monitorUrl: asStr(raw.monitor_url),
+    monitorState: raw.monitor_state ?? null,
+    lastRunSilent: raw.last_run_silent === true,
+    lastFailure: (raw.last_failure && typeof raw.last_failure === "object"
+      ? raw.last_failure as { at?: string | null; detail?: string | null } : null),
   };
 }
 
