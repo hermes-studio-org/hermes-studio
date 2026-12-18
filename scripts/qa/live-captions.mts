@@ -24,6 +24,28 @@ function collect() {
     JSON.stringify(out));
 }
 
+// 1b. #154 — 定稿落库的文本必须保住换行：清洗只用来判断「有没有实词」，不改写内容。
+{
+  const { out, cap } = collect();
+  const multi = "好，一个一个对。\n\n**第一件：检索注入** 被动接口，你调它才返回。\n\n**第二件：结束自动留存** 用户不用手动点保存。\n\n结论：前六件是胶水。";
+  cap.voiceSaid({ text: multi, item: "r-multi", startMs: 100, endMs: 200 });
+  cap.flush();
+  const filed = out.find((o) => o.text.includes("结论"));
+  check("#154 定稿行保住段落换行（LF 数 > 0，不再被压成空格）", Boolean(filed) && (filed!.text.match(/\n/g) ?? []).length >= 3,
+    JSON.stringify(filed?.text?.match(/\n/g)?.length));
+  check("#154 换行前后内容一字不改（流式看得见什么，落库就是什么）",
+    Boolean(filed) && filed!.text.replace(/\n/g, "") === multi.replace(/\n/g, ""), filed?.text?.slice(0, 80));
+  check("#154 行尾空白清掉、段首不缩进", Boolean(filed) && !/[ \t]\n/.test(filed!.text) && !/^\n/.test(filed!.text));
+}
+{
+  // 过滤语义不变：纯标点/无实词的行照旧不落库（probe 仍用压平后的文本判断）
+  const { out, cap } = collect();
+  cap.voiceSaid({ text: "……\n\n———\n", item: "r-punct", startMs: 100, endMs: 200 });
+  cap.userSaid({ text: "嗯。", item: "u-back", startMs: 50, endMs: 60 });
+  cap.flush();
+  check("#154 无实词的行仍然不落库（过滤没被放宽）", out.every((o) => /[\p{L}\p{N}]/u.test(o.text)), JSON.stringify(out));
+}
+
 // 2. relayed read-out (Hermes answer already in chat) is never filed.
 {
   const { out, cap } = collect();

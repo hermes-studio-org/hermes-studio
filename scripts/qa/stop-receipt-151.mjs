@@ -5,6 +5,7 @@
 //   stop --close（关进程）仍走原「目标会话已关闭」回执，不是终止回推。
 //   node scripts/qa/stop-receipt-151.mjs
 import { execFileSync, spawn } from "node:child_process";
+import { pickDbFile, readPayloadRows, readRows } from "./lib/qa-db.mjs";
 import { createServer as createTcp } from "node:net";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -37,18 +38,14 @@ proc.stdout.on("data", (d) => { log += String(d); });
 proc.stderr.on("data", (d) => { log += String(d); });
 const stopServer = () => { try { process.kill(-proc.pid, "SIGTERM"); } catch { try { proc.kill("SIGTERM"); } catch { /* gone */ } } };
 process.on("exit", stopServer);
-const dbFile = () => {
-  for (const name of ["hermes-studio.sqlite", "agentslot.sqlite", "agentus.sqlite"]) {
-    const p = path.join(DATA, name);
-    if (existsSync(p)) return p;
-  }
-  throw new Error("no cockpit sqlite in isolated data dir");
-};
-const dbJson = (sql) => {
-  try {
-    const out = execFileSync("sqlite3", ["-json", dbFile(), sql], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    return JSON.parse(out || "[]");
-  } catch { return []; }
+// #153：读库走 `node:sqlite`（服务端同一范式，零外部二进制）。查询失败**抛**，不再被吞成「库里没有」；
+// 缺依赖这类真因会直接出现在输出里，而不是伪装成产品回归。
+let DB = "";
+const dbJson = (sql) => readRows(DB, sql);
+const dbPayload = (sql) => {
+  const { rows, bad } = readPayloadRows(DB, sql);
+  if (bad.length) check("the sqlite read did not hit an unparseable payload row", false, bad.join(" | "));
+  return rows;
 };
 let ws;
 try {
@@ -58,6 +55,8 @@ try {
     if (!up) await sleep(200);
   }
   if (!up) throw new Error(`server never came up:\n${log.slice(-1500)}`);
+  DB = pickDbFile(DATA);
+  console.log(`      db = ${DB}`);
   const token = readFileSync(path.join(DATA, "auth.token"), "utf8").trim();
   const api = async (p, init = {}) => {
     const r = await fetch(`${BASE}${p}`, {
@@ -107,10 +106,9 @@ try {
     while (Date.now() < until) { const v = await fn(); if (v) return v; await sleep(step); }
     return null;
   };
-  const termRows = (originId, brief) => dbJson(
+  const termRows = (originId, brief) => dbPayload(
     `select seq, payload from messages where session_id='${originId}' and kind='user' and payload like '%${brief}%' order by seq asc`,
-  ).map((r) => { try { return { seq: r.seq, payload: JSON.parse(r.payload) }; } catch { return null; } }).filter(Boolean)
-    .filter((r) => r.payload?.completion?.termination);
+  ).filter((r) => r.payload?.completion?.termination);
   const waitTerm = async (originId, brief, ms = 9000) =>
     waitFor(async () => { const rows = termRows(originId, brief); return rows.length ? rows[rows.length - 1] : null; }, ms, 200);
   const waitRunning = async (targetId) => {
@@ -132,9 +130,13 @@ try {
   const asA = identityOf(A.pid);
   check("fixture: dispatcher ready with cockpit identity", Boolean(asA.HERMES_STUDIO_COCKPIT_SESSION));
   const sendJob = (targetId, text) => cli(asA, ["session", "send", targetId, text, "--reply-on-done"]);
+  // #153：一个小节炸了不该让其余小节失去被验证的机会 —— 每节独立 try/catch，末尾汇总。
+  const section = async (name, fn) => {
+    try { await fn(); } catch (e) { fail += 1; console.log(`  FAIL ${name} aborted — ${(e)?.message ?? e}`); }
+  };
 
   // ---- 1. 用户（操作者）手动 stop：终止回推 + 唤醒 A + prompt 带一句 ----
-  {
+  await section("1 operator stop", async () => {
     const B = await mkSession("长活B1");
     const brief = "被用户手动停的长活";
     const sent = sendJob(B.id, `[hold:15000] ${brief}`);
@@ -144,8 +146,11 @@ try {
     check("1b operator stop succeeds (stopped:true)", stop.code === 0 && stop.doc?.data?.stopped === true,
       stop.stderr || JSON.stringify(stop.doc?.data));
     const hit = await waitTerm(A.id, brief);
+    // #153：前置没拿到就**如实报缺**并只跳过本节剩余断言 —— 否定式断言（「不该包含某文案」）
+    // 在没有回执时恒真，那是假绿，不是通过。
     check("1c dispatcher A receives a termination receipt", Boolean(hit), JSON.stringify(termRows(A.id, brief)));
-    const p = hit?.payload ?? {};
+    if (!hit) return;
+    const p = hit.payload;
     check("1d the prompt text says 被用户终止了 + 不要重新发起；等用户决定下一步。",
       String(p.text).includes("被用户终止了") && String(p.text).includes("不要重新发起；等用户决定下一步。"),
       String(p.text).slice(0, 160));
@@ -159,10 +164,10 @@ try {
     const woken = await waitFor(() => wokenAfter(A.id, hit.seq), 6000, 300);
     check("1i A was WOKEN (a new agent turn ran after the receipt)", Boolean(woken));
     await api(`/api/sessions/${B.id}`, { method: "DELETE" }).catch(() => {});
-  }
+  });
 
   // ---- 2. 别的会话 stop：被会话「标题」（短 id）终止了 ----
-  {
+  await section("2 session stop", async () => {
     const B = await mkSession("长活B2");
     const C = await mkSession("会话C151");
     const asC = identityOf(C.pid);
@@ -174,8 +179,9 @@ try {
     check("2b session C's stop succeeds", stop.code === 0 && stop.doc?.data?.stopped === true,
       stop.stderr || JSON.stringify(stop.doc?.data));
     const hit = await waitTerm(A.id, brief);
-    check("2c dispatcher A receives the termination receipt", Boolean(hit));
-    const p = hit?.payload ?? {};
+    check("2c dispatcher A receives the termination receipt", Boolean(hit), JSON.stringify(termRows(A.id, brief)));
+    if (!hit) return;
+    const p = hit.payload;
     const id8 = C.id.slice(0, 8);
     check("2d the prompt names the session: 被会话「会话C151」（<短id>）终止了",
       String(p.text).includes(`被会话「会话C151」（${id8}）终止了`), String(p.text).slice(0, 160));
@@ -188,10 +194,10 @@ try {
     check("2g A was woken for a session-terminated job too", Boolean(woken));
     await api(`/api/sessions/${B.id}`, { method: "DELETE" }).catch(() => {});
     await api(`/api/sessions/${C.id}`, { method: "DELETE" }).catch(() => {});
-  }
+  });
 
   // ---- 3. REST /api/sessions/:id/cancel：操作者身份 ----
-  {
+  await section("3 REST cancel", async () => {
     const B = await mkSession("长活B3");
     const brief = "REST cancel 停的长活";
     check("3a dispatch accepted", sendJob(B.id, `[hold:15000] ${brief}`).code === 0);
@@ -203,10 +209,10 @@ try {
       hit?.payload?.completion?.termination?.by?.kind === "user" && String(hit?.payload?.text).includes("被用户终止了"),
       JSON.stringify(hit?.payload?.completion?.termination?.by));
     await api(`/api/sessions/${B.id}`, { method: "DELETE" }).catch(() => {});
-  }
+  });
 
   // ---- 4. UI WS cancel：操作者身份 ----
-  {
+  await section("4 WS cancel", async () => {
     ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`, { headers: { authorization: `Bearer ${token}` } });
     await new Promise((res, rej) => { ws.on("open", res); ws.on("error", rej); });
     const B = await mkSession("长活B4");
@@ -220,23 +226,23 @@ try {
       JSON.stringify(hit?.payload?.completion?.termination?.by));
     ws.close();
     await api(`/api/sessions/${B.id}`, { method: "DELETE" }).catch(() => {});
-  }
+  });
 
   // ---- 5. stop --close 是关进程：保持原「目标会话被关闭了」完成回推，不是终止回推 ----
-  {
+  await section("5 stop --close", async () => {
     const B = await mkSession("关进程B5");
     const brief = "被关进程的长活";
     check("5a dispatch accepted", sendJob(B.id, `[hold:15000] ${brief}`).code === 0);
     await waitRunning(B.id);
     const stop = cli(opEnv, ["session", "stop", B.id, "--close"]);
     check("5b stop --close closes the slot", stop.code === 0 && stop.doc?.data?.closed === true, stop.stderr);
-    const row = await waitFor(async () => dbJson(
+    const row = await waitFor(async () => dbPayload(
       `select seq, payload from messages where session_id='${A.id}' and kind='user' and payload like '%${brief}%' order by seq desc limit 1`,
-    ).map((r) => { try { return JSON.parse(r.payload); } catch { return null; } }).find(Boolean), 9000, 200);
+    ).map((r) => r.payload).find(Boolean), 9000, 200);
     check("5c --close still delivers the old completion receipt (目标会话被关闭了), NOT a termination receipt",
       Boolean(row) && String(row.text).startsWith("【完成回推】") && String(row.text).includes("目标会话被关闭了")
         && !row.completion?.termination, String(row?.text).slice(0, 120));
-  }
+  });
 
   await api(`/api/sessions/${A.id}`, { method: "DELETE" }).catch(() => {});
 } catch (e) {

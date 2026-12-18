@@ -9,6 +9,7 @@
 // 自给自足：自己的 Hermes Studio（mock 后端，HERMES_STUDIO_AUTH=off）、临时数据目录、操作员的 Edge（CDP）。
 //   CDP=http://127.0.0.1:9223 node scripts/qa/speakable-sweep.mjs
 import { execFileSync, spawn } from "node:child_process";
+import { pickDbFile, readRows } from "./lib/qa-db.mjs";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -228,10 +229,10 @@ const saved = await api("/api/settings", { method: "PUT", body: JSON.stringify({
 check("the QA instance accepts a local voice endpoint", Boolean(saved?.baseUrl) && saved?.apiKeySet === true, JSON.stringify(saved).slice(0, 120));
 
 // `key` 是库里那条消息的 block_key（浏览器用的是同一个值）；名单 API 不带它，所以直接问库。
-const key = execFileSync("sqlite3", [
-  path.join(dataDir, "hermes-studio.sqlite"),
+// #153：不再 shell out 到外部 sqlite3 CLI —— 用 node:sqlite（服务端同一范式，零外部依赖）。
+const key = String(readRows(pickDbFile(dataDir),
   `select block_key from messages where session_id='${sid}' and kind='agent' order by seq desc limit 1;`,
-], { encoding: "utf8" }).trim();
+)[0]?.block_key ?? "").trim();
 check("we found the message key the browser will ask with", /^agent:/.test(key), key);
 const fullRes = await api(`/api/sessions/${sid}/speech-summary`, { method: "POST", body: JSON.stringify({ key, mode: "full" }) });
 const body = captured ? JSON.parse(captured) : null;

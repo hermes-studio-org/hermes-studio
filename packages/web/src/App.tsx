@@ -3600,13 +3600,17 @@ function Bubble({ m, sid, backend, last, busy, live, base }: { m: MsgView; sid: 
     case "meta":
       return <div className="msg meta"><div className="bubble">{m.text}</div></div>;
     case "voice": {
+      // #155：助手语音行与普通 agent 行**共用同一套 Markdown 渲染**（同一屏里裸文本 vs 有格式，
+      // 用户只会当成 bug）。用户原话仍走纯文本——口述内容没有 Markdown，也不该把用户说的星号当格式。
+      // `[emo:xxx]` 是控制信号不是内容，这里与 agent 分支一样剥一次（#147 的口径）。
       const isUser = m.role === "user";
+      const shown = stripEmoTags(m.text);
       return (
         <div className={`msg ${isUser ? "user" : "agent"} voice-call-msg`}>
           <div className="role">🎙 实时通话 · {isUser ? "你" : "助手"}</div>
           <div className="bubble">
-            {m.text}
-            {m.at ? <div className="bubble-actions"><span className="msg-at" title={stamp(m.at)}>{messageTime(m.at)}</span><CopyButton text={m.text} what="这条语音文字" /></div> : null}
+            {isUser ? shown : <Markdown text={shown} base={base} />}
+            {m.at ? <div className="bubble-actions"><span className="msg-at" title={stamp(m.at)}>{messageTime(m.at)}</span><CopyButton text={shown} what="这条语音文字" /></div> : null}
           </div>
         </div>
       );
