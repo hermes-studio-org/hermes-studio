@@ -15,6 +15,8 @@ import type {
   StatusNoteItem,
   StoredMessage,
   TurnTrace,
+  WatchReminderView,
+  WatchView,
 } from "../../shared/src/index";
 import { blockKeyOf, foldTextRow, reindexBlocks } from "./transcript";
 import { changesOfTool, type ToolChange } from "./changes";
@@ -417,6 +419,9 @@ export interface StoreSnapshot {
    *  another session (transient), plus the ones they marked by hand (persisted). The union, because
    *  the rail draws one dot and the operator only has one question — 「这条我看过了吗」. */
   unread: ReadonlySet<string>;
+  /** Activity surface (issue #157): watches + reminders as state, pushed by `watch-snapshot`. */
+  watches: WatchView[];
+  reminders: WatchReminderView[];
   version: number;
 }
 
@@ -571,6 +576,8 @@ export class Cockpit {
   /** The pending coalesced publish (see bump) — one per frame at most. */
   #frame: number | null = null;
   #snapshot: StoreSnapshot;
+  #watches: WatchView[] = [];
+  #reminders: WatchReminderView[] = [];
 
   /** Remember which slot the operator was in, so a reload (or a phone waking up)
    *  lands back where they were instead of the oldest session (QA#7). */
@@ -742,6 +749,19 @@ export class Cockpit {
   /** Ask the server who we are. Called once at boot: the answer decides whether
    *  we render the cockpit or the login view (and whether opening a WS is even
    *  worth it — an unauthenticated upgrade is refused with 401). */
+  /** Pull the Activity snapshot over REST (the WS `watch-snapshot` frame is the normal path; this
+   *  is the panel's explicit refresh, and a fallback if the frame was missed). */
+  async refreshWatches(): Promise<void> {
+    try {
+      const res = await fetch("/api/watches", { credentials: "same-origin" });
+      if (!res.ok) return;
+      const body = (await res.json()) as { watches?: WatchView[]; reminders?: WatchReminderView[] };
+      if (Array.isArray(body.watches)) this.#watches = [...body.watches].sort((a, b) => b.updatedAt - a.updatedAt);
+      if (Array.isArray(body.reminders)) this.#reminders = body.reminders;
+      this.bump();
+    } catch { /* keep the last snapshot */ }
+  }
+
   async checkAuth(): Promise<void> {
     try {
       const info = await this.#req<AuthInfo>("/api/auth/me", undefined, { retry: false, timeoutMs: 8000 });
@@ -900,6 +920,8 @@ export class Cockpit {
       // The rail draws ONE dot, so it asks one question: the union of 「a turn finished elsewhere」 and
       // 「I said I still have to decide」. Both sets are tiny, so the union is built per snapshot.
       unread: new Set([...this.#unread, ...this.#manualUnread]),
+      watches: this.#watches,
+      reminders: this.#reminders,
       version: this.#version,
     };
   }
@@ -2735,6 +2757,17 @@ export class Cockpit {
         // 同一轮还在跑。
         this.#settleQueue(e.sessionId);
         this.#confirmSent(e.sessionId, e.pid);
+        break;
+      }
+      case "watch-snapshot": {
+        this.#watches = [...e.watches].sort((a, b) => b.updatedAt - a.updatedAt);
+        this.#reminders = e.reminders;
+        break;
+      }
+      case "watch": {
+        const next = this.#watches.filter((w) => w.id !== e.watch.id);
+        next.push(e.watch);
+        this.#watches = next.sort((a, b) => b.updatedAt - a.updatedAt);
         break;
       }
       case "workflow-started": {

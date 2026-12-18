@@ -19,7 +19,7 @@ import "../../shared/src/env-alias.mjs"; // env-alias: mirror legacy AGENTUS_* -
 // masked value round-trips as null and keeps the stored secret.
 import fs from "node:fs";
 import path from "node:path";
-import type { BackendId } from "../../shared/src/index.js";
+import type { BackendId, ProactivitySettings } from "../../shared/src/index.js";
 import type { Store } from "./store/store.js";
 
 /** A word the operator corrected after dictation. Stored separately from the fixed list so
@@ -196,6 +196,48 @@ export const CALL_DEFAULT: CallSettings = {
 };
 
 export const INTERRUPT_MODES: InterruptMode[] = ["button", "live"];
+
+/** Proactivity (issue #157): one global switch + quiet-hours window. Per-watch `chatDigest` is
+ *  the only per-object knob; there is deliberately no 4-level matrix. */
+export const PROACTIVITY_DEFAULT: ProactivitySettings = {
+  enabled: true,
+  quietHours: { enabled: false, start: "22:00", end: "08:00" },
+};
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+function pickProactivity(raw: unknown): ProactivitySettings {
+  const out: ProactivitySettings = {
+    enabled: PROACTIVITY_DEFAULT.enabled,
+    quietHours: { ...PROACTIVITY_DEFAULT.quietHours },
+  };
+  if (!raw || typeof raw !== "object") return out;
+  const o = raw as Record<string, unknown>;
+  if (typeof o.enabled === "boolean") out.enabled = o.enabled;
+  const qh = o.quietHours;
+  if (qh && typeof qh === "object") {
+    const q = qh as Record<string, unknown>;
+    if (typeof q.enabled === "boolean") out.quietHours.enabled = q.enabled;
+    if (typeof q.start === "string" && HHMM.test(q.start)) out.quietHours.start = q.start;
+    if (typeof q.end === "string" && HHMM.test(q.end)) out.quietHours.end = q.end;
+  }
+  return out;
+}
+
+export function saveProactivity(patch: Record<string, unknown>): Settings {
+  const next = pickProactivity({ ...cache.proactivity, ...patch, ...(patch.quietHours && typeof patch.quietHours === "object"
+    ? { quietHours: { ...cache.proactivity.quietHours, ...(patch.quietHours as Record<string, unknown>) } } : {}) });
+  // Reject explicitly invalid time strings instead of silently keeping the old value.
+  const qh = patch.quietHours;
+  if (qh && typeof qh === "object") {
+    for (const k of ["start", "end"] as const) {
+      const v = (qh as Record<string, unknown>)[k];
+      if (v !== undefined && (typeof v !== "string" || !HHMM.test(v))) throw new Error(`invalid quietHours.${k}: expected HH:MM`);
+    }
+  }
+  cache = { ...cache, proactivity: next, updatedAt: Date.now() };
+  persist();
+  return cache;
+}
 
 /** How the cockpit treats AGENT PROCESSES — as opposed to what a conversation contains. AionUi
  *  ships the same knob in 设置 → 系统 as 「Agent 空闲超时（分钟）」 (default 5, 1–60, step 5) with the
@@ -476,6 +518,7 @@ export interface Settings {
   agent: AgentSettings;
   observer: ObserverSettings;
   summary: SummarySettings;
+  proactivity: ProactivitySettings;
   /** 模型使用计数（#62-1）：key = `<backend>|<provider>|<modelId>`，value = 成功切换的次数。
    *  放 server 而不是前端 localStorage —— 排序要跨会话、跨设备一致，且所有切换入口都收敛
    *  在 server 的 setModel 上，记这一处就不漏。被 agent 拒的条目永不计数。 */
@@ -528,7 +571,9 @@ let legacyFile = "";
 let cache: Settings = {
   voice: { ...DEFAULTS }, theme: { ...THEME_DEFAULT }, call: { ...CALL_DEFAULT },
   prefs: { ...PREFS_DEFAULT }, agent: { ...AGENT_DEFAULT },
-  observer: { ...OBSERVER_DEFAULT }, summary: { ...SUMMARY_DEFAULT }, modelUsage: {}, updatedAt: 0,
+  observer: { ...OBSERVER_DEFAULT }, summary: { ...SUMMARY_DEFAULT },
+  proactivity: { ...PROACTIVITY_DEFAULT, quietHours: { ...PROACTIVITY_DEFAULT.quietHours } },
+  modelUsage: {}, updatedAt: 0,
 };
 /** keys that came from env/.env (shown as "auto-detected" and used when settings are empty) */
 let envCreds: { apiKey: string; baseUrl: string; source: string } | null = null;
@@ -609,6 +654,7 @@ export function initSettings(dataDir: string, store: Store): Settings {
     agent: pickAgent(stored.agent),
     observer: pickObserver(stored.observer),
     summary: pickSummary(stored.summary),
+    proactivity: pickProactivity((stored as Partial<Settings>).proactivity),
     modelUsage: pickModelUsage((stored as Partial<Settings>).modelUsage),
     updatedAt: Number((stored as Settings).updatedAt ?? 0),
   };
@@ -823,6 +869,8 @@ export function publicSettings(): Record<string, unknown> {
     summaryCharsRange: SUMMARY_CHARS_RANGE,
     summaryTimeoutRange: SUMMARY_TIMEOUT_RANGE,
     summaryModelDefault: SUMMARY_MODEL_DEFAULT,
+    proactivity: cache.proactivity,
+    proactivityDefaults: PROACTIVITY_DEFAULT,
     // the defaults, so the UI can offer "reset to Bailian defaults"
     defaults: { ...DEFAULTS, apiKey: undefined, baseUrl: undefined },
     updatedAt: cache.updatedAt,
