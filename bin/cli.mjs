@@ -29,6 +29,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { resolveBrand } from "../packages/shared/src/brand.mjs";
 
 /** This package's root — `bin/` is one level down. Resolved from the FILE, never from cwd: the CLI is
  *  run from inside an agent's session, whose cwd is the operator's project. */
@@ -75,7 +76,11 @@ const SELF = ENV_SELF || FILE_IDENTITY?.session || "";
 /** A session identity is in hand (from either channel) — narrow scope, and NOT the operator. */
 const AGENT = Boolean(TOKEN && SELF);
 
-const USAGE = `hermes-studio — read the cockpit from inside a session, and (if the operator allowed it) talk to
+const brandForUsage = resolveBrand({
+  dataDir: process.env.HERMES_STUDIO_DATA?.trim() || path.join(process.env.HOME ?? "", ".hermes-studio"),
+  env: process.env,
+});
+const USAGE = `hermes-studio — ${brandForUsage.isDefault ? "" : `${brandForUsage.name}: `}read the cockpit from inside a session, and (if the operator allowed it) talk to
 another one
 
   hermes-studio session list [flags]        who you are + the sessions in scope that match
@@ -336,7 +341,7 @@ function headers(json = false) {
 function noIdentityMessage() {
   if (!IDENTITY_TRIED.length) {
     return "no cockpit to talk to: this process carries none of HERMES_SESSION_CHAT_ID / HERMES_SESSION_ID, "
-      + "so there is no session whose identity could be looked up. Run this from inside an Hermes Studio "
+      + "so there is no session whose identity could be looked up. Run this from inside a Studio "
       + "session, or from a shell with HERMES_STUDIO_DATA pointing at a cockpit whose auth.token you own.";
   }
   const first = IDENTITY_TRIED[0];
@@ -728,7 +733,7 @@ if (cmd === "capabilities") {
     }
     process.exit(0);
   }
-  process.stdout.write(`# Hermes Studio 官方 Main Bot 预设\n# 版本: ${data.version}\n# 日期: ${data.date}\n\n${data.preset}`);
+  process.stdout.write(`# Studio 官方 Main Bot 预设\n# 版本: ${data.version}\n# 日期: ${data.date}\n\n${data.preset}`);
   process.exit(0);
 } else if (cmd === "session") {
   const [verb, ...args] = rest;

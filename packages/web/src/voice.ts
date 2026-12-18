@@ -21,6 +21,7 @@ import type { ReadTarget, SpeakMode } from "./autoRead";
 import { stripEmoTags } from "./tusMood";
 import { createSpeakQueue } from "./speakQueue";
 import { toSpeakable, estimateSpeechSeconds, humanDuration, SPEAKABLE_RULES_VERSION, type SpeakableNotes } from "./speakable";
+import { BRAND } from "./studioBrand";
 
 // ---------------------------------------------------------------- preferences
 
@@ -1558,7 +1559,7 @@ export function micCaptureAvailable(): boolean {
  *  operator's report was exactly that error on a LAN page whose browser was fine. */
 export function micUnavailableMessage(): string {
   if (typeof window !== "undefined" && !window.isSecureContext) {
-    return "当前页面是明文 http，浏览器不允许网页录音。请改用 https 入口访问（在服务前放一层终结 TLS 的反代或隧道），或走本机 localhost；手机上也可以用 Hermes Studio app。";
+    return `当前页面是明文 http，浏览器不允许网页录音。请改用 https 入口访问（在服务前放一层终结 TLS 的反代或隧道），或走本机 localhost；手机上也可以用 ${BRAND.name} app。`;
   }
   return "this browser cannot record audio";
 }
@@ -2216,7 +2217,7 @@ class Dictation {
     }
     if (ctx.state !== "running") {
       this.#releaseCapture();
-      throw new Error(`浏览器的音频上下文没有启动（${ctx.state}）— 点一下页面再试一次，或改用 Hermes Studio app`);
+      throw new Error(`浏览器的音频上下文没有启动（${ctx.state}）— 点一下页面再试一次，或改用 ${BRAND.name} app`);
     }
     const src = ctx.createMediaStreamSource(mic);
     // ScriptProcessor is deprecated but universally available, which matters more here

@@ -134,7 +134,7 @@ check("精确等于 V3 → 升到新预设", readBrief() === MAIN_BOT_AGENTS_MD)
 
 // ---- ② CLI：main-bot preset / --diff ---------------------------------------------------
 const full = cli(["main-bot", "preset"]);
-const expectedFull = `# Hermes Studio 官方 Main Bot 预设\n# 版本: ${MAIN_BOT_PRESET_VERSION}\n# 日期: ${MAIN_BOT_PRESET_DATE}\n\n${MAIN_BOT_AGENTS_MD}`;
+const expectedFull = `# Studio 官方 Main Bot 预设\n# 版本: ${MAIN_BOT_PRESET_VERSION}\n# 日期: ${MAIN_BOT_PRESET_DATE}\n\n${MAIN_BOT_AGENTS_MD}`;
 check("preset 输出全文且头部带版本号与日期", full.status === 0 && full.stdout === expectedFull,
   `rc=${full.status} head=${JSON.stringify(full.stdout.slice(0, 90))}`);
 

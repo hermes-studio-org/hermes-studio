@@ -19,6 +19,8 @@ import { networkInterfaces } from "node:os";
 import type { Duplex } from "node:stream";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { NotifyCenter } from "../packages/server/src/notify/center.js";
+import { setBrand } from "../packages/server/src/brand.js";
+import { resolveBrand } from "../packages/shared/src/brand.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..");
@@ -29,6 +31,9 @@ function arg(name: string, fallback: string): string {
 }
 
 const DATA_DIR = path.resolve(arg("data", path.join(REPO, "packages/server/.data-notify-testbed")));
+// Same brand resolution the real server does at boot, so the test bed's notification titles
+// match a white-labelled install (default brand → unchanged).
+setBrand(resolveBrand({ dataDir: DATA_DIR, env: process.env }));
 const PORT = Number(arg("port", String(process.env.HERMES_STUDIO_NOTIFY_PORT ?? 8790)));
 const TLS_PORT = Number(arg("tls-port", String(process.env.HERMES_STUDIO_NOTIFY_TLS_PORT ?? 8791)));
 const CERT = path.resolve(arg("cert", path.join(REPO, "packages/server/.data/tls/cert.pem")));

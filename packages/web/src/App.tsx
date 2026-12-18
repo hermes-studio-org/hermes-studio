@@ -20,6 +20,7 @@ import { CallMode } from "./CallMode";
 import { LiveCall } from "./LiveCall";
 import { loadServerTheme } from "./theme";
 import { BrandMark } from "./Brand";
+import { BRAND } from "./studioBrand";
 import { watchingNow } from "./presence";
 import { loadServerCallSettings, useCallSettings } from "./callSettings";
 import { WorkspacePicker } from "./WorkspacePicker";
@@ -484,8 +485,8 @@ function AuthScreen(): JSX.Element {
   return (
     <div className="auth-wrap">
       <form className="auth-card" onSubmit={submit}>
-        <div className="auth-logo"><BrandMark size={30} /> Hermes Studio</div>
-        <div className="auth-sub">keep your agents on the track</div>
+        <div className="auth-logo"><BrandMark size={30} /> {BRAND.name}</div>
+        <div className="auth-sub">{BRAND.tagline}</div>
         {splash ? (
           <div className="auth-note">正在检查登录状态…</div>
         ) : (
@@ -1636,8 +1637,8 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
     <aside className={`sidebar ${open ? "open" : ""} ${mode}`} style={{ "--rail-w": `${mode === "compact" ? 60 : railWidth}px` } as CSSProperties}>
       {railHandle}
       <header>
-        <span className="logo"><BrandMark size={24} /> Hermes Studio</span>
-        <span className="tagline">keep your agents on the track</span>
+        <span className="logo"><BrandMark size={24} /> {BRAND.name}</span>
+        <span className="tagline">{BRAND.tagline}</span>
         <button
           className={`icon-btn rail-gear ${settingsOpen ? "on" : ""}`}
           title="设置 — 后端、主题、语音识别、语音合成、热词"
@@ -2024,7 +2025,7 @@ function Main({ onMenu, settingsOpen, onCloseSettings, onLogout, onPermClick, pa
       <div className="main">
         <div className="chat-head">
           <button className="icon-btn menu-btn" onClick={onMenu} title="sessions" aria-label="sessions"><IconMenu /></button>
-          <span className="title">Hermes Studio</span>
+          <span className="title">{BRAND.name}</span>
         </div>
         <div className="empty">
           <div className="big"><BrandMark size={72} /></div>

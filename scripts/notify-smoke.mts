@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
+import { DEFAULT_BRAND } from "../packages/shared/src/brand.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, "..");
@@ -449,7 +450,7 @@ try {
   const shapeDone = framesBy("done:sess-shape")[0];
   const shapePerm = upserted("perm:req-shape");
   check("copy: the running card is a state, with the session name in the body",
-    shapeRun?.title === "Hermes Studio · 运行中" && String(shapeRun?.body ?? "").startsWith("sess-sha"),
+    shapeRun?.title === `${DEFAULT_BRAND.name} · 运行中` && String(shapeRun?.body ?? "").startsWith("sess-sha"),
     JSON.stringify({ title: shapeRun?.title, body: shapeRun?.body }));
   check("copy: the done card is 「已完成」 and its body is the name + the MEASURED turn time",
     shapeDone?.title === "已完成" && shapeDone?.body === "sess-sha · 用时 1m 12s",

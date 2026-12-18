@@ -145,6 +145,7 @@ layer never changes.
 | `HERMES_STUDIO_PORT` | `8788` | server port (never reads bare `PORT` — that name is polluted on shared hosts) |
 | `HERMES_STUDIO_DATA` | `~/.hermes-studio` | where state lives; see "Where your state lives" for the full order (`<repo>/packages/server/.data` on a checkout that already has one) |
 | `HERMES_STUDIO_TITLE` | `Hermes Studio` | this instance's own name: the browser tab title and the PWA/home-screen label. Set it when one person runs several cockpits (`HERMES_STUDIO_TITLE="Hermes Studio（pre-betabox）"`) |
+| `HERMES_STUDIO_BRAND` | unset | path to a white-label `brand.json` (name / shortName / description / tagline / themeColor / icons); `<DATA_DIR>/brand.json` is the same thing without the env var. Read once at boot — display layer only, no rebuild or reinstall; see [docs/branding.md](docs/branding.md) |
 | `HERMES_STUDIO_HERMES_CMD` | `hermes` | binary to spawn for the hermes backend |
 | `HERMES_STUDIO_QODER_CMD` | `~/.local/bin/qodercli` | ditto for qoder |
 | `HERMES_STUDIO_HERMES_HOME` | `~/.hermes` | default `HERMES_HOME` for a row that does not name one (the operator's own home) |

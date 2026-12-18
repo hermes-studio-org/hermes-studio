@@ -18,6 +18,7 @@ import { WebSocketServer, WebSocket } from "ws";
 import type { PermissionRequestView, PlanSnapshot, ServerEvent } from "../../../shared/src/index.js";
 import { DEFAULT_NOTIFY_RULES } from "./types.js";
 import { WebPushService } from "./webpush.js";
+import { getBrand } from "../brand.js";
 import type {
   ActionCallback,
   ActivityObject,
@@ -1099,7 +1100,7 @@ export class NotifyCenter {
       {
         schema: 1, op: "upsert", activityId: "probe:running", revision: 1, kind: "agent_running",
         priority: "low", ongoing: true, promotable: true,
-        title: "Hermes Studio · 运行中", body: "探针会话 · 第 1 步：读取代码",
+        title: `${getBrand().name} · 运行中`, body: "探针会话 · 第 1 步：读取代码",
         progress: { indeterminate: true },
         channel: { id: "agent_running", name: "任务运行中", importance: "low", sound: false },
         smallIcon: "hermes-studio", ...tapTarget(link), visibility: "public",
@@ -1107,7 +1108,7 @@ export class NotifyCenter {
       {
         schema: 1, op: "upsert", activityId: "probe:running", revision: 2, kind: "agent_running",
         priority: "low", ongoing: true, promotable: true,
-        title: "Hermes Studio · 运行中", body: "探针会话 · 第 2 步：运行测试（进度 60%）",
+        title: `${getBrand().name} · 运行中`, body: "探针会话 · 第 2 步：运行测试（进度 60%）",
         progress: { value: 0.6, segments: [{ length: 6, color: "#4f8" }, { length: 4, color: "#556" }] },
         channel: { id: "agent_running", name: "任务运行中", importance: "low", sound: false },
         smallIcon: "hermes-studio", ...tapTarget(link), visibility: "public",
@@ -1173,7 +1174,7 @@ export class NotifyCenter {
         const running: ActivityObject = {
           schema: 1, op: "upsert", activityId: `turn:${evt.sessionId}`, revision: this.nextRevision(`turn:${evt.sessionId}`),
           kind: "agent_running", priority: "low", ongoing: true, promotable: true,
-          title: "Hermes Studio · 运行中",
+          title: `${getBrand().name} · 运行中`,
           body: nameAndDetail(title(evt.sessionId), evt.trace?.model, evt.trace?.effort),
           progress: { indeterminate: true },
           channel: { id: "agent_running", name: "任务运行中", importance: "low", sound: false },
@@ -1181,7 +1182,7 @@ export class NotifyCenter {
         };
         this.notice({
           op: "upsert", noticeId: `turn:${evt.sessionId}`, kind: "agent_running",
-          // The browser card drops the `Hermes Studio ·` prefix the phone title carries: a browser already
+          // The browser card drops the `${brand} ·` prefix the phone title carries: a browser already
           // shows the origin and the icon, so the product's own name would spend the visible line.
           title: "运行中", body: running.body ?? "", open: link(evt.sessionId),
         }, "turnStart");
@@ -1255,7 +1256,7 @@ export class NotifyCenter {
         // repeating something the operator is looking at is the one thing this channel must not do.
         this.publish({
           schema: 1, op: "upsert", activityId: `error:${Date.now()}`, revision: 1, kind: "error",
-          priority: "high", ongoing: false, promotable: false, title: "Hermes Studio 报错",
+          priority: "high", ongoing: false, promotable: false, title: `${getBrand().name} 报错`,
           body: String(evt.error).slice(0, 160),
           channel: { id: "agent_error", name: "任务出错", importance: "high", sound: true },
           smallIcon: "hermes-studio", visibility: "private",

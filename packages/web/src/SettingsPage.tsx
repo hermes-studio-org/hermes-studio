@@ -10,6 +10,7 @@
 //     desktop do not have the same microphones or voices.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { IconArrowLeft, IconClose, IconMic, IconRefresh, IconSettings, IconStop, IconVolume } from "./Icons";
+import { BRAND } from "./studioBrand";
 import { pushTheme, useTheme, type ThemeConfig } from "./theme";
 import { AccountPanels, type AccountInfo } from "./Account";
 import { PLAN_GUIDANCE_VARIANTS } from "../../shared/src/index";
@@ -313,7 +314,7 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
    *  save payload, failed the `sk-…` shape check, and took the whole voice section down with it
    *  (one PUT, all-or-nothing) — which the operator experienced as 「点了保存没反应」. */
   const [keyEdit, setKeyEdit] = useState(false);
-  const [ttsText, setTtsText] = useState("Hermes Studio 语音合成自测：龙安欢音色。");
+  const [ttsText, setTtsText] = useState(`${BRAND.name} 语音合成自测：龙安欢音色。`);
   // account, sessions and login locks live in Account.tsx (their own endpoints, their own
   // loading); this page only carries the identity the 账号 card prints.
   const [acc, setAcc] = useState<AccountInfo | null>(null);
@@ -1103,7 +1104,7 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
           </p>
           <p className="set-hint">
             打开后，驾驶舱会在你那条消息的尾部追加一小段指引，告诉 agent 这个工具存在、多步任务应当用它发布并逐步更新、
-            以及懒加载时怎么检索到它。做法对齐 Hermes Studio 的<b>每回合注入</b> —— 它就是这么做到 agent 爱用的。
+            以及懒加载时怎么检索到它。做法对齐 {BRAND.name} 的<b>每回合注入</b> —— 它就是这么做到 agent 爱用的。
             <b>关掉后，prompt 里只有你自己打的那句话。</b>改完立刻对下一个回合生效，不用重启会话。
           </p>
           <div className="set-row">
@@ -1677,7 +1678,7 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
           <textarea
             className="set-textarea"
             rows={5}
-            placeholder={"Hermes Studio=5\nACP\nqodercli"}
+            placeholder={`${BRAND.name}=5\nACP\nqodercli`}
             value={draft?.hotwordsText ?? ""}
             onChange={(e) => field("hotwordsText", e.target.value)}
             spellCheck={false}

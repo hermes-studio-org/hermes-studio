@@ -52,11 +52,11 @@ export const AGENT_ENV_NAMES = [
 /** Where #106 publishes a session's identity; the resolver reads exactly this. */
 const IDENTITY_DIR = path.join(os.homedir(), ".hermes-studio", "cockpit");
 
-const PLUGIN_PY = `"""Hermes Studio: hand a session's cockpit identity to its own tool children.
+const PLUGIN_PY = `"""Studio: hand a session's cockpit identity to its own tool children.
 
 Registered through \`ctx.register_session_env\`, so Hermes resolves these names per session at
 spawn time and nothing outside that session ever sees them. The values come from the identity file
-Hermes Studio publishes at spawn/resume/turn start (#106) — no second credential store, and a
+Studio publishes at spawn/resume/turn start (#106) — no second credential store, and a
 session whose file is gone simply gets nothing.
 """
 
@@ -141,8 +141,8 @@ def register(ctx) -> None:
 
 const PLUGIN_YAML = `name: ${AGENT_ENV_PLUGIN_ID}
 version: 1.1.0
-description: "Hands a Hermes Studio session's cockpit identity and bundled skill root to its own session, so the agent can call the cockpit CLI and load the cockpit skill from a gateway-owned session."
-author: "Hermes Studio"
+description: "Hands a Studio session's cockpit identity and bundled skill root to its own session, so the agent can call the cockpit CLI and load the cockpit skill from a gateway-owned session."
+author: "Studio"
 `;
 
 export interface AgentEnvPluginResult {
@@ -293,7 +293,7 @@ export function installAgentEnvPlugin(
 export function ensureCliWrapper(cockpitBin: string): { written: boolean; reason?: string } {
   const target = path.join(os.homedir(), ".hermes-studio", "bin", "hermes-studio");
   const body = `#!/bin/sh
-# Written by Hermes Studio at boot; points at the tree this install runs from. Do not edit —
+# Written by Studio at boot; points at the tree this install runs from. Do not edit —
 # a restart rewrites it whenever the install moves. (#139)
 exec "${process.execPath}" "${cockpitBin}" "$@"
 `;

@@ -133,6 +133,8 @@ npm run hermes-studio               # the same CLI as `npx hermes-studio`, strai
 |---|---|---|
 | `HERMES_STUDIO_PORT` | `8788` | 服务端口（从不读取裸 `PORT` —— 这个名字在共享主机上被污染） |
 | `HERMES_STUDIO_DATA` | `~/.hermes-studio` | 状态所在；完整顺序见「状态放在哪」（已有数据的老 checkout 上是 `<repo>/packages/server/.data`） |
+| `HERMES_STUDIO_BRAND` | 未设置 | 白标 `brand.json` 的路径（name / shortName / description / tagline / themeColor / icons）；不设这个变量就把文件放 `<DATA_DIR>/brand.json`。启动时读一次 —— 只作用于展示层，不重建不重装；见 [docs/branding.zh-CN.md](docs/branding.zh-CN.md) |
+| `HERMES_STUDIO_TITLE` | `Hermes Studio` | 本实例自己的名字：tag 标题与 PWA 主屏标签；显式设置时优先于 `brand.json` 的 `name` |
 | `HERMES_STUDIO_HERMES_CMD` | `hermes` | hermes 后端要拉起的二进制 |
 | `HERMES_STUDIO_QODER_CMD` | `~/.local/bin/qodercli` | qoder 同上 |
 | `HERMES_STUDIO_HERMES_HOME` | `~/.hermes` | 未指定 home 的那一行所用的默认 `HERMES_HOME`（运维者自己的 home） |

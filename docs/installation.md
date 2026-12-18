@@ -318,6 +318,7 @@ HERMES_HOME=~/.hermes hermes plugins enable hermes-studio-cockpit
 | `HERMES_STUDIO_PORT` | `8788` | server port (never reads bare `PORT`) |
 | `HERMES_STUDIO_DATA` | `~/.hermes-studio` | where state lives; see [Data directory](#data-directory) |
 | `HERMES_STUDIO_TITLE` | `Hermes Studio` | this instance's own name — the tab title and the PWA label, so several cockpits on one machine are told apart |
+| `HERMES_STUDIO_BRAND` | unset | path to a white-label `brand.json` (or drop it at `<DATA_DIR>/brand.json`); changes the display name, tagline, theme colour and icons on the next boot — [branding.md](branding.md) |
 | `HERMES_STUDIO_HERMES_CMD` | `hermes` | binary to spawn for the hermes backend |
 | `HERMES_STUDIO_QODER_CMD` | `~/.local/bin/qodercli` | ditto for qoder |
 | `HERMES_STUDIO_HERMES_HOME` | `~/.hermes` | default `HERMES_HOME` for a row that does not name one |

@@ -72,15 +72,10 @@ import {
 import { isSessionStage } from "../../shared/src/index.js";
 import { relayEchoKey, voiceTurnId } from "./live-echo.js";
 import { wireSessions } from "./session-wire.js";
+import { resolveBrand, setBrand, getBrand } from "./brand.js";
 
 const PORT = Number(process.env.HERMES_STUDIO_PORT ?? 8788);
 
-// The INSTANCE's own name (issue #19). One person runs several cockpits — live, a pre-release box,
-// the one at home — and every tab plus every home-screen icon said "Hermes Studio", so the only way to
-// tell them apart was the domain. The name is not a build input: the HTML is already served
-// no-store and names the hashed bundle, so renaming it here costs nothing and needs no rebuild.
-// Unset keeps "Hermes Studio" byte for byte, so an install that never set it is unchanged.
-const TITLE = (process.env.HERMES_STUDIO_TITLE ?? "").trim() || "Hermes Studio";
 // Data + web build resolve against THIS FILE, not the shell's cwd: `scripts/start.sh`
 // launches from the repo root while the dev server runs from packages/server, and a
 // cwd-relative path would silently open a second database (the operator's slots would
@@ -129,6 +124,17 @@ const DATA_DIR_SOURCE = ENV_DATA_DIR
   : DATA_DIR === REPO_DATA_DIR
     ? "in-repo packages/server/.data"
     : migratedFromLegacy ? "migrated from ~/.agentus" : hasData(DEFAULT_DATA_DIR) ? "existing ~/.hermes-studio" : "default ~/.hermes-studio (created on this boot)";
+
+// ---- BRAND (display identity) ----------------------------------------------------------------
+// The INSTANCE's own name (issue #19) grew into the white-label layer: one record read from
+// HERMES_STUDIO_BRAND or <DATA_DIR>/brand.json, with HERMES_STUDIO_TITLE still a name shorthand.
+// It is resolved ONCE, here, because <DATA_DIR>/brand.json is a source and DATA_DIR is a boot fact.
+// Display only: HTML title, manifest, sw shell, icons, page chrome, notification and 401 wording.
+// Nothing that a CLI, path, env var, header, cookie, db file or agent/skill id depends on is
+// derived from it — the frozen list lives at the top of brand.ts. Unconfigured → isDefault, and
+// every surface below serves the built files byte for byte as before.
+const BRAND = resolveBrand({ dataDir: DATA_DIR, env: process.env });
+setBrand(BRAND);
 // WHICH CODE THIS PROCESS IS RUNNING — resolved once, at boot, on purpose.
 //
 // The live server has no watcher, so the only thing that decides "is this release live?" is what
@@ -157,17 +163,22 @@ const STUDIO_VERSION = (() => {
   } catch { return null; }
 })();
 const WEB_DIST = process.env.HERMES_STUDIO_WEB_DIST ?? path.resolve(HERE, "../../web/dist");
-// The Android companion artifact (/notify links to it, /agentus-companion.apk streams it).
-// First candidate is relative to THIS FILE (src → packages/server → packages → repo root,
-// i.e. a checkout that built the APK); a published install has no android/ tree, so the
-// data dir is the place to drop a downloaded artifact. Missing file is not fatal — the
-// routes answer 404 and the panel says 尚未构建.
+// The Android companion artifact (/notify links to it, /hermes-studio-companion.apk streams it;
+// the pre-rename path /agentus-companion.apk stays an alias so an old page or bookmark keeps
+// working). The canonical NAME is `hermes-studio-companion.apk` — what scripts/build-apk.sh
+// produces and what the notify panel advertises; a checkout that still holds the old
+// `agentus-companion.apk` file is picked up too. Missing file is not fatal — the routes answer
+// 404 and the panel says 尚未构建.
+const APK_NAME = "hermes-studio-companion.apk";
+const APK_LEGACY_NAME = "agentus-companion.apk";
 const APK_FILE = process.env.HERMES_STUDIO_APK
   ?? [
-    path.resolve(HERE, "../../../android/artifacts/agentus-companion.apk"),
-    path.join(DATA_DIR, "agentus-companion.apk"),
+    path.resolve(HERE, `../../../android/artifacts/${APK_NAME}`),
+    path.resolve(HERE, `../../../android/artifacts/${APK_LEGACY_NAME}`),
+    path.join(DATA_DIR, APK_NAME),
+    path.join(DATA_DIR, APK_LEGACY_NAME),
   ].find((p) => fs.existsSync(p))
-  ?? path.resolve(HERE, "../../../android/artifacts/agentus-companion.apk");
+  ?? path.resolve(HERE, `../../../android/artifacts/${APK_NAME}`);
 // The root CA this instance's HTTPS is signed by, served to logged-in operators so a phone can
 // trust the tunnel's self-signed cert once instead of tapping through a warning forever. Same
 // reasoning as the APK: an artifact you install on a device belongs behind the operator login, and
@@ -192,7 +203,8 @@ if (process.env.HERMES_STUDIO_PRINT_PATHS) {
   console.log(`[hermes-studio] web bundle    ${WEB_DIST}  (${has(path.join(WEB_DIST, "index.html"))})`);
   console.log(`[hermes-studio] companion apk ${APK_FILE}  (${has(APK_FILE)})`);
   console.log(`[hermes-studio] http port     ${PORT}`);
-  console.log(`[hermes-studio] instance name ${TITLE}`);
+  console.log(`[hermes-studio] brand         ${BRAND.name}  (${BRAND.source})`);
+  console.log(`[hermes-studio] instance name ${BRAND.name}`);
   process.exit(0);
 }
 
@@ -1021,31 +1033,64 @@ function send(res: ServerResponse, code: number, body: unknown): void {
   res.end(JSON.stringify(body));
 }
 
-/** Escape the one instance name that reaches HTML — an operator's `HERMES_STUDIO_TITLE` is not markup. */
+/** Escape the one instance name that reaches HTML — an operator's title/brand is not markup. */
 function htmlEscape(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-/** Put the instance name in the tab title. A body without a `<title>` is left alone rather than
- *  guessed at: a release that changes index.html will fail the sweep, not silently ship a title. */
-function withTitle(html: string): string {
-  if (TITLE === "Hermes Studio") return html; // never set → the built file is the answer, byte for byte
-  return html.replace(/<title>[^<]*<\/title>/i, `<title>${htmlEscape(TITLE)}</title>`);
+/** The brand record the SPA reads (`window.__STUDIO_BRAND__`) — display fields only, and `<` is
+ *  escaped so a brand name can never close the inline script. */
+function brandScript(): string {
+  const b = getBrand();
+  const json = JSON.stringify({
+    name: b.name, shortName: b.shortName, description: b.description,
+    tagline: b.tagline, themeColor: b.themeColor, version: b.version,
+  }).replace(/</g, "\\u003c");
+  return `<script>window.__STUDIO_BRAND__=${json};</script>`;
 }
 
-/** Put the instance name on the home screen. `name` is the install dialog and the launcher label in
- *  most launchers; `short_name` is what actually fits under the icon, and Android truncates it
- *  itself — inventing our own abbreviation produced names nobody chose. */
-function withManifestName(text: string): string {
-  if (TITLE === "Hermes Studio") return text;
+/** Brand the page shell: tab title + theme-colour meta + the inline brand record. A body without a
+ *  `<title>` is left alone rather than guessed at: a release that changes index.html will fail the
+ *  sweep, not silently ship a title. Default brand → the built file is the answer, byte for byte. */
+function applyBrandHtml(html: string): string {
+  const b = getBrand();
+  if (b.isDefault) return html;
+  let out = html.replace(/<title>[^<]*<\/title>/i, `<title>${htmlEscape(b.name)}</title>`);
+  out = out.replace(/(<meta name="theme-color" content=")[^"]*(")/i, `$1${htmlEscape(b.themeColor)}$2`);
+  return out.replace(/<\/head>/i, `${brandScript()}</head>`);
+}
+
+/** Put the brand on the home screen. `name` is the install dialog and the launcher label in most
+ *  launchers; `short_name` is what actually fits under the icon. Icon urls keep their paths (the
+ *  icon override layer answers the same urls) and carry `?v=` so a swapped icon busts the cache. */
+function applyBrandManifest(text: string): string {
+  const b = getBrand();
+  if (b.isDefault) return text;
   try {
     const j = JSON.parse(text) as Record<string, unknown>;
-    j.name = TITLE;
-    j.short_name = TITLE;
+    j.name = b.name;
+    j.short_name = b.shortName;
+    j.description = b.description;
+    j.theme_color = b.themeColor;
+    if (Array.isArray(j.icons)) {
+      j.icons = (j.icons as Array<Record<string, unknown>>).map((ic) =>
+        typeof ic?.src === "string" ? { ...ic, src: `${ic.src}${ic.src.includes("?") ? "&" : "?"}v=${b.version}` } : ic);
+    }
     return JSON.stringify(j, null, 2);
   } catch {
     return text; // an unparseable manifest is not worth failing a page load over
   }
+}
+
+/** The service worker is generated per request so its SHELL cache name carries the brand version:
+ *  swap an icon or the name and the browser installs a NEW shell cache; the old one (which holds the
+ *  previous art) is dropped on activate. Default brand → the built worker, byte for byte. */
+function applyBrandSw(text: string): string {
+  const b = getBrand();
+  if (b.isDefault) return text;
+  return text
+    .replace(/const SHELL = "[^"]*";/, `const SHELL = "hermes-studio-shell-${b.version}";`)
+    .replace(/"Hermes Studio"/g, JSON.stringify(b.name));
 }
 
 function serveStatic(req: IncomingMessage, res: ServerResponse): void {
@@ -1056,17 +1101,45 @@ function serveStatic(req: IncomingMessage, res: ServerResponse): void {
     return;
   }
   const url = new URL(req.url ?? "/", "http://x");
-  let file = path.join(WEB_DIST, url.pathname === "/" ? "index.html" : url.pathname);
-  if (!file.startsWith(WEB_DIST)) { res.writeHead(403); res.end(); return; }
-  if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(WEB_DIST, "index.html");
-  const ext = path.extname(file);
   const types: Record<string, string> = {
     ".html": "text/html", ".js": "text/javascript", ".css": "text/css",
     ".svg": "image/svg+xml", ".png": "image/png", ".webmanifest": "application/manifest+json",
     ".json": "application/json", ".ico": "image/x-icon",
   };
-  // The two bodies this server EDITS on the way out are the two that carry the instance's name
-  // (issue #19): the tab title lives in index.html, the home-screen label in the manifest. Every
+  // ---- brand icon override: the SAME /icons/<file> urls, answered from the brand icons dir when
+  // the file exists there (missing files fall back to the build). no-cache, because the content
+  // must change when the operator swaps an icon file — no rebuild, just a restart. ---------------
+  const brandIcons = getBrand().iconsDir;
+  if (brandIcons && url.pathname.startsWith("/icons/")) {
+    const name = path.basename(url.pathname);
+    const candidate = path.join(brandIcons, name);
+    if (name && candidate.startsWith(brandIcons + path.sep) && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      res.writeHead(200, {
+        "content-type": types[path.extname(candidate)] ?? "application/octet-stream",
+        "cache-control": "no-cache, must-revalidate",
+        "content-length": String(fs.statSync(candidate).size),
+      });
+      fs.createReadStream(candidate).pipe(res);
+      return;
+    }
+  }
+  // ---- the service worker (generated, so its shell cache name follows the brand) -------------
+  if (url.pathname === "/sw.js" && fs.existsSync(path.join(WEB_DIST, "sw.js"))) {
+    const body = applyBrandSw(fs.readFileSync(path.join(WEB_DIST, "sw.js"), "utf8"));
+    res.writeHead(200, {
+      "content-type": "text/javascript",
+      "cache-control": "no-cache, must-revalidate",
+      "content-length": String(Buffer.byteLength(body)),
+    });
+    res.end(body);
+    return;
+  }
+  let file = path.join(WEB_DIST, url.pathname === "/" ? "index.html" : url.pathname);
+  if (!file.startsWith(WEB_DIST)) { res.writeHead(403); res.end(); return; }
+  if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(WEB_DIST, "index.html");
+  const ext = path.extname(file);
+  // The bodies this server EDITS on the way out are the ones that carry the brand's name: the tab
+  // title + inline brand record live in index.html, the home-screen label in the manifest. Every
   // other file is streamed untouched — the hashed assets are immutable and must stay byte-exact.
   if (ext === ".html" || ext === ".webmanifest") {
     let body: string;
@@ -1075,13 +1148,13 @@ function serveStatic(req: IncomingMessage, res: ServerResponse): void {
     } catch {
       res.writeHead(500); res.end("web build unreadable"); return;
     }
-    if (ext === ".html") body = withTitle(body);
-    else body = withManifestName(body);
+    if (ext === ".html") body = applyBrandHtml(body);
+    else body = applyBrandManifest(body);
     res.writeHead(200, {
       "content-type": types[ext] ?? "text/plain",
       // Same rule as below: the HTML names the hashed bundle, so it must never be cached. The
-      // manifest carries the instance name, which an operator changes by restarting with a new
-      // HERMES_STUDIO_TITLE — a cached copy would keep the old label on the home screen for a year.
+      // manifest carries the brand name, which is changed by restarting with a new brand — a
+      // cached copy would keep the old label on the home screen for a year.
       "cache-control": "no-cache, must-revalidate",
       "content-length": String(Buffer.byteLength(body)),
     });
@@ -2065,7 +2138,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     // tunnel's own "auth_pass" does not necessarily gate HTTP (see auth.ts).
     if (!auth.verifyBasic(req.headers.authorization)) {
       res.writeHead(401, auth.basicChallenge());
-      return res.end("Hermes Studio: authentication required\n");
+      return res.end(`${getBrand().name}: authentication required\n`);
     }
 
     // ---- the root CA, behind the operator login too -------------------------------------
@@ -2177,18 +2250,18 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     // ---- the phone's onboarding page + the APK, both behind the operator login ----------
     // The pairing code lives on this page, so it is NOT public: an unauthenticated visitor is
     // sent to the login screen (the SPA at /) and comes back with a session cookie.
-    if (url.pathname === "/notify" || url.pathname === "/notify/" || url.pathname === "/agentus-companion.apk") {
+    if (url.pathname === "/notify" || url.pathname === "/notify/" || url.pathname === `/${APK_NAME}` || url.pathname === `/${APK_LEGACY_NAME}`) {
       const who = auth.authenticate(req.headers, url);
       if (!who) {
         res.writeHead(302, { location: "/" });
         return res.end("login required\n");
       }
-      if (url.pathname === "/agentus-companion.apk") {
+      if (url.pathname === `/${APK_NAME}` || url.pathname === `/${APK_LEGACY_NAME}`) {
         if (!fs.existsSync(APK_FILE)) return send(res, 404, { error: "no apk built yet" });
         res.writeHead(200, {
           "content-type": "application/vnd.android.package-archive",
           "content-length": String(fs.statSync(APK_FILE).size),
-          "content-disposition": 'attachment; filename="agentus-companion.apk"',
+          "content-disposition": `attachment; filename="${APK_NAME}"`,
           "cache-control": "no-store",
         });
         fs.createReadStream(APK_FILE).pipe(res);
@@ -2207,7 +2280,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
       return res.end(`<!doctype html><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Hermes Studio 手机通知</title>
+<title>${htmlEscape(getBrand().name)} 手机通知</title>
 <style>body{font:15px/1.6 -apple-system,system-ui,sans-serif;margin:24px auto;max-width:40em;padding:0 16px}
 code{background:#f2f2ef;padding:3px 7px;border-radius:5px;word-break:break-all;font-size:13px}
 button{font:inherit;padding:7px 12px;margin:4px 6px 4px 0;border-radius:8px;border:1px solid #ccc;background:#fff}
@@ -2215,7 +2288,7 @@ td{padding:3px 12px 3px 0;font-size:12px;font-family:ui-monospace,monospace}
 h1{font-size:20px} h3{font-size:15px;margin-top:28px} li{margin:6px 0}</style>
 <h1>手机通知（Android 伴侣）</h1>
 <ol>
-<li>装 App：<a href="/agentus-companion.apk">agentus-companion.apk</a> (${apkSize})<br>
+<li>装 App：<a href="/${APK_NAME}">${APK_NAME}</a> (${apkSize})<br>
     <small>手机浏览器会提示"安装未知应用"，允许一次即可。${fs.existsSync(apkPath) ? `<br>sha256 <code>${createHash("sha256").update(fs.readFileSync(apkPath)).digest("hex")}</code>` : ""}</small></li>
 <li>打开 App，把这一行粘进首屏（或直接填地址 ${origin} + 你的用户名密码）：<br>
     <code id="uri">${pairUri}</code>
@@ -2381,7 +2454,7 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
       // The label carries no path and no secret, which keeps this public endpoint harmless.
       return send(res, 200, {
         ok: true, ts: Date.now(), backends: store.listBackends().map((r) => r.id),
-        agentEnv: agentEnvHealth,
+        agentEnv: agentEnvHealth, brand: BRAND.name,
       });
     }
     // ---- backend registry (M6) --------------------------------------------------------------
@@ -3782,6 +3855,16 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
         return send(res, 200, { ok: true });
       }
     }
+    if (url.pathname === "/api/brand" && req.method === "GET") {
+      // Public on purpose (like /healthz and /api/version): display metadata only — the login
+      // page itself needs the name and tagline before anyone is signed in. No paths are exposed.
+      const b = getBrand();
+      return send(res, 200, {
+        name: b.name, shortName: b.shortName, description: b.description,
+        tagline: b.tagline, themeColor: b.themeColor, source: b.source,
+        default: b.isDefault, version: b.version,
+      });
+    }
     if (url.pathname === "/api/version" && req.method === "GET") {
       // Which bundle the server is serving RIGHT NOW. A page compares this with the script it
       // actually loaded: a WebView (the Android app) or a tab left open across a deploy keeps
@@ -3881,7 +3964,7 @@ const handleUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
   if (!auth.verifyBasic(req.headers.authorization)) {
     // Same outer lock as HTTP: browsers resend cached Basic credentials on the
     // handshake, so a logged-in browser passes; anything else gets nothing.
-    socket.write("HTTP/1.1 401 Unauthorized\r\nwww-authenticate: Basic realm=\"Hermes Studio\"\r\nconnection: close\r\ncontent-length: 0\r\n\r\n");
+    socket.write(`HTTP/1.1 401 Unauthorized\r\nwww-authenticate: ${auth.basicRealm()}\r\nconnection: close\r\ncontent-length: 0\r\n\r\n`);
     socket.destroy();
     return;
   }
@@ -4430,6 +4513,7 @@ httpServer.listen(PORT, "0.0.0.0", () => {
     + (DATA_DIR === REPO_DATA_DIR
       ? `\n[hermes-studio-server]   this install defaults to ${DEFAULT_DATA_DIR}; HERMES_STUDIO_DATA=${DEFAULT_DATA_DIR} moves it (a new dir starts with an empty session list)`
       : ""));
+  console.log(`[hermes-studio-server] brand: ${BRAND.name}  (${BRAND.source}${BRAND.isDefault ? ", default" : ""})`);
   // Auth state belongs in the boot log: "is this thing locked, and with which
   // password?" is the first question anyone asks when it is on a LAN.
   if (!authStatus.enabled) {

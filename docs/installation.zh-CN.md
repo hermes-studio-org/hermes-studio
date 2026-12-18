@@ -286,6 +286,8 @@ HERMES_HOME=~/.hermes hermes plugins enable hermes-studio-cockpit
 |---|---|---|
 | `HERMES_STUDIO_PORT` | `8788` | 服务端口（从不读裸 `PORT`） |
 | `HERMES_STUDIO_DATA` | `~/.hermes-studio` | 状态目录；见[数据目录](#数据目录) |
+| `HERMES_STUDIO_BRAND` | 未设置 | 白标 `brand.json` 的路径（或放 `<DATA_DIR>/brand.json`）；下次启动生效的展示名/标语/主题色/图标 —— [branding.zh-CN.md](branding.zh-CN.md) |
+| `HERMES_STUDIO_TITLE` | `Hermes Studio` | 本实例自己的名字（tag 标题与 PWA 标签）；显式设置时优先于 `brand.json` 的 `name` |
 | `HERMES_STUDIO_HERMES_CMD` | `hermes` | hermes 后端要拉起的可执行文件 |
 | `HERMES_STUDIO_QODER_CMD` | `~/.local/bin/qodercli` | qoder 后端同理 |
 | `HERMES_STUDIO_HERMES_HOME` | `~/.hermes` | 未在行里指定 home 时的默认 `HERMES_HOME` |

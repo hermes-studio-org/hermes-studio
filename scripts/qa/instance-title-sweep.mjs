@@ -10,6 +10,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import { DEFAULT_BRAND } from "../../packages/shared/src/brand.mjs";
 
 const REPO = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -66,8 +67,14 @@ const c = await start(WEIRD_PORT, weird);
 try {
   // ---- unset: the built file is served, unchanged ----
   const plainHtml = await get(PLAIN, "/");
-  check("no HERMES_STUDIO_TITLE → the tab still says Hermes Studio",
-    /<title>Hermes Studio<\/title>/i.test(plainHtml.body), (plainHtml.body.match(/<title>[^<]*<\/title>/i) ?? [""])[0]);
+  const defaultTitleRe = new RegExp(`<title>${DEFAULT_BRAND.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}<\\/title>`, "i");
+  check("no brand configured → the tab still carries the default brand name",
+    defaultTitleRe.test(plainHtml.body), (plainHtml.body.match(/<title>[^<]*<\/title>/i) ?? [""])[0]);
+  check("…and the default HTML is served exactly as built (no brand script injected)",
+    plainHtml.body === fs.readFileSync(path.join(REPO, "packages/web/dist/index.html"), "utf8"),
+    `${plainHtml.body.length} bytes`);
+  check("…and /api/brand reports the default brand",
+    await (await fetch(`http://127.0.0.1:${PLAIN}/api/brand`)).json().then((b) => b.name === DEFAULT_BRAND.name && b.default === true && b.source === "default").catch(() => false));
   // ---- named: both surfaces follow ----
   const namedHtml = await get(NAMED, "/");
   check("HERMES_STUDIO_TITLE → the tab title is the instance name",

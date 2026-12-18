@@ -1,7 +1,7 @@
 ---
 name: hermes-studio-cockpit
-description: "Use when you need to see other sessions in the Hermes Studio cockpit — their state, transcript, plan, approvals or settings — or to hand work to one of them, drive Agent工作流, manage ASR voice hotwords, create or manage a workspace (layout, code worktrees, stale worktree cleanup), or find where a Studio setting lives. Backend defaults and gateway restart are operator-only. Runs as a CLI; read this index before your first call."
-author: Hermes Studio
+description: "Use when you need to see other sessions in the Studio cockpit — their state, transcript, plan, approvals or settings — or to hand work to one of them, drive Agent工作流, manage ASR voice hotwords, create or manage a workspace (layout, code worktrees, stale worktree cleanup), or find where a Studio setting lives. Backend defaults and gateway restart are operator-only. Runs as a CLI; read this index before your first call."
+author: Studio
 license: MIT
 version: 1.6.0
 platforms: [macos, linux]
@@ -10,9 +10,9 @@ metadata:
     tags: [hermes-studio, cockpit, cli, cross-session, settings]
 ---
 
-# Hermes Studio cockpit
+# Studio cockpit
 
-You are running inside a Hermes Studio session. The cockpit CLI reads the operator's other
+You are running inside a Studio session. The cockpit CLI reads the operator's other
 sessions from the inside: read-only over sessions, plus a gated `send`, plus ASR hotwords.
 Backend configuration and gateway restart are operator actions.
 
@@ -22,7 +22,7 @@ This file is the index. Load a reference only when its topic is what you need.
 
 ```bash
 CLI="${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}"
-[ -x "$CLI" ] || { echo "no cockpit CLI at $CLI — are you inside a Hermes Studio session?"; exit 1; }
+[ -x "$CLI" ] || { echo "no cockpit CLI at $CLI — are you inside a Studio session?"; exit 1; }
 "$CLI" capabilities
 ```
 
@@ -32,7 +32,7 @@ empty, the fallback is `~/.hermes-studio/bin/hermes-studio`: a wrapper Studio wr
 execs the tree this install runs from. It is the same path on every install no matter where the
 package lives, which is why the docs are allowed to spell it.
 
-If **both** are empty you are not in a Hermes Studio session at all (plain terminal, cron, another
+If **both** are empty you are not in a Studio session at all (plain terminal, cron, another
 agent's sub-shell): this skill does not apply. Do not guess the port or assemble a token by hand —
 the cockpit issues them to the agents it spawns.
 

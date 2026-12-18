@@ -25,12 +25,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { homedir } from "node:os";
+import { resolveBrand } from "../packages/shared/src/brand.mjs";
 
 const PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SERVER = path.join(PKG_ROOT, "packages/server/src/index.ts");
 const require = createRequire(import.meta.url);
 
-const USAGE = `hermes-studio — multi-session web cockpit for ACP-speaking coding agents
+const USAGE = (brand) => `hermes-studio — ${brand.isDefault ? "" : `${brand.name}: `}multi-session web cockpit for ACP-speaking coding agents
 
 Usage
   hermes-studio [options]
@@ -122,6 +124,14 @@ if (CLIENT_NOUNS.has(process.argv[2])) {
   process.exit(code);
 }
 
+/** The help text's description sentence follows the brand when one is configured (data dir or
+ *  HERMES_STUDIO_BRAND); unconfigured → exactly the built-in sentence. Command prefixes never. */
+function usageText() {
+  const home = homedir();
+  const dataDir = opts.data ?? (process.env.HERMES_STUDIO_DATA?.trim() || path.join(home, ".hermes-studio"));
+  return USAGE(resolveBrand({ dataDir, env: process.env }));
+}
+
 const opts = { port: undefined, data: undefined, open: false, where: false };
 const argv = process.argv.slice(2);
 for (let i = 0; i < argv.length; i++) {
@@ -133,7 +143,7 @@ for (let i = 0; i < argv.length; i++) {
     if (next === undefined) fail(`${name} needs a value`);
     return next;
   };
-  if (a === "-h" || a === "--help") { process.stdout.write(USAGE); process.exit(0); }
+  if (a === "-h" || a === "--help") { process.stdout.write(usageText()); process.exit(0); }
   else if (a === "-v" || a === "--version") {
     console.log(require(path.join(PKG_ROOT, "package.json")).version);
     process.exit(0);

@@ -20,6 +20,7 @@ import "../../shared/src/env-alias.mjs"; // env-alias: mirror legacy AGENTUS_* -
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { getBrand } from "./brand.js";
 
 const COOKIE_NAME = "hermes_studio_session";
 // Legacy cookie name kept readable so an open browser session from before the rename is not
@@ -570,11 +571,12 @@ export function authenticate(
   return null;
 }
 
-/** `/api/auth/*` is reachable unauthenticated; the SPA shell and assets are public.
- *  `/api/version` too: it is one build hash, and the page that most needs it is the one whose
- *  session has already expired (a WebView left open for days) — the "this page is old code"
- *  banner must not depend on being logged in. */
-const PUBLIC_API = new Set(["/api/auth/login", "/api/auth/me", "/api/auth/logout", "/api/version"]);
+/** `/api/auth/*`, `/api/version` and `/api/brand` are reachable unauthenticated; the SPA shell and
+ *  assets are public. `/api/version`: it is one build hash, and the page that most needs it is the
+ *  one whose session has already expired (a WebView left open for days) — the "this page is old
+ *  code" banner must not depend on being logged in. `/api/brand`: display metadata only (the login
+ *  page shows the brand name before anyone is signed in). */
+const PUBLIC_API = new Set(["/api/auth/login", "/api/auth/me", "/api/auth/logout", "/api/version", "/api/brand"]);
 
 export function requiresAuth(pathname: string): boolean {
   if (!pathname.startsWith("/api/")) return false; // shell, assets, /healthz
@@ -694,10 +696,18 @@ function digest(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
+/** The `WWW-Authenticate` value for HTTP Basic. The realm is a display string (the browser shows it
+ *  in its password dialog), so it follows the brand; the scheme and charset are the wire contract.
+ *  Quotes/backslashes/newlines are dropped: a brand name is data, not header syntax. */
+export function basicRealm(): string {
+  const name = String(getBrand().name ?? "").replace(/["\\\r\n]/g, " ").trim();
+  return `Basic realm="${name}", charset="UTF-8"`;
+}
+
 /** 401 + the challenge. Without WWW-Authenticate a browser never asks. */
 export function basicChallenge(): Record<string, string> {
   return {
-    "www-authenticate": 'Basic realm="Hermes Studio", charset="UTF-8"',
+    "www-authenticate": basicRealm(),
     "content-type": "text/plain; charset=utf-8",
   };
 }
