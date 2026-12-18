@@ -281,6 +281,14 @@ export type StopOutcome = { status: "stopped" | "stopping" | "nothing_running" |
  *  one is never replayed from a stored snapshot. */
 const EDIT_APPROVAL_POLICY_CONFIG_ID = "edit_approval_policy";
 
+/** The agent's config option that mirrors its model picker (`models.currentModelId`). Model
+ *  switches have their own channel — `session/set_model` on a live slot, `pendingModelId` on a cold
+ *  one — and the agent persists the pick itself (Hermes owns the session policy). A stored snapshot
+ *  of this option is only the last list the cockpit rendered: a live switch never refreshed it, so
+ *  replaying it on resume silently put the OLD model back on the next cold wake. One channel owns
+ *  the model too, so this option is never taken from, nor replayed out of, the stored snapshot. */
+const MODEL_CONFIG_ID = "model";
+
 /** The agent's name for "this session's FIFO is blocked by a turn the last restart lost"
  *  (`session_admissions.status = 'unknown'`). It is a DECISION, not a timing artefact: the only
  *  thing that clears it is acknowledging the lost turn (`session/prompt` `/discard <admission>`,
@@ -2407,7 +2415,7 @@ export class SessionManager {
       // reset thinking depth on every resume while the rail still showed the old choice.
       const storedPicks = new Map(
         ((row.configOptions ?? []) as ConfigOptionView[])
-          .filter((o) => o?.id && o.currentValue)
+          .filter((o) => o?.id && o.currentValue && o.id !== MODEL_CONFIG_ID)
           .map((o) => [o.id, o.currentValue]),
       );
       if (loaded?.modes) live.info.modes = loaded.modes;
@@ -2470,6 +2478,10 @@ export class SessionManager {
         // `b73f1467` came back with `mode_id=dont_ask` in the row and `currentValue:"ask"` here, and the
         // next resume replayed the stale `ask` over it (#234).
         if (cfg?.id === EDIT_APPROVAL_POLICY_CONFIG_ID) continue;
+        // "the model is its own channel" too: `setModel` / `#replayPendingModel` speak
+        // `session/set_model`; `session/set_config_option("model")` routes to the same mutation on
+        // Hermes, so replaying a stale snapshot here undid a live switch on the next cold resume.
+        if (cfg?.id === MODEL_CONFIG_ID) continue;
         // "" is a legitimate "unset / follow default" — replaying it can be rejected as an
         // invalid option value, so only re-apply real picks.
         if (cfg?.id && cfg.currentValue) {
@@ -4221,6 +4233,20 @@ export class SessionManager {
         });
       }
     }
+    // A model change that arrives through the generic config-option path (a CLI / caller that
+    // speaks `set_config_option` instead of `session/set_model`) must move `models.currentModelId`
+    // and the cached handshake with it — otherwise the picker/toolbar and the runtime disagree in
+    // the opposite direction: the same twin state `setModel` now keeps in step.
+    if (configId === MODEL_CONFIG_ID && !rejected && s.info.models) {
+      s.info.models = { ...s.info.models, currentModelId: actual };
+      this.#store.recordHandshakeModels(s.info.backend, {
+        currentModelId: actual,
+        available: (s.info.models.availableModels ?? []).map((m) => m.modelId).filter(Boolean),
+        ...modelNameMaps(s.info.models.availableModels),
+      });
+      s.info.pendingModelId = null;
+      this.#store.setPendingModel(sessionId, null);
+    }
     // #112: a window pick that actually landed becomes the model's remembered window (and is
     // written back to the agent config), so the NEXT session with this model starts there. Only a
     // real, accepted operator pick counts — not the cockpit's internal call-time lowering, and not
@@ -5877,6 +5903,17 @@ export class SessionManager {
         if (!merged.some((m) => m.modelId === id)) merged.push({ modelId: id, name: null, description: null });
       }
       s.info.models = { ...s.info.models, currentModelId: replied.models?.currentModelId ?? modelId, availableModels: merged };
+    }
+    // Keep the model config option in step with the switch: the ACP reply carries `models`, not a
+    // rebuilt `configOptions` (Hermes answers `SetSessionModelResponse()`), so a live switch used to
+    // leave `configOptions[model].currentValue` on the pre-switch model in the row. That snapshot is
+    // what a later resume trusted (and what the session view/cold row displayed): read back the same
+    // current id here instead of letting the two sources disagree.
+    if (s.info.configOptions?.length) {
+      const currentModel = s.info.models?.currentModelId ?? modelId;
+      s.info.configOptions = s.info.configOptions.map((o) => (
+        o.id === MODEL_CONFIG_ID ? { ...o, currentValue: currentModel } : o
+      ));
     }
     // #72：缓存握手是"上一次真启动"的快照，新建会话对话框只读它 —— 换了模型却不改它，对话框会一直
     // 显示（并且把）切换前的那个 id 当中文默认值。活会话手里有完整清单，顺手把两份都刷新。

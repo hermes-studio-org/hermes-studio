@@ -223,7 +223,34 @@ const reasoningLevels = STALE_THINK
   ? [{ value: "none", name: "None" }, { value: "low", name: "Low" }]
   : [{ value: "low", name: "Low" }, { value: "medium", name: "Medium" }, { value: "high", name: "High" }];
 
+// MOCK_MODEL_OPTION=1: advertise the model picker as a `model` config option too, shape for shape
+// with Hermes (`gateway_session_meta.config_options`) — there `session/set_config_option("model")`
+// delegates to `set_session_model`. Without this row the cockpit's stored-snapshot replay of the
+// model is invisible offline.
+const MODEL_OPTION = process.env.MOCK_MODEL_OPTION === "1";
+// MOCK_MODEL_STATE_FILE=<path>: keep each session's chosen model across agent processes, the way
+// Hermes keeps it in the owner's session policy (a resume re-announces the model the operator
+// switched to, not a default). The in-memory `sessions` map dies with the process.
+const MODEL_STATE_FILE = process.env.MOCK_MODEL_STATE_FILE || "";
+const readModelState = () => {
+  if (!MODEL_STATE_FILE) return {};
+  try { return JSON.parse(fs.readFileSync(MODEL_STATE_FILE, "utf8")) || {}; } catch { return {}; }
+};
+const persistModel = (sessionId, model) => {
+  if (!MODEL_STATE_FILE || !model) return;
+  try {
+    const all = readModelState();
+    all[sessionId] = model;
+    fs.writeFileSync(MODEL_STATE_FILE, JSON.stringify(all));
+  } catch { /* QA only */ }
+};
+
 const configOptionsFor = (config) => [
+  ...(MODEL_OPTION ? [{
+    id: "model", name: "Model", type: "select", category: "model",
+    currentValue: config.model || "mock:fast",
+    options: MODELS.map((m) => ({ value: m.modelId, name: m.name })),
+  }] : []),
   // `category` is ACP's placement hint (the cockpit uses it to give a knob its own
   // button). Real backends may omit it — the UI falls back to the id — but the mock
   // advertises it so the placement path is exercised offline.
@@ -390,7 +417,10 @@ const agent = () => ({
           }
         } catch { /* no frozen policy recorded for this id */ }
       }
-      sessions.set(sessionId, { cwd, cancelled: false, currentModeId: "default", config: {}, used: 0, restored: true, history: [], mcp: frozen });
+      sessions.set(sessionId, { cwd, cancelled: false, currentModeId: "default", config: (() => {
+        const model = readModelState()[sessionId];
+        return model ? { model } : {};
+      })(), used: 0, restored: true, history: [], mcp: frozen });
       process.stderr.write(`[mock-agent] loadSession ${sessionId} -> restored (not in memory)\n`);
     }
     if (sessions.has(sessionId)) {
@@ -457,6 +487,7 @@ const agent = () => ({
     if (REJECTED.has(modelId)) throw RequestError.invalidParams({ details: rejectDetails(modelId) });
     if (!MODELS.some((m) => m.modelId === modelId)) throw new Error(`unknown model: ${modelId}`);
     s.config = { ...(s.config || {}), model: modelId };
+    persistModel(sessionId, modelId);
     return { models: modelsFor(s.config) };
   },
 
@@ -493,6 +524,16 @@ const agent = () => ({
     // this file to prove it.
     if (process.env.MOCK_CONFIG_LOG) {
       try { fs.appendFileSync(process.env.MOCK_CONFIG_LOG, `${configId}=${value}\n`); } catch { /* QA only */ }
+    }
+    // Hermes routes the model select through the same owner mutation as `session/set_model`
+    // (`gateway_server.set_config_option`); mirror that so a stale replay really switches the model.
+    if (configId === "model" && MODEL_OPTION) {
+      const modelId = String(value);
+      if (REJECTED.has(modelId)) throw RequestError.invalidParams({ details: rejectDetails(modelId) });
+      if (!MODELS.some((m) => m.modelId === modelId)) throw new Error(`unknown model: ${modelId}`);
+      s.config = { ...(s.config || {}), model: modelId };
+      persistModel(sessionId, modelId);
+      return { configOptions: configOptionsFor(s.config || {}) };
     }
     // Shape for shape with the real adapter: the response carries the session's WHOLE rebuilt
     // option list (not just the one that changed), and a value the option does not offer comes
@@ -1573,7 +1614,10 @@ const stdinFilter = new Transform({
         const target = sessions.get(params.sessionId);
         const gone = REJECTED.has(params.modelId);
         const ok = Boolean(target) && !gone && MODELS.some((m) => m.modelId === params.modelId);
-        if (ok) target.config = { ...(target.config || {}), model: params.modelId };
+        if (ok) {
+          target.config = { ...(target.config || {}), model: params.modelId };
+          persistModel(params.sessionId, params.modelId);
+        }
         // A refusal carries the reason in `data.details`, exactly like hermes does — the
         // cockpit must be able to show the sentence, not just the protocol title.
         const reply = ok
