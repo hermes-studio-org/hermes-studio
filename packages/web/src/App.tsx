@@ -24,6 +24,7 @@ import { BrandMark } from "./Brand";
 import { BRAND } from "./studioBrand";
 import { watchingNow } from "./presence";
 import { loadServerCallSettings, useCallSettings } from "./callSettings";
+import { loadServerMicSettings } from "./micSettings";
 import { WorkspacePicker } from "./WorkspacePicker";
 import { WorkspaceButton } from "./WorkspaceButton";
 import { ToolPanel, readFlag, writeFlag } from "./ToolPanel";
@@ -221,6 +222,7 @@ export function App(): JSX.Element {
     if (snap.auth !== "in") return;
     void loadServerTheme();
     void loadServerCallSettings();   // the call panel's knobs live on the server too
+    void loadServerMicSettings();    // unified mic/capture settings shared by every voice entry
     void loadServerVoicePrefs();     // read-aloud / voice / recogniser: shared across devices
   }, [snap.auth]);
 

@@ -18,6 +18,7 @@ import { NotifySettings } from "./NotifySettings";
 import { TrustCard } from "./TrustCard";
 import { WebNotifySettings } from "./WebNotifySettings";
 import { ProactivitySettingsCard } from "./ProactivitySettingsCard";
+import { MicSettingsCard } from "./MicSettingsCard";
 import { BackendsPanel } from "./BackendsPanel";
 import { SkillsPage } from "./SkillsPage";
 import { getBedLevel, loadSfx, playCut, previewBed, previewWork, setBedLevel, sfxStatus, unlockAudio as unlockSfxAudio } from "./sfx";
@@ -79,6 +80,7 @@ const SET_NAV: { id: string; label: string; hint: string; items: { anchor: strin
   {
     id: "voice", label: "语音", hint: "怎么听、怎么说",
     items: [
+      { anchor: "set-mic", label: "麦克风 / 收音" },
       { anchor: "set-asr", label: "语音识别（ASR）" },
       { anchor: "set-live", label: "实时通话" },
       { anchor: "set-hotwords", label: "热词" },
@@ -1422,6 +1424,8 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
             开关也没有东西可显示。
           </p>
         </section>
+
+        <MicSettingsCard />
 
         <section className="set-card" id="set-asr" data-setgroup="voice">
           <h3>语音识别（ASR）</h3>

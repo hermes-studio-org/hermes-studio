@@ -85,6 +85,73 @@ export interface ThemeSettings {
 
 export const THEME_DEFAULT: ThemeSettings = { mode: "system", accent: "" };
 
+/** Unified microphone / capture settings (issue #158). Shared by every voice entry — hold to
+ *  talk / dictation, the Button call and the realtime Live call — and persisted server-side so
+ *  the phone and the laptop use the same device, gain, processing toggles and calibration. */
+export interface MicSettings {
+  gain: number;
+  noiseSuppression: boolean;
+  echoCancellation: boolean;
+  autoGainControl: boolean;
+  deviceId: string;
+  autoLevel: boolean;
+  gateDb: number;
+  noiseFloorDb: number | null;
+  speechDb: number | null;
+  autoGateDb: number | null;
+  autoGain: number | null;
+}
+
+export const MIC_DEFAULT: MicSettings = {
+  gain: 1,
+  noiseSuppression: true,
+  echoCancellation: true,
+  autoGainControl: true,
+  deviceId: "",
+  autoLevel: false,
+  gateDb: -70,
+  noiseFloorDb: null,
+  speechDb: null,
+  autoGateDb: null,
+  autoGain: null,
+};
+
+export const MIC_RANGE: { gain: [number, number]; gateDb: [number, number] } = {
+  gain: [0.25, 3],
+  gateDb: [-70, -20],
+};
+
+function pickMic(raw: unknown): MicSettings {
+  const out: MicSettings = { ...MIC_DEFAULT };
+  if (!raw || typeof raw !== "object") return out;
+  const r = raw as Record<string, unknown>;
+  const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
+  const num = (v: unknown): number | null => {
+    if (v === null || v === undefined) return null;
+    const n = typeof v === "number" ? v : Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
+  const gain = num(r.gain);
+  if (gain !== null) out.gain = Math.round(clamp(gain, MIC_RANGE.gain[0], MIC_RANGE.gain[1]) * 100) / 100;
+  const gate = num(r.gateDb);
+  if (gate !== null) out.gateDb = Math.round(clamp(gate, MIC_RANGE.gateDb[0], MIC_RANGE.gateDb[1]));
+  for (const k of ["noiseSuppression", "echoCancellation", "autoGainControl", "autoLevel"] as const) {
+    if (typeof r[k] === "boolean") out[k] = r[k] as boolean;
+  }
+  if (typeof r.deviceId === "string" && r.deviceId.length <= 200) out.deviceId = r.deviceId;
+  const nullable = (v: unknown, lo: number, hi: number): number | null => {
+    const n = num(v);
+    return n === null ? null : Math.round(clamp(n, lo, hi) * 10) / 10;
+  };
+  out.noiseFloorDb = nullable(r.noiseFloorDb, -100, 0);
+  out.speechDb = nullable(r.speechDb, -100, 0);
+  const ag = num(r.autoGateDb);
+  out.autoGateDb = ag === null ? null : Math.round(clamp(ag, MIC_RANGE.gateDb[0], MIC_RANGE.gateDb[1]));
+  const again = num(r.autoGain);
+  out.autoGain = again === null ? null : Math.round(clamp(again, MIC_RANGE.gain[0], MIC_RANGE.gain[1]) * 100) / 100;
+  return out;
+}
+
 /** Call-mode tuning. These are operator-visible because they are environment-dependent —
  *  what a phone's own loudspeaker leaks back into its microphone is nothing like a headset
  *  in a quiet room — so the defaults are a starting point, not a truth. The call page owns
@@ -526,6 +593,7 @@ export const CALL_RANGE: Record<CallNumeric, [number, number]> = {
 export interface Settings {
   voice: VoiceSettings;
   theme: ThemeSettings;
+  mic: MicSettings;
   call: CallSettings;
   prefs: PrefsSettings;
   agent: AgentSettings;
@@ -582,7 +650,7 @@ const DEFAULTS: VoiceSettings = {
 let db: Store | null = null;
 let legacyFile = "";
 let cache: Settings = {
-  voice: { ...DEFAULTS }, theme: { ...THEME_DEFAULT }, call: { ...CALL_DEFAULT },
+  voice: { ...DEFAULTS }, theme: { ...THEME_DEFAULT }, mic: { ...MIC_DEFAULT }, call: { ...CALL_DEFAULT },
   prefs: { ...PREFS_DEFAULT }, agent: { ...AGENT_DEFAULT },
   observer: { ...OBSERVER_DEFAULT }, summary: { ...SUMMARY_DEFAULT },
   proactivity: { ...PROACTIVITY_DEFAULT, quietHours: { ...PROACTIVITY_DEFAULT.quietHours } },
@@ -662,6 +730,7 @@ export function initSettings(dataDir: string, store: Store): Settings {
   cache = {
     voice: { ...DEFAULTS, ...storedVoice, hotwordLimit: safeLimit, correctedHotwords: safeCorrected },
     theme: { ...THEME_DEFAULT, ...(stored.theme ?? {}) },
+    mic: pickMic((stored as Partial<Settings>).mic),
     call: pickCall(stored.call),
     prefs: pickPrefs(stored.prefs),
     agent: pickAgent(stored.agent),
@@ -839,6 +908,9 @@ export function publicSettings(): Record<string, unknown> {
     apiKeySource: envCreds?.source ?? null,
     theme: cache.theme,
     themeDefaults: THEME_DEFAULT,
+    mic: cache.mic,
+    micDefaults: MIC_DEFAULT,
+    micRange: MIC_RANGE,
     call: cache.call,
     callDefaults: CALL_DEFAULT,
     callRange: CALL_RANGE,
@@ -963,6 +1035,54 @@ export function saveTheme(patch: Record<string, unknown>): Settings {
     t.accent = accent;
   }
   cache = { ...cache, theme: t, updatedAt: Date.now() };
+  persist();
+  return cache;
+}
+
+/** Microphone / capture settings: strict ranges, booleans, optional calibration numbers. */
+export function saveMic(patch: Record<string, unknown>): Settings {
+  const m = { ...cache.mic };
+  const range = (key: string, v: unknown, lo: number, hi: number): number => {
+    const n = typeof v === "number" ? v : Number(v);
+    if (!Number.isFinite(n) || n < lo || n > hi) {
+      throw new Error(`invalid ${key}: ${JSON.stringify(v)} (expected ${lo}…${hi})`);
+    }
+    return n;
+  };
+  if ("gain" in patch) {
+    m.gain = Math.round(range("mic.gain", patch.gain, MIC_RANGE.gain[0], MIC_RANGE.gain[1]) * 100) / 100;
+  }
+  if ("gateDb" in patch) {
+    m.gateDb = Math.round(range("mic.gateDb", patch.gateDb, MIC_RANGE.gateDb[0], MIC_RANGE.gateDb[1]));
+  }
+  for (const k of ["noiseSuppression", "echoCancellation", "autoGainControl", "autoLevel"] as const) {
+    if (k in patch) {
+      if (typeof patch[k] !== "boolean") throw new Error(`invalid mic.${k}: expected true/false`);
+      m[k] = patch[k] as boolean;
+    }
+  }
+  if ("deviceId" in patch) {
+    if (typeof patch.deviceId !== "string" || patch.deviceId.length > 200) {
+      throw new Error("invalid mic.deviceId: expected a string (≤200 chars)");
+    }
+    m.deviceId = patch.deviceId;
+  }
+  for (const k of ["noiseFloorDb", "speechDb"] as const) {
+    if (!(k in patch)) continue;
+    if (patch[k] === null || patch[k] === undefined) { m[k] = null; continue; }
+    m[k] = Math.round(range(`mic.${k}`, patch[k], -100, 0) * 10) / 10;
+  }
+  if ("autoGateDb" in patch) {
+    m.autoGateDb = patch.autoGateDb === null || patch.autoGateDb === undefined
+      ? null
+      : Math.round(range("mic.autoGateDb", patch.autoGateDb, MIC_RANGE.gateDb[0], MIC_RANGE.gateDb[1]));
+  }
+  if ("autoGain" in patch) {
+    m.autoGain = patch.autoGain === null || patch.autoGain === undefined
+      ? null
+      : Math.round(range("mic.autoGain", patch.autoGain, MIC_RANGE.gain[0], MIC_RANGE.gain[1]) * 100) / 100;
+  }
+  cache = { ...cache, mic: m, updatedAt: Date.now() };
   persist();
   return cache;
 }

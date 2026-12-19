@@ -773,7 +773,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, pen
     setErr("");
     try {
       dictation.cancel();
-      const ok = await dictation.start(prefs, sessionId);
+      const ok = await dictation.start(prefs, sessionId, "cascade-call");
       if (!ok) throw new Error(dictation.getSnapshot().error || "无法打开麦克风");
       dictation.setRelay(true);
     } catch (e) {
@@ -810,7 +810,7 @@ export function CallMode({ sessionId, onClose, onKeyboard, renderTranscript, pen
     try {
       const st = dictation.getSnapshot();
       if (st.status === "idle" || st.status === "error" || st.status === "transcribing") {
-        await dictation.start(prefs, sessionId);
+        await dictation.start(prefs, sessionId, "cascade-call");
       } else {
         dictation.resetText();
       }

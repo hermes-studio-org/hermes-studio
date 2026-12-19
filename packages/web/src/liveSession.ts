@@ -7,6 +7,9 @@
 //   · 把 Studio 会话的回复包成 `<system>…</system>` 消息让前台模型逐字念出来（ElevenLabs 同款套路）。
 import { resampleToPcm16 } from "./voice";
 import type { TusMood } from "./tusMood";
+import { effectiveMic, MicProcessor } from "./micCalibration";
+import { getMicSettings } from "./micSettings";
+import { openMicStream, requestedOf } from "./micCapture";
 
 export type LivePhase = "idle" | "connecting" | "listening" | "thinking" | "speaking" | "error";
 
@@ -63,6 +66,7 @@ export class LiveSession {
   private proc: ScriptProcessorNode | null = null;
   private srcNode: MediaStreamAudioSourceNode | null = null;
   private sinkGain: GainNode | null = null;
+  private micProc: MicProcessor | null = null;
   private closed = false;
   private ready = false;
   private muted = false;
@@ -112,14 +116,18 @@ export class LiveSession {
     void ctx.resume().catch(() => {});
 
     // 麦克风：先申请（失败不致命 —— 仍可以听它说，只是不能开口）。
+    // Unified capture settings (issue #158) travel through the same openMicStream path as
+    // dictation/cascade so gain, processing toggles and device selection apply here too.
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      });
+      const settings = getMicSettings();
+      const eff = effectiveMic(settings);
+      const opened = await openMicStream(settings, "live-call", requestedOf(settings, eff.gain, eff.gateDb, eff.autoApplied));
+      const stream = opened.stream;
       if (this.closed) { stream.getTracks().forEach((t) => t.stop()); return; }
       this.stream = stream;
       const src = ctx.createMediaStreamSource(stream);
       this.srcNode = src;
+      this.micProc = new MicProcessor(settings, ctx.sampleRate);
       // ScriptProcessor is deprecated but universally available in the WebView Chromium builds.
       const proc = ctx.createScriptProcessor(2048, 1, 1);
       this.proc = proc;
@@ -204,13 +212,14 @@ export class LiveSession {
   }
 
   private onMicFrame(input: Float32Array): void {
+    const processed = this.micProc ? this.micProc.process(input) : input;
     let sum = 0;
-    for (let i = 0; i < input.length; i++) sum += input[i] * input[i];
-    this.micRms = Math.sqrt(sum / input.length);
+    for (let i = 0; i < processed.length; i++) sum += processed[i] * processed[i];
+    this.micRms = Math.sqrt(sum / processed.length);
     if (this.muted || this.closed || !this.ready) return;
     const ws = this.ws;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    const pcm = resampleToPcm16(input, this.ctx?.sampleRate ?? 48000, INPUT_RATE);
+    const pcm = resampleToPcm16(processed, this.ctx?.sampleRate ?? 48000, INPUT_RATE);
     const bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
     ws.send(JSON.stringify({ type: "input_audio_buffer.append", audio: b64encode(bytes) }));
   }
@@ -480,6 +489,7 @@ export class LiveSession {
     this.proc = null;
     this.srcNode = null;
     this.sinkGain = null;
+    this.micProc = null;
     if (this.stream) { this.stream.getTracks().forEach((t) => t.stop()); this.stream = null; }
     this.flushPlayback();
     if (this.ctx) { void this.ctx.close().catch(() => {}); this.ctx = null; }
