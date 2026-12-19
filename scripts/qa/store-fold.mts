@@ -91,6 +91,19 @@ const chunk = (sessionId: string, text: string, messageId?: string, kind: "agent
   check("a short id-less repeat is NOT folded away (two messages stay two)",
     kk.length === 2, `${kk.length} 好的 rows`);
 
+  // 5b. a new turn (a newer user row) legitimately repeats the same long answer — e.g. a warm
+  // observer returning the identical JSON verdict on two patrols. It must get its own row, not
+  // vanish as a "re-emission" of the previous answer (v0.62.0).
+  const beforeTurns = store.messagesTail("s-anon", 100).messages.length;
+  store.appendMessage({ sessionId: "s-anon", kind: "user", payload: { text: "再巡检一次" }, createdAt: Date.now() });
+  const repeated = store.appendTextChunk(chunk("s-anon", block));
+  check("an identical anonymous reply after a new user turn is its own row",
+    repeated.isNew === true && repeated.delta === block && repeated.message.seq > 0,
+    JSON.stringify({ isNew: repeated.isNew, deltaLen: repeated.delta.length, seq: repeated.message.seq }));
+  check("…so the transcript grew by the user row plus the repeated answer",
+    store.messagesTail("s-anon", 100).messages.length === beforeTurns + 2,
+    `${store.messagesTail("s-anon", 100).messages.length} vs ${beforeTurns + 2}`);
+
   // 6. paging: rows, and the byte budget on top
   const big = "x".repeat(300 * 1024);
   store.appendMessage({ sessionId: "s-page", kind: "user", payload: { text: "问题" }, createdAt: Date.now() });

@@ -53,6 +53,7 @@ import {
 import { ObserverHub } from "./observer/hub.js";
 import { WatchService } from "./watch/service.js";
 import { ObserverEngine, type ObserverInput, type ObserverRunner } from "./watch/observer.js";
+import { PatrolObserverSessions, type PatrolObserverManager } from "./watch/patrol-observer.js";
 import { GoalLedger } from "./watch/ledger.js";
 import { WatchRuntime, type CronSync } from "./watch/runtime.js";
 import {
@@ -744,6 +745,16 @@ console.log("[hermes-studio] workflow 2.0 engine ready · " + workflow.listDefs(
 // This service never wakes an agent and never schedules a watcher: its only timer is housekeeping
 // (folding progress digests, releasing deliveries held by quiet hours/snooze, due reminders).
 let observerEngine: ObserverEngine | null = null;
+// v0.62.0: patrol observers are warm, hidden forks of the watched session; non-fork backends (and
+// non-patrol reactive looks) use the fresh scratch observer path inside the same runner.
+const patrolSessions = new PatrolObserverSessions({
+  store,
+  sessions: mgr as unknown as PatrolObserverManager,
+  observerBackend: () => (process.env.HERMES_STUDIO_WATCH_OBSERVER_BACKEND || "hermes") as BackendId,
+  scratchRoot: () => path.join(DATA_DIR, "watch-observer"),
+  readApiHint,
+  log: (line) => console.log(line),
+});
 const watchService = new WatchService({
   store,
   emit,
@@ -752,6 +763,10 @@ const watchService = new WatchService({
   observerAvailable: () => process.env.HERMES_STUDIO_WATCH_OBSERVER !== "0" && process.env.HERMES_STUDIO_WATCH_OBSERVER_BACKEND !== "none",
   onAttention: (watch, attention) => { runtimeRef.current?.onAttention(watch, attention); },
   onTerminal: (watch) => { runtimeRef.current?.onTerminal(watch); },
+  onWatchEnded: (watch) => {
+    // Terminal/stopped/finished: release the watch's hidden observer fork (pause keeps it warm).
+    void patrolSessions.release(watch.id).catch((e: unknown) => console.log(`[watch-observer] release failed: ${String((e as Error)?.message ?? e)}`));
+  },
   onWatchChanged: (watch, kind) => { runtimeRef.current?.onWatchChanged(watch, kind); },
   getObserverView: () => observerEngine?.stateView(),
   getProactivity: () => getSettings().proactivity,
@@ -804,72 +819,7 @@ function readApiHint(): string {
     : `read-only token is configured via environment; use it with Authorization: Bearer against ${base}/api/watches, /api/sessions/<id>/messages, /api/cron. All writes with it return 403.`;
 }
 // Enabled by default OFF unless HERMES_STUDIO_WATCH_OBSERVER=1 or toggled via /api/observer.
-const observerRunner: ObserverRunner = async (input, opts) => {
-  const scratch = path.join(DATA_DIR, "watch-observer", `obs-${randomUUID().slice(0, 8)}`);
-  fs.mkdirSync(scratch, { recursive: true });
-  const observerBackend = (process.env.HERMES_STUDIO_WATCH_OBSERVER_BACKEND || "hermes") as BackendId;
-  const sid = (await mgr.create(observerBackend, scratch, "Watch Observer", { system: true })).id;
-  try {
-    // Read-only mode when the runtime offers one (same second line of defence as ObserverHub).
-    // The mock backend advertises no read-only/plan mode, so skip the 5s discovery wait there.
-    let wanted: { id: string; name?: string } | undefined;
-    if (observerBackend !== "mock") {
-      const modes = await new Promise<ReturnType<typeof mgr.modesOf>>((resolve) => {
-        const started = Date.now();
-        const poll = (): void => {
-          const m = mgr.modesOf(sid);
-          if (m?.availableModes?.some((x) => /read[-_ ]?only|readonly|plan/i.test(x.id) || /只读|规划/.test(x.name))) return resolve(m);
-          if (Date.now() - started > 5000) return resolve(m);
-          setTimeout(poll, 250).unref?.();
-        };
-        poll();
-      });
-      wanted = modes?.availableModes?.find((m) => /read[-_ ]?only|readonly|plan/i.test(m.id) || /只读|规划/.test(m.name));
-    }
-    if (wanted) await mgr.setMode(sid, wanted.id).catch(() => undefined);
-    await mgr.awaitReady(sid, Math.min(opts.timeoutMs, 5000));
-    const before = store.messagesAfter(sid, 0, 500).reduce((m, r) => Math.max(m, r.seq), 0);
-    const apiHint = readApiHint();
-    const prompt = input.mode === "patrol"
-      ? [
-          "You are a READ-ONLY Patrol observer running inside Hermes Studio.",
-          "You are NOT a heartbeat checker: decide whether there is REAL progress or REAL completion by inspecting evidence and, when needed, using your real read-only tools.",
-          "Allowed: read files, logs, git history/status, search the workspace; read target sessions / watch state / cron state through Studio with the read-only token (any write call is rejected with 403). Do NOT write files, message the target session, or run mutating commands.",
-          "Evidence from the deterministic Sensor (recent conversation deltas, tool calls, last output, approvals, background tasks) is below. Verify it with tools when the JSON looks ambiguous; a bare liveness heartbeat is NOT progress.",
-          "Verdicts: quiet = no material change (do NOT wake owner), progress = meaningful progress but no owner action needed now, attention = owner action needed, terminal = goal confirmed complete.",
-          "Emit ONLY one JSON object: {\"verdict\":\"quiet|progress|attention|terminal\",\"summary\":string,\"evidence\":string,\"actions\":string[],\"reason\":string,\"heldBack\":string,\"steps\":number}. Keep steps <= 3. No prose.",
-          `Studio read-only API access: ${apiHint}`,
-          JSON.stringify(input),
-        ].join("\n")
-      : [
-          "You are a READ-ONLY watch observer. You cannot message the target session, write files, or run actions.",
-          "Emit ONLY one JSON object: {\"verdict\":\"quiet|progress|attention|terminal\",\"summary\":string,\"actions\":string[],\"reason\":string,\"heldBack\":string,\"steps\":number}.",
-          "Use quiet unless the delta needs the operator. Do not wrap in prose.",
-          JSON.stringify(input),
-        ].join("\n");
-    await mgr.prompt(sid, prompt, []);
-    const deadline = Date.now() + opts.timeoutMs;
-    while (Date.now() < deadline && !opts.signal.aborted) {
-      const rows = store.messagesAfter(sid, before, 200).filter((r) => r.kind === "agent");
-      const last = rows.at(-1);
-      if (last) {
-        const payload = last.payload as { text?: unknown; content?: { text?: unknown } };
-        const txt = typeof payload.text === "string"
-          ? payload.text
-          : typeof payload.content?.text === "string" ? payload.content.text : "";
-        const m = txt.match(/\{[\s\S]*\}/);
-        if (m) return m[0];
-        // A non-JSON reply is a real (invalid) observer answer, not a timeout: hand it back so
-        // ObserverEngine records observer_error immediately instead of waiting the whole budget.
-        if (!mgr.isBusy(sid)) return txt;
-      }
-      await new Promise((r) => setTimeout(r, 200));
-    }
-    throw new Error("observer timeout");
-  } finally {
-    void mgr.closeSession(sid).catch(() => undefined);
-  }
-};
+const observerRunner: ObserverRunner = (input, opts) => patrolSessions.run(input, opts);
 const observerEnabled = (): boolean => {
   if (process.env.HERMES_STUDIO_WATCH_OBSERVER === "1") return true;
   return Number(store.getObserverState().budget.enabled ?? 0) === 1;

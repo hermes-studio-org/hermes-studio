@@ -305,7 +305,28 @@ try {
     JSON.stringify((obsState?.looks ?? []).filter((l: any) => l.watchId === wP.id).slice(-2)));
   const roTokenFile = path.join(data, "watch-patrol", "readonly.token");
   check("5/8 readonly: patrol observer uses readonly token hint and token file exists", /with-read-hint/.test(String((obsState?.looks ?? []).find((l: any) => l.watchId === wP.id && l.verdict === "attention")?.reason)) && fs.existsSync(roTokenFile) && fs.readFileSync(roTokenFile, "utf8").trim().length > 10);
-  const autoPaused = await waitFor(async () => { const s = (await api("/api/observer-state")).body; return s?.paused ? s : null; }, 5000);
+  // v0.62.0 incremental evidence: a warm fork sees only new messages, so repeating the same
+  // evidence no longer yields repeated raised verdicts. Drive three REAL raised looks with fresh
+  // target output to exercise the anti-spam budget.
+  await waitFor(async () => ((await messages(tPatrol)).filter((m: any) => m.kind === "turn-usage").length >= 3 ? true : null), 5000);
+  let usageRows = (await messages(tPatrol)).filter((m: any) => m.kind === "turn-usage").length;
+  for (const label of ["需要确认方案-2", "需要确认方案-3"]) {
+    await promptSession(tPatrol, `再次确认 ${label} [[patrol:attention:${label}]]`);
+    const answered = await waitFor(async () => {
+      const ms = await messages(tPatrol);
+      return ms.filter((m: any) => m.kind === "turn-usage").length > usageRows
+        && ms.some((m: any) => m.kind === "agent" && JSON.stringify(m.payload).includes(label))
+        ? ms : null;
+    }, 5000);
+    if (!answered) break;
+    usageRows += 1;
+    const seen = await waitFor(async () => {
+      const w = await watchOf(wP.id);
+      return (w.attentions ?? []).some((a: any) => String(a.summary).includes(label)) ? w : null;
+    }, 8000);
+    if (!seen) break;
+  }
+  const autoPaused = await waitFor(async () => { const s = (await api("/api/observer-state")).body; return s?.paused ? s : null; }, 8000);
   check("8 observer: auto-pauses after 3 raised items without feedback (anti-spam budget)",
     Boolean(autoPaused) && /连续 3/.test(String(autoPaused?.pausedReason)), JSON.stringify({ paused: autoPaused?.paused, reason: autoPaused?.pausedReason }));
   await api("/api/watches/" + wP.id + "/pause", { method: "POST", body: "{}" });

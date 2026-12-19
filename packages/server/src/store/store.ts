@@ -2216,10 +2216,18 @@ export class Store {
 
   /** A recent row of the same kind that this id-less block re-sends. */
   #rowContaining(sessionId: string, kind: string, text: string): StoredMessage | undefined {
+    // A new turn (a newer user row) starts a new message: an agent legitimately answering with
+    // the exact same words twice in a row (warm observers returning the same JSON verdict are
+    // the everyday case) must get its own row, not be treated as a re-emission of the previous
+    // answer. Re-emissions within the same turn still fold.
+    const lastUser = this.#db
+      .prepare("select seq from messages where session_id = ? and kind = 'user' order by seq desc limit 1")
+      .get(sessionId) as { seq: number } | undefined;
     const rows = this.#db
       .prepare("select * from messages where session_id = ? and kind = ? order by seq desc limit ?")
       .all(sessionId, kind, ANON_SCAN_ROWS) as unknown as RawMessageRow[];
     for (const r of rows) {
+      if (lastUser && r.seq < lastUser.seq) break;
       if (reemissionTarget(textOf(parseJson(r.payload)), text)) return rowToMessage(r);
     }
     return undefined;

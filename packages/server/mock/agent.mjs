@@ -209,6 +209,10 @@ const MODES = [
   { id: "default", name: "Default", description: "Ask before edits" },
   { id: "accept_edits", name: "Accept Edits", description: "Auto-approve file edits" },
   { id: "dont_ask", name: "Yolo", description: "Never ask" },
+  // v0.62.0 QA knob: expose a read-only mode so the fork observer's mode switch is observable.
+  ...(process.env.MOCK_READ_ONLY_MODE === "1"
+    ? [{ id: "read_only", name: "Read Only", description: "Plan/read-only observer mode" }]
+    : []),
 ];
 
 // One shape for "what this session currently runs with", shared by newSession and
@@ -1646,6 +1650,12 @@ const stdinFilter = new Transform({
         const parent = sessions.get(params.sessionId);
         if (!parent) {
           process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: `no such session: ${params.sessionId}` } }) + "\n");
+          continue;
+        }
+        // v0.62.0 QA knob: a target whose transcript carries [[fork-fail]] refuses `session/fork`
+        // so the patrol observer's fresh-session fallback path is exercised.
+        if ((parent.history ?? []).some((t) => String(t).includes("[[fork-fail]]"))) {
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: `fork disabled for session: ${params.sessionId}` } }) + "\n");
           continue;
         }
         const forkId = `mock-${++seq}`;
