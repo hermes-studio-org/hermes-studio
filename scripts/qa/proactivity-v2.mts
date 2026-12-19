@@ -363,6 +363,210 @@ try {
   await sleep(400);
   const afterStop = await watchOf(wLife.id);
   check("3 stop: state stopped, nextRunAt null, no future runs", stoppedAt.state === "stopped" && stoppedAt.nextRunAt == null && (afterStop.runs ?? []).length === stopRuns);
+
+  // ===== 9. scheduled watch: onceAt wake, stop/pause before due, restart persistence + missed run =====
+  const emitEv = async (id: string, body: Record<string, unknown>): Promise<any> =>
+    (await api(`/api/watches/${id}/events`, { method: "POST", body: JSON.stringify(body) })).body;
+  const finishW = async (id: string, outcome: string, summary: string): Promise<any> =>
+    (await api(`/api/watches/${id}/finish`, { method: "POST", body: JSON.stringify({ outcome, summary }) })).body;
+
+  const ownerSched = await mkSession("owner-scheduled");
+  const wSched = await mkWatch({ title: "三点看上游", mode: "scheduled", ownerSessionId: ownerSched,
+    schedule: { onceAt: Date.now() + 700 }, instruction: "检查上游 Release 并回报", level: "off", wakePolicy: { mode: "never" } });
+  const schedFired = await waitFor(async () => { const w = await watchOf(wSched.id); return (w.wakeAttempts ?? []).some((a: any) => a.delivered) ? w : null; }, 8000);
+  check("9 scheduled: onceAt fires exactly one owner wake with watchId + instruction + finish guidance",
+    Boolean(schedFired) && (schedFired?.runs ?? []).filter((r: any) => r.kind === "schedule").length === 1 &&
+    (await userTexts(ownerSched)).some((t) => t.includes(wSched.id) && t.includes("检查上游 Release") && t.includes("watch finish") && t.includes("定时关注")),
+    JSON.stringify({ runs: schedFired?.runs?.map((r: any) => `${r.kind}:${r.decision}`), wakes: schedFired?.wakeAttempts?.length }));
+  check("9 scheduled: explicit scheduled agent wake happens even at level=off / wakePolicy.mode=never", Boolean(schedFired) && schedFired?.level === "off");
+  await sleep(700);
+  const schedAfter = await watchOf(wSched.id);
+  check("9 scheduled: onceAt does not fire twice", (schedAfter.runs ?? []).filter((r: any) => r.kind === "schedule").length === 1 && (schedAfter.wakeAttempts ?? []).filter((a: any) => a.delivered).length === 1);
+
+  const ownerStop = await mkSession("owner-sched-stop");
+  const wStopBefore = await mkWatch({ title: "到期前停止", mode: "scheduled", ownerSessionId: ownerStop,
+    schedule: { onceAt: Date.now() + 600 }, instruction: "不要唤醒", wakePolicy: { mode: "never" } });
+  await api(`/api/watches/${wStopBefore.id}/stop`, { method: "POST", body: "{}" });
+  const ownerPause = await mkSession("owner-sched-pause");
+  const wPauseBefore = await mkWatch({ title: "到期前暂停", mode: "scheduled", ownerSessionId: ownerPause,
+    schedule: { onceAt: Date.now() + 600 }, instruction: "不要唤醒", wakePolicy: { mode: "never" } });
+  await api(`/api/watches/${wPauseBefore.id}/pause`, { method: "POST", body: "{}" });
+  await sleep(900);
+  const stopW = await watchOf(wStopBefore.id), pauseW = await watchOf(wPauseBefore.id);
+  check("9 scheduled: stop/pause before due prevents any wake/run",
+    stopW.state === "stopped" && pauseW.state === "paused" && (stopW.runs ?? []).length === 0 && (pauseW.runs ?? []).length === 0 &&
+    (stopW.wakeAttempts ?? []).length === 0 && (pauseW.wakeAttempts ?? []).length === 0 && (await userTexts(ownerStop)).length === 0 && (await userTexts(ownerPause)).length === 0);
+
+  const ownerCold = await mkSession("owner-cold");
+  const wRestart = await mkWatch({ title: "重启恢复定时", mode: "scheduled", ownerSessionId: ownerCold,
+    schedule: { onceAt: Date.now() + 1500 }, instruction: "检查上游 Release", wakePolicy: { mode: "never" } });
+  await stopServer();
+  await sleep(1900);
+  await startServer();
+  const restartFired = await waitFor(async () => { const w = await watchOf(wRestart.id); return (w.wakeAttempts ?? []).some((a: any) => a.delivered) ? w : null; }, 10000);
+  const coldWoken = (restartFired?.wakeAttempts ?? []).some((a: any) => a.delivered && a.woken === true);
+  check("9 restart: due schedule missed while down fires exactly once after restart (cold owner woken)",
+    Boolean(restartFired) && coldWoken && (restartFired?.runs ?? []).filter((r: any) => r.kind === "schedule").length === 1 &&
+    (await userTexts(ownerCold)).some((t) => t.includes(wRestart.id) && t.includes("检查上游 Release")),
+    JSON.stringify({ attempts: restartFired?.wakeAttempts, runs: restartFired?.runs?.map((r: any) => `${r.kind}:${r.decision}`) }));
+  await sleep(900);
+  const restartAfter = await watchOf(wRestart.id);
+  check("9 restart: no duplicate wake/schedule after recovery",
+    (restartAfter.runs ?? []).filter((r: any) => r.kind === "schedule").length === 1 && (restartAfter.wakeAttempts ?? []).filter((a: any) => a.delivered).length === 1);
+
+  // ===== 10. cron bridge: readRuns/readIncidents → attention / progress|terminal / de-dup =====
+  const beCron = await api("/api/backends", { method: "POST", body: JSON.stringify({ id: "hermes-test", kind: "hermes", label: "Hermes Test", home: path.join(home, ".hermes"), cmd: "hermes" }) });
+  if (beCron.status !== 201) throw new Error(`create hermes backend failed: ${beCron.status} ${JSON.stringify(beCron.body)}`);
+  const ownerCron = await mkSession("owner-cron");
+  const wCronFail = await mkWatch({ title: "cron失败桥", mode: "patrol", targets: [{ id: "job-fail", kind: "cron" }], ownerSessionId: ownerCron,
+    patrol: { enabled: false }, wakePolicy: { mode: "never" } });
+  const wCronTerm = await mkWatch({ title: "cron终结桥", mode: "patrol", targets: [{ id: "job-ok", kind: "cron" }], ownerSessionId: ownerCron,
+    patrol: { enabled: false }, sensor: { cronOnSuccess: "terminal" }, wakePolicy: { mode: "never" } });
+  addCronRun("e-fail-1", "job-fail", "failed", "boom", null);
+  const cronFail = await waitFor(async () => { const w = await watchOf(wCronFail.id); return (w.attentions ?? []).find((a: any) => String(a.fingerprint).startsWith("cron-fail:job-fail")) ? w : null; }, 6000);
+  check("10 cron bridge: failed run auto-records attention (no /events)", Boolean(cronFail) && (cronFail?.attentions ?? []).some((a: any) => /执行失败/.test(String(a.summary))),
+    JSON.stringify(cronFail?.attentions));
+  addCronRun("e-ok-1", "job-fail", "success", null, "ok output");
+  const cronOk = await waitFor(async () => { const w = await watchOf(wCronFail.id); return (w.events ?? []).some((e: any) => e.kind === "progress" && /ok output/.test(String(e.summary))) ? w : null; }, 6000);
+  check("10 cron bridge: success resolves cron-fail attention + emits progress", Boolean(cronOk) && !(cronOk?.attentions ?? []).some((a: any) => String(a.fingerprint).startsWith("cron-fail:job-fail")),
+    JSON.stringify({ events: cronOk?.events?.map((e: any) => `${e.kind}:${e.summary}`), att: cronOk?.attentions }));
+
+  addCronRun("e-term-1", "job-ok", "success", null, "delivered");
+  const cronTerm = await waitFor(async () => { const w = await watchOf(wCronTerm.id); return w?.state === "done" ? w : null; }, 6000);
+  check("10 cron bridge: cronOnSuccess=terminal drives watch done + terminal event", Boolean(cronTerm) && (cronTerm?.events ?? []).some((e: any) => e.kind === "terminal"),
+    `state=${cronTerm?.state}`);
+
+  addCronIncident("inc-1", "job-fail", "timeout", "job timed out");
+  const cronInc = await waitFor(async () => { const w = await watchOf(wCronFail.id); return (w.attentions ?? []).find((a: any) => a.fingerprint === "cron-inc:job-fail:inc-1") ? w : null; }, 6000);
+  check("10 cron bridge: open incident auto-records attention", Boolean(cronInc) && (cronInc?.attentions ?? []).some((a: any) => /job timed out/.test(String(a.summary))),
+    JSON.stringify(cronInc?.attentions));
+
+  addCronRun("e-unbound-1", "job-other", "failed", "noise", null);
+  await sleep(500);
+  const allW = ((await api("/api/watches")).body?.watches ?? []);
+  const unboundHit = allW.some((w: any) => (w.attentions ?? []).some((a: any) => String(a.fingerprint).includes("job-other")) || (w.targets ?? []).some((t: any) => t.id === "job-other"));
+  check("10 cron bridge: unbound job produces no watch events", !unboundHit);
+  const progressBefore = (await watchOf(wCronFail.id)).events.filter((e: any) => e.kind === "progress").length;
+  await sleep(400);
+  const progressAfter = (await watchOf(wCronFail.id)).events.filter((e: any) => e.kind === "progress").length;
+  check("10 cron bridge: repeated sync dedupes (no duplicate progress event)", progressBefore === progressAfter && progressBefore === 1, `${progressBefore}->${progressAfter}`);
+
+  // ===== 16. dependencies: waiting -> active, blocked failure, continueOnFailure, cycle =====
+  const ownerDep = await mkSession("owner-dep");
+  const tDep = await mkSession("target-dep");
+  const wA = await mkWatch({ title: "前置A", mode: "patrol", targets: [{ id: tDep, kind: "session" }], ownerSessionId: ownerDep, patrol: { enabled: false }, wakePolicy: { mode: "never" } });
+  const wC = await mkWatch({ title: "后置C", mode: "patrol", targets: [{ id: tDep, kind: "session" }], ownerSessionId: ownerDep,
+    patrol: { enabled: true, intervalMs: 60_000, idleBackoffMs: 60_000 }, dependsOn: [wA.id], wakePolicy: { mode: "never" } });
+  check("16 dependsOn: dependent watch starts waiting with no schedule/patrol", wC.state === "waiting" && wC.nextRunAt == null && (wC.runs ?? []).length === 0, `state=${wC.state} next=${wC.nextRunAt}`);
+  await sleep(250);
+  const stillWait = await watchOf(wC.id);
+  check("16 dependsOn: waiting watch does not run patrol/wake", stillWait.state === "waiting" && (stillWait.runs ?? []).length === 0 && (stillWait.wakeAttempts ?? []).length === 0);
+  await finishW(wA.id, "closed_no_change", "A 确认无变化");
+  const cActive = await waitFor(async () => { const w = await watchOf(wC.id); return w.state === "active" ? w : null; }, 4000);
+  check("16 dependsOn: satisfied dependency auto-activates dependent with its schedule",
+    Boolean(cActive) && cActive?.nextRunAt != null && (cActive?.runs ?? []).some((r: any) => r.decision === "dependency-satisfied"),
+    JSON.stringify({ state: cActive?.state, next: cActive?.nextRunAt, runs: cActive?.runs?.map((r: any) => r.decision) }));
+  await api(`/api/watches/${wC.id}/stop`, { method: "POST", body: "{}" });
+
+  const wA2 = await mkWatch({ title: "前置A2", mode: "patrol", targets: [{ id: tDep, kind: "session" }], ownerSessionId: ownerDep, patrol: { enabled: false }, wakePolicy: { mode: "never" } });
+  const wC2 = await mkWatch({ title: "后置C2", mode: "patrol", targets: [{ id: tDep, kind: "session" }], ownerSessionId: ownerDep, patrol: { enabled: false }, dependsOn: [wA2.id], wakePolicy: { mode: "never" } });
+  await finishW(wA2.id, "failed", "A2 失败");
+  const c2Blocked = await waitFor(async () => { const w = await watchOf(wC2.id); return w.state === "paused" && (w.attentions ?? []).some((a: any) => a.fingerprint === "dependency_blocked") ? w : null; }, 4000);
+  check("16 dependsOn: failed dependency pauses dependent + owner attention", Boolean(c2Blocked), JSON.stringify({ state: (await watchOf(wC2.id)).state, att: (await watchOf(wC2.id)).attentions }));
+  const patchContinue = await api(`/api/watches/${wC2.id}`, { method: "PATCH", body: JSON.stringify({ continueOnFailure: true }) });
+  await api(`/api/watches/${wC2.id}/resume`, { method: "POST", body: "{}" });
+  const c2Resumed = await watchOf(wC2.id);
+  check("16 dependsOn: operator can choose continue (PATCH continueOnFailure + resume)", patchContinue.status === 200 && c2Resumed.state === "active", `state=${c2Resumed.state}`);
+  await api(`/api/watches/${wC2.id}/stop`, { method: "POST", body: "{}" });
+
+  const wA3 = await mkWatch({ title: "前置A3", mode: "patrol", targets: [{ id: tDep, kind: "session" }], ownerSessionId: ownerDep, patrol: { enabled: false }, wakePolicy: { mode: "never" } });
+  const wC3 = await mkWatch({ title: "后置C3", mode: "patrol", targets: [{ id: tDep, kind: "session" }], ownerSessionId: ownerDep, patrol: { enabled: false }, dependsOn: [wA3.id], continueOnFailure: true, wakePolicy: { mode: "never" } });
+  await finishW(wA3.id, "failed", "A3 失败");
+  const c3 = await waitFor(async () => { const w = await watchOf(wC3.id); return w.state === "active" ? w : null; }, 4000);
+  check("16 dependsOn: continueOnFailure activates dependent even when dependency failed",
+    Boolean(c3) && (c3?.runs ?? []).some((r: any) => r.decision === "continue-on-failure"));
+  await api(`/api/watches/${wC3.id}/stop`, { method: "POST", body: "{}" });
+
+  const wA4 = await mkWatch({ title: "环A", mode: "patrol", targets: [{ id: tDep, kind: "session" }], ownerSessionId: ownerDep, patrol: { enabled: false }, wakePolicy: { mode: "never" } });
+  const wB4 = await mkWatch({ title: "环B", mode: "patrol", targets: [{ id: tDep, kind: "session" }], ownerSessionId: ownerDep, patrol: { enabled: false }, dependsOn: [wA4.id], wakePolicy: { mode: "never" } });
+  const cyc = await api(`/api/watches/${wA4.id}`, { method: "PATCH", body: JSON.stringify({ dependsOn: [wB4.id] }) });
+  check("16 dependsOn: dependency cycle rejected 400", cyc.status === 400, `status=${cyc.status} ${JSON.stringify(cyc.body).slice(0, 120)}`);
+
+  // ===== 17. deadline terminal + late events no-op =====
+  const wDead = await mkWatch({ title: "截止时间", mode: "patrol", targets: [{ id: tDep, kind: "session" }], ownerSessionId: ownerDep, patrol: { enabled: false }, deadline: Date.now() + 350, wakePolicy: { mode: "never" } });
+  const dead = await waitFor(async () => { const w = await watchOf(wDead.id); return w.state === "failed" ? w : null; }, 4000);
+  check("17 deadline: reaching deadline finishes failed + cancels schedule/wake", Boolean(dead) && /截止时间/.test(String(dead?.summary)) && dead?.nextRunAt == null && (dead?.wakeAttempts ?? []).length === 0,
+    JSON.stringify({ state: dead?.state, summary: dead?.summary }));
+  const late = await emitEv(wDead.id, { kind: "attention", fingerprint: "late-1", summary: "迟到事件" });
+  await sleep(300);
+  const deadAfter = await watchOf(wDead.id);
+  check("17 terminal: late event is no-op (no new attention/wake/state change)", deadAfter.state === "failed" && (deadAfter.attentions ?? []).length === 0 && (deadAfter.wakeAttempts ?? []).length === 0 && (late?.ignored === true || late?.event == null || late?.event?.ignored === true),
+    JSON.stringify({ late, att: deadAfter.attentions }));
+
+  // ===== 11/12/13 wake owner: busy queue, merge window, cooldown, budgets, wake_failed =====
+  const wakeWatch = (title: string, owner: string, wakePolicy: Record<string, unknown>): Promise<any> =>
+    mkWatch({ title, mode: "patrol", targets: [{ id: tDep, kind: "session" }], ownerSessionId: owner, patrol: { enabled: false }, wakePolicy });
+  const ownerB = await mkSession("owner-busy");
+  await promptSession(ownerB, "[hold:1500] 占用中");
+  const wBusy = await wakeWatch("忙碌排队", ownerB, { mode: "both", cooldownMs: 0, mergeWindowMs: 0, maxPerHour: 50, maxPerDay: 100 });
+  const beforeBusyTexts = (await userTexts(ownerB)).length;
+  await emitEv(wBusy.id, { kind: "attention", fingerprint: "busy-1", summary: "等 owner 空闲再唤醒", urgency: "now" });
+  await sleep(450);
+  const busyMid = await watchOf(wBusy.id);
+  check("12 busy: attention does not steer/interrupt busy owner (no new turn, wake pending)",
+    (await userTexts(ownerB)).length === beforeBusyTexts && !(busyMid.wakeAttempts ?? []).some((a: any) => a.delivered) && (busyMid.attentions ?? []).some((a: any) => a.fingerprint === "busy-1"),
+    JSON.stringify({ texts: (await userTexts(ownerB)).length, attempts: busyMid.wakeAttempts }));
+  const busyDelivered = await waitFor(async () => { const w = await watchOf(wBusy.id); return (w.wakeAttempts ?? []).some((a: any) => a.delivered) ? w : null; }, 8000);
+  const textsAfterBusy = await userTexts(ownerB);
+  check("12 busy: wake delivered exactly once after owner finishes turn",
+    Boolean(busyDelivered) && textsAfterBusy.length === beforeBusyTexts + 1 && textsAfterBusy.at(-1)!.includes(wBusy.id) && textsAfterBusy.at(-1)!.includes("等 owner 空闲再唤醒"),
+    `texts=${textsAfterBusy.length} before=${beforeBusyTexts}`);
+  await sleep(500);
+  check("12 busy: no duplicate delivery after settling", (await userTexts(ownerB)).length === beforeBusyTexts + 1);
+
+  const ownerM = await mkSession("owner-merge");
+  const mWatches = await Promise.all([0, 1, 2].map((i) => wakeWatch(`合并${i}`, ownerM, { mode: "both", cooldownMs: 0, mergeWindowMs: 5000, maxPerHour: 50, maxPerDay: 100 })));
+  await Promise.all(mWatches.map((w, i) => emitEv(w.id, { kind: "attention", fingerprint: `merge-${i}`, summary: `合并事件${i}`, urgency: "now" })));
+  const mergedText = await waitFor(async () => (await userTexts(ownerM)).find((t) => t.includes("系统关注回推") && /合并了 3 条/.test(t)) ?? null, 5000);
+  const ownerMTexts = await userTexts(ownerM);
+  check("12 merge window: 3 attention items merge into one wake listing all 3",
+    Boolean(mergedText) && mWatches.every((w) => mergedText!.includes(w.id)) && ownerMTexts.filter((t) => t.includes("系统关注回推")).length === 1 && mergedText!.includes("合并事件0") && mergedText!.includes("合并事件2"),
+    `wakeTexts=${ownerMTexts.filter((t) => t.includes("系统关注回推")).length} merged=${Boolean(mergedText)}`);
+  await sleep(400);
+  check("12 merge window: no second wake for the same window", (await userTexts(ownerM)).filter((t) => t.includes("系统关注回推")).length === 1);
+
+  const ownerC = await mkSession("owner-cooldown");
+  const wCool = await wakeWatch("冷却", ownerC, { mode: "both", cooldownMs: 5000, mergeWindowMs: 0, maxPerHour: 50, maxPerDay: 100 });
+  await emitEv(wCool.id, { kind: "attention", fingerprint: "cool-1", summary: "冷却一", urgency: "now" });
+  const coolFirst = await waitFor(async () => { const w = await watchOf(wCool.id); return (w.wakeAttempts ?? []).some((a: any) => a.delivered) ? w : null; }, 5000);
+  await emitEv(wCool.id, { kind: "attention", fingerprint: "cool-2", summary: "冷却二", urgency: "now" });
+  await sleep(500);
+  const coolAfter = await watchOf(wCool.id);
+  check("13 cooldown: second wake inside cooldown skipped, event still in panel",
+    Boolean(coolFirst) && (await userTexts(ownerC)).filter((t) => t.includes("系统关注回推")).length === 1 &&
+    (coolAfter.runs ?? []).some((r: any) => r.decision === "cooldown") && (coolAfter.attentions ?? []).some((a: any) => a.fingerprint === "cool-2"),
+    JSON.stringify({ runs: coolAfter.runs?.map((r: any) => r.decision), att: coolAfter.attentions?.map((a: any) => a.fingerprint) }));
+
+  const ownerBud = await mkSession("owner-budget");
+  const wBud = await wakeWatch("预算", ownerBud, { mode: "both", cooldownMs: 0, mergeWindowMs: 0, maxPerHour: 1, maxPerDay: 100 });
+  await emitEv(wBud.id, { kind: "attention", fingerprint: "bud-1", summary: "预算一", urgency: "now" });
+  const budFirst = await waitFor(async () => { const w = await watchOf(wBud.id); return (w.wakeAttempts ?? []).some((a: any) => a.delivered) ? w : null; }, 5000);
+  await emitEv(wBud.id, { kind: "attention", fingerprint: "bud-2", summary: "预算二", urgency: "now" });
+  await sleep(500);
+  const budAfter = await watchOf(wBud.id);
+  check("13 budget: hourly wake cap skips further wake, event stays in panel",
+    Boolean(budFirst) && (await userTexts(ownerBud)).filter((t) => t.includes("系统关注回推")).length === 1 &&
+    (budAfter.runs ?? []).some((r: any) => r.decision === "budget-hour") && (budAfter.attentions ?? []).some((a: any) => a.fingerprint === "bud-2"),
+    JSON.stringify({ runs: budAfter.runs?.map((r: any) => r.decision) }));
+
+  const ownerG = await mkSession("owner-gone");
+  const wFail = await wakeWatch("唤醒失败", ownerG, { mode: "both", cooldownMs: 0, mergeWindowMs: 0, maxPerHour: 50, maxPerDay: 100 });
+  await api(`/api/watches/${wFail.id}`, { method: "PATCH", body: JSON.stringify({ ownerSessionId: "missing-owner-xyz" }) });
+  await emitEv(wFail.id, { kind: "attention", fingerprint: "gone-1", summary: "owner 不存在", urgency: "now" });
+  const failedWake = await waitFor(async () => { const w = await watchOf(wFail.id); return (w.runs ?? []).some((r: any) => r.decision === "wake_failed") ? w : null; }, 6000);
+  check("13 wake failure: bounded failure recorded as wake_failed + attempt, no infinite retry",
+    Boolean(failedWake) && (failedWake?.wakeAttempts ?? []).some((a: any) => !a.delivered) && (failedWake?.attentions ?? []).some((a: any) => a.fingerprint === "gone-1"),
+    JSON.stringify({ runs: failedWake?.runs?.map((r: any) => `${r.decision}:${r.error}`), attempts: failedWake?.wakeAttempts }));
 } catch (e) {
   console.error(`FATAL: ${String((e as Error)?.stack ?? e)}`);
   console.error(`--- server log tail ---\n${log.slice(-2500)}`);

@@ -236,9 +236,13 @@ export class WatchService {
     let state: WatchState = "active";
     if (dependsOn.length && !dependenciesSatisfied(store, dependsOn)) {
       const blocked = dependenciesBlocked(store, dependsOn);
-      if (blocked) throw Object.assign(new Error("cannot create a watch whose dependency is terminal without continueOnFailure"), { field: "dependsOn" });
-      state = "waiting";
-      nextRunAt = null;
+      if (blocked) {
+        if (input.continueOnFailure !== true) throw Object.assign(new Error("cannot create a watch whose dependency is terminal without continueOnFailure"), { field: "dependsOn" });
+        // continueOnFailure: start immediately even though the dependency will never succeed.
+      } else {
+        state = "waiting";
+        nextRunAt = null;
+      }
     }
     const watch = store.createWatch({
       id: `w_${randomUUID().slice(0, 12)}`,
@@ -255,7 +259,8 @@ export class WatchService {
       mode, goal: clampText(input.goal, 1000) || null,
       instruction: clampText(input.instruction, 2000) || null,
       schedule, patrol, wakePolicy, sensor, nextRunAt, lastLookAt: null,
-      dependsOn, groupId: clampText(input.groupId, 200) || null,
+      dependsOn, continueOnFailure: input.continueOnFailure === true,
+      groupId: clampText(input.groupId, 200) || null,
       deadline: numOrNull(input.deadline), until: clampText(input.until, 300) || null,
     });
     if (state === "waiting") store.updateWatch(watch.id, { state: "waiting", nextRunAt: null, updatedAt: now });
@@ -568,6 +573,9 @@ export class WatchService {
       if (blocked && !cur.continueOnFailure) {
         state = "paused";
         nextRunAt = null;
+      } else if (blocked && cur.continueOnFailure) {
+        state = "active";
+        nextRunAt = now;
       } else {
         state = "waiting";
         nextRunAt = null;

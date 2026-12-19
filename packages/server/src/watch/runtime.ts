@@ -366,8 +366,11 @@ export class WatchRuntime {
           this.#deps.service.runtimeUpdate(w.id, { state: "active", nextRunAt: next });
           this.#recordRun(w.id, { kind: "sensor", at: now, verdict: "active", decision: "dependency-satisfied", summary: `依赖已满足：${deps.join(",")}`, evidence: `deps=${deps.join(",")}` });
         } else if (blocked && !w.continueOnFailure) {
-          this.#deps.service.runtimeUpdate(w.id, { state: "paused", nextRunAt: null });
+          // emitEvent ignores waiting/paused watches: briefly mark active so the attention is recorded
+          // through the single voice, then pause (wake queued is filtered/cancelled while paused).
+          this.#deps.service.runtimeUpdate(w.id, { state: "active" });
           this.#deps.service.emitEvent(w.id, { kind: "attention", fingerprint: "dependency_blocked", summary: `前置关注未成功完成，已暂停：${deps.join(", ")}（可 resume --continue 或停止）`, urgency: "now", sourceKey: `dep-blocked:${w.id}:${now}` });
+          this.#deps.service.runtimeUpdate(w.id, { state: "paused", nextRunAt: null });
           this.#recordRun(w.id, { kind: "sensor", at: now, verdict: "attention", decision: "dependency-blocked", summary: "前置关注 failed/stopped" });
         } else if (blocked && w.continueOnFailure) {
           const next = this.#nextDueFor(w, now) ?? now;
@@ -867,7 +870,7 @@ export class WatchRuntime {
           const sourceKey = `cron-inc:${jobId}:${id}`;
           if (this.#deps.store.hasWatchEventSource(w.id, sourceKey)) continue;
           const summary = `cron 异常：${String(inc.summary ?? `作业 ${jobId} 出现 incident`).slice(0, 300)}`;
-          this.#deps.service.emitEvent(w.id, { kind: "attention", fingerprint: `cron-fail:${jobId}`, summary, urgency: "now", sourceKey });
+          this.#deps.service.emitEvent(w.id, { kind: "attention", fingerprint: `cron-inc:${jobId}:${id}`, summary, urgency: "now", sourceKey });
           this.#recordRun(w.id, { kind: "sensor", at: now, verdict: "attention", decision: "cron-incident", summary, runKey: sourceKey, evidence: `incident=${id}` });
         }
       }

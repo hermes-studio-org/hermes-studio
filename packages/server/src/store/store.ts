@@ -2898,13 +2898,13 @@ export class Store {
     schedule?: WatchSchedule | null; patrol?: WatchPatrol | null;
     wakePolicy?: WatchWakePolicy | null; sensor?: WatchSensorPolicy | null;
     nextRunAt?: number | null; lastLookAt?: number | null;
-    dependsOn?: string[]; groupId?: string | null; deadline?: number | null; until?: string | null;
+    dependsOn?: string[]; continueOnFailure?: boolean; groupId?: string | null; deadline?: number | null; until?: string | null;
   }): WatchView {
     this.#db.prepare(
       `insert into watches (id, key, title, owner_session_id, state, revision, chat_digest, level,
          escalate_after, stale_after, targets, created_at, updated_at, mode, goal, instruction,
-         schedule, patrol, wake_policy, sensor, next_run_at, last_look_at, depends_on, group_id, deadline, until)
-       values (?, ?, ?, ?, 'active', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         schedule, patrol, wake_policy, sensor, next_run_at, last_look_at, depends_on, continue_on_failure, group_id, deadline, until)
+       values (?, ?, ?, ?, 'active', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       w.id, w.key ?? null, w.title, w.ownerSessionId ?? null, w.chatDigest ? 1 : 0,
       w.level ?? null, w.escalateAfterMs ?? null, w.staleAfterMs ?? null,
@@ -2915,7 +2915,7 @@ export class Store {
       w.wakePolicy ? JSON.stringify(w.wakePolicy) : null,
       w.sensor ? JSON.stringify(w.sensor) : null,
       w.nextRunAt ?? null, w.lastLookAt ?? null,
-      JSON.stringify(w.dependsOn ?? []), w.groupId ?? null, w.deadline ?? null, w.until ?? null,
+      JSON.stringify(w.dependsOn ?? []), w.continueOnFailure ? 1 : 0, w.groupId ?? null, w.deadline ?? null, w.until ?? null,
     );
     return this.getWatch(w.id)!;
   }
