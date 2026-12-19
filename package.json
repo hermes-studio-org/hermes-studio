@@ -64,6 +64,7 @@
     "sentence-units": "tsx scripts/qa/sentence-units.mts",
     "emo-sentences-units": "tsx scripts/qa/emo-sentences-units.mts",
     "live-emo-captions": "tsx scripts/qa/live-emo-captions.mts",
+    "mic-calibration": "tsx scripts/qa/mic-calibration.mts",
     "emo-gate-units": "tsx scripts/qa/emo-gate-units.mts",
     "call-per-sentence-emo": "node scripts/qa/call-per-sentence-emo.mjs",
     "barge-gate": "tsx scripts/qa/barge-gate.mts",

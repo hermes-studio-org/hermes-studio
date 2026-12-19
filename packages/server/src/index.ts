@@ -47,7 +47,7 @@ import {
   SUMMARY_CHARS_RANGE, SUMMARY_MODEL_DEFAULT, SUMMARY_PROMPT_DEFAULT,
   SUMMARY_FULL_PROMPT_DEFAULT, SUMMARY_MAX_INPUT_CHARS, SUMMARY_THINKING_BUDGET,
   agentSettings, getSettings, initSettings, observerSettings, planHintSettings, publicSettings,
-  saveAgent, saveCall, saveObserver, savePrefs, saveProactivity, saveSettings, saveSummary, saveTheme, summarySettings,
+  saveAgent, saveCall, saveMic, saveObserver, savePrefs, saveProactivity, saveSettings, saveSummary, saveTheme, summarySettings,
   modelUsage,
 } from "./settings.js";
 import { ObserverHub } from "./observer/hub.js";
@@ -3376,6 +3376,7 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
         if (body.voice && typeof body.voice === "object") saveSettings(body.voice as Record<string, unknown>);
         if (body.theme && typeof body.theme === "object") saveTheme(body.theme as Record<string, unknown>);
         if (body.call && typeof body.call === "object") saveCall(body.call as Record<string, unknown>);
+        if (body.mic && typeof body.mic === "object") saveMic(body.mic as Record<string, unknown>);
         if (body.prefs && typeof body.prefs === "object") savePrefs(body.prefs as Record<string, unknown>);
         if (body.agent && typeof body.agent === "object") saveAgent(body.agent as Record<string, unknown>);
         if (body.observer && typeof body.observer === "object") saveObserver(body.observer as Record<string, unknown>);
@@ -3385,7 +3386,7 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
         if (body.prefs || body.observer) hub?.onPolicyChanged();
         if (body.summary && typeof body.summary === "object") saveSummary(body.summary as Record<string, unknown>);
         if (body.proactivity && typeof body.proactivity === "object") saveProactivity(body.proactivity as Record<string, unknown>);
-        if (!body.voice && !body.theme && !body.call && !body.prefs && !body.agent && !body.observer && !body.summary && !body.proactivity) saveSettings(body);
+        if (!body.voice && !body.theme && !body.call && !body.mic && !body.prefs && !body.agent && !body.observer && !body.summary && !body.proactivity) saveSettings(body);
         return send(res, 200, publicSettings());
       } catch (e) {
         // `field` rides along when the validator named one (#65): the page shows it under that input.
