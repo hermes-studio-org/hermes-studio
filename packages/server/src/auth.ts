@@ -36,6 +36,8 @@ export interface AuthPrincipal {
   expiresAt: number | null;
   /** session id — lets the sessions list mark which row is the caller */
   jti?: string;
+  /** Read-only observer role (issue #157 §7.5 #8): may read every surface, no mutations. */
+  readOnly?: boolean;
 }
 
 export interface AuthStatus {
@@ -48,6 +50,7 @@ export interface AuthStatus {
   sessions: number;
   /** ISO path of the machine token, so the boot log can point scripts at it */
   tokenFile: string | null;
+  readOnlyTokenFile: string | null;
   sessionTtlMs: number;
 }
 
@@ -178,6 +181,8 @@ export function sessionTtlMs(): number {
 let secret: Buffer | null = null;
 let tokenFile: string | null = null;
 let machineToken: string | null = null;
+let readOnlyTokenFile: string | null = null;
+let readOnlyToken: string | null = null;
 
 function readOrCreate(file: string, bytes: number): string {
   try {
@@ -214,6 +219,14 @@ export function initAuth(dataDir: string): AuthStatus {
     tokenFile = path.join(dataDir, "auth.token");
     machineToken = readOrCreate(tokenFile, 32);
   }
+  const envReadOnly = process.env.HERMES_STUDIO_READONLY_TOKEN?.trim();
+  if (envReadOnly) {
+    readOnlyTokenFile = null;
+    readOnlyToken = envReadOnly;
+  } else {
+    readOnlyTokenFile = path.join(dataDir, "readonly.token");
+    readOnlyToken = readOrCreate(readOnlyTokenFile, 32);
+  }
   return status();
 }
 
@@ -225,6 +238,7 @@ export function status(): AuthStatus {
     source: credentialSource(),
     sessions: records.length,
     tokenFile,
+    readOnlyTokenFile,
     sessionTtlMs: sessionTtlMs(),
   };
 }
@@ -563,6 +577,9 @@ export function authenticate(
 
   const token = bearer(headers.authorization) || url.searchParams.get("token") || "";
   if (verifyMachineToken(token)) return { kind: "token", username: st.username, expiresAt: null };
+  if (readOnlyToken && token && timingSafeEqual(Buffer.from(token), Buffer.from(readOnlyToken))) {
+    return { kind: "token", username: `${st.username}:readonly`, expiresAt: null, readOnly: true };
+  }
 
   const cookies = parseCookies(String(headers.cookie ?? ""));
   const session = verifySessionValue(cookies[COOKIE_NAME] ?? cookies[LEGACY_COOKIE_NAME], now);

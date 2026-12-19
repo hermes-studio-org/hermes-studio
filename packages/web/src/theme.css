@@ -4807,3 +4807,21 @@ html:has(.call-mode)::-webkit-scrollbar { display: none; }
   .act-row { flex-direction: column; }
   .act-acts { max-width: none; justify-content: flex-start; }
 }
+
+/* Activity / watches (issue #157 v0.60.0) */
+.bg-watches { padding: 4px 0 6px; }
+.bg-watch-head { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: transparent; color: inherit; cursor: pointer; padding: 2px 0; text-align: left; }
+.bg-watch-list { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
+.bg-watch-list li { display: flex; align-items: center; gap: 6px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.act-overview { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.act-stat { border: 1px solid var(--line); border-radius: 8px; padding: 8px; display: flex; flex-direction: column; gap: 2px; background: var(--bg-panel); }
+.act-stat strong { font-size: 20px; }
+.act-stat span { font-size: 11px; color: var(--text-dim, var(--muted, #888)); }
+.act-timeline { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.act-timeline li { display: flex; gap: 6px; align-items: baseline; }
+.act-looks, .act-rules { list-style: none; margin: 4px 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.act-rules li { display: flex; gap: 6px; align-items: center; }
+.act-rules .act-input { flex: 1; }
+.act-result { border-left: 3px solid var(--accent-dim); padding: 4px 8px; margin: 6px 0; }
+.act-tag.danger, .act-observer-head .danger { color: #e5534b; border-color: #e5534b; }
+.act-meta.act-dim, .act-dim { opacity: 0.7; }

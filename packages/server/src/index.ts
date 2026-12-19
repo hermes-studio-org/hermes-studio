@@ -52,6 +52,8 @@ import {
 } from "./settings.js";
 import { ObserverHub } from "./observer/hub.js";
 import { WatchService } from "./watch/service.js";
+import { ObserverEngine, type ObserverInput, type ObserverRunner } from "./watch/observer.js";
+import { GoalLedger } from "./watch/ledger.js";
 import {
   SPEAK_INTERVAL_MAX, allSessionSpeak, clearSessionSpeak, initSessionSpeak, resolveSpeak, setSessionSpeak,
 } from "./session-speak.js";
@@ -736,12 +738,18 @@ console.log("[hermes-studio] workflow 2.0 engine ready · " + workflow.listDefs(
 // Watches are STATE objects fed by external watcher/cron ticks (`POST /api/watches/:id/events`).
 // This service never wakes an agent and never schedules a watcher: its only timer is housekeeping
 // (folding progress digests, releasing deliveries held by quiet hours/snooze, due reminders).
+let observerEngine: ObserverEngine | null = null;
 const watchService = new WatchService({
   store,
   emit,
+  observerNotify: (id, _w, kind, summary) => { observerEngine?.notify(id, kind, summary); },
+  getObserverView: () => observerEngine?.stateView(),
   getProactivity: () => getSettings().proactivity,
+  isSessionBusy: (sid) => { try { return Boolean(sid && mgr.isBusy(sid)); } catch { return false; } },
+  isWatching: (sid) => notify.operatorWatching(sid),
+  inCall: () => Boolean(notify.callLiveSession()),
   publishNotice: (n) => {
-    const urgent = n.kind === "watch_attention";
+    const urgent = n.kind === "watch_attention" || n.kind === "watch_terminal";
     notify.publishWatch(
       {
         schema: 1, op: "upsert", activityId: n.activityId, revision: 1,
@@ -751,7 +759,7 @@ const watchService = new WatchService({
       },
       {
         op: "upsert", noticeId: n.activityId, title: n.title, body: n.body,
-        open: "/?view=activity", sticky: false,
+        open: "/?view=activity", sticky: n.kind === "watch_attention",
       },
       n.kind,
     );
@@ -760,6 +768,72 @@ const watchService = new WatchService({
   log: (line: string) => console.log(line),
 });
 watchService.start();
+
+// ---- Watch observer (issue #157 §7.3 #13-14): isolated system session, structured verdict ----
+// Enabled by default OFF unless HERMES_STUDIO_WATCH_OBSERVER=1 or toggled via /api/observer.
+const observerRunner: ObserverRunner = async (input, opts) => {
+  const scratch = path.join(DATA_DIR, "watch-observer", `obs-${randomUUID().slice(0, 8)}`);
+  fs.mkdirSync(scratch, { recursive: true });
+  const sid = (await mgr.create("hermes", scratch, "Watch Observer", { system: true })).id;
+  try {
+    // Read-only mode when the runtime offers one (same second line of defence as ObserverHub).
+    const modes = await new Promise<ReturnType<typeof mgr.modesOf>>((resolve) => {
+      const started = Date.now();
+      const poll = (): void => {
+        const m = mgr.modesOf(sid);
+        if (m?.availableModes?.some((x) => /read[-_ ]?only|readonly|plan/i.test(x.id) || /只读|规划/.test(x.name))) return resolve(m);
+        if (Date.now() - started > 5000) return resolve(m);
+        setTimeout(poll, 250).unref?.();
+      };
+      poll();
+    });
+    const wanted = modes?.availableModes?.find((m) => /read[-_ ]?only|readonly|plan/i.test(m.id) || /只读|规划/.test(m.name));
+    if (wanted) await mgr.setMode(sid, wanted.id).catch(() => undefined);
+    await mgr.awaitReady(sid, Math.min(opts.timeoutMs, 5000));
+    const before = store.messagesAfter(sid, 0, 500).reduce((m, r) => Math.max(m, r.seq), 0);
+    const prompt = [
+      "You are a READ-ONLY watch observer. You cannot message the target session, write files, or run actions.",
+      "Emit ONLY one JSON object: {\"verdict\":\"quiet|progress|attention|terminal\",\"summary\":string,\"actions\":string[],\"reason\":string,\"heldBack\":string,\"steps\":number}.",
+      "Use quiet unless the delta needs the operator. Do not wrap in prose.",
+      JSON.stringify(input),
+    ].join("\n");
+    await mgr.prompt(sid, prompt, []);
+    const deadline = Date.now() + opts.timeoutMs;
+    while (Date.now() < deadline && !opts.signal.aborted) {
+      const rows = store.messagesAfter(sid, before, 200).filter((r) => r.kind === "agent");
+      const last = rows.at(-1);
+      if (last) {
+        const txt = typeof (last.payload as { text?: unknown }).text === "string" ? String((last.payload as { text?: unknown }).text) : "";
+        const m = txt.match(/\{[\s\S]*\}/);
+        if (m) return txt;
+      }
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    throw new Error("observer timeout");
+  } finally {
+    void mgr.closeSession(sid).catch(() => undefined);
+  }
+};
+const observerEnabled = (): boolean => {
+  if (process.env.HERMES_STUDIO_WATCH_OBSERVER === "1") return true;
+  return Number(store.getObserverState().budget.enabled ?? 0) === 1;
+};
+observerEngine = new ObserverEngine({
+  store,
+  runner: observerRunner,
+  enabled: observerEnabled,
+  log: (line) => console.log(line),
+  onVerdict: (watchId, verdict) => {
+    if (verdict.verdict === "quiet") return;
+    watchService.emitEvent(watchId, {
+      kind: verdict.verdict,
+      summary: verdict.summary,
+      sourceKey: `observer:${randomUUID().slice(0, 12)}`,
+      fingerprint: verdict.verdict === "attention" ? `observer:${verdict.summary.slice(0, 24)}` : undefined,
+    });
+  },
+});
+const goalLedger = new GoalLedger({ store });
 
 // One row per interaction. A notification button carries an opaque actionId plus the ref the
 // publisher attached; the cockpit is the only place that knows what it means. Adding a new
@@ -2319,6 +2393,11 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
         return res.end(JSON.stringify({ error: "unauthorized", authRequired: true }));
       }
       (req as IncomingMessage & { principal?: auth.AuthPrincipal }).principal = who;
+      if (who?.readOnly && !["GET", "HEAD", "OPTIONS"].includes(String(req.method ?? "GET").toUpperCase())) {
+        res.writeHead(403, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "read-only role: mutations are disabled" }));
+        return;
+      }
     }
 
     // Web IDE bridge (issue #77). Placed AFTER the gate on purpose — that is what makes the proxy
@@ -2332,6 +2411,7 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
       return send(res, 200, {
         authEnabled: st.enabled,
         authenticated: Boolean(who),
+        readOnly: Boolean(who?.readOnly),
         kind: who?.kind ?? null,
         username: who?.username ?? null,
         // the account the cockpit would accept right now (what the settings page shows)
@@ -2608,12 +2688,23 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
     // Read/write API for watches, events, reminders. Auth: the global operator gate above already
     // ran (watcher scripts use the same machine token as the CLI). Watches keep no scheduler here.
     if (url.pathname === "/api/watches" && req.method === "GET") {
-      const snap: import("../../shared/src/index.js").WatchSnapshot = {
+      const sinceRaw = url.searchParams.get("since");
+      const snap: import("../../shared/src/index.js").WatchSnapshot & { observer?: import("../../shared/src/index.js").ObserverStateView; changes?: unknown[]; since?: number } = {
         watches: watchService.list(),
         reminders: store.listReminders(30),
         proactivity: getSettings().proactivity,
         serverNow: Date.now(),
+        cursor: store.watchCursor(),
+        morningBrief: store.listMorningBrief(20),
+        observer: observerEngine?.stateView(),
       };
+      if (sinceRaw !== null) {
+        const since = Number(sinceRaw);
+        if (Number.isFinite(since) && since >= 0) {
+          snap.changes = watchService.changesSince(since).changes;
+          snap.since = since;
+        }
+      }
       return send(res, 200, snap);
     }
     if (url.pathname === "/api/watches" && req.method === "POST") {
@@ -2658,6 +2749,12 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
             const w = watchService.resolveAttention(id, fp);
             return w ? send(res, 200, w) : send(res, 404, { error: "watch not found" });
           }
+          if (action === "ack" && req.method === "POST") {
+            const body = await readJson(req);
+            const fp = typeof body.fingerprint === "string" && body.fingerprint ? body.fingerprint : null;
+            const w = watchService.ackAttention(id, fp);
+            return w ? send(res, 200, w) : send(res, 404, { error: "watch not found" });
+          }
         } catch (e) {
           const field = (e as { field?: unknown })?.field;
           return send(res, 400, { error: String((e as Error)?.message ?? e), ...(typeof field === "string" ? { field } : {}) });
@@ -2675,6 +2772,129 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
     }
     if (url.pathname === "/api/reminders" && req.method === "GET") {
       return send(res, 200, { reminders: store.listReminders(50) });
+    }
+
+    // ---- Observer / feedback / learned rules / intent ledger (issue #157 §7.3 #11/#13/#14) ----
+    if (url.pathname === "/api/observer-state" && req.method === "GET") {
+      return send(res, 200, observerEngine?.stateView() ?? { paused: false, raisedWithoutInteraction: 0, looks: [], learned: [], heldBack: [], budget: {} });
+    }
+    if (url.pathname === "/api/observer" && (req.method === "POST" || req.method === "PATCH" || req.method === "PUT")) {
+      const body = await readJson(req);
+      if (body.resume === true) observerEngine?.resume();
+      if (body.enabled !== undefined) {
+        const st = store.getObserverState();
+        store.saveObserverState({ budget: { ...st.budget, enabled: body.enabled ? 1 : 0 } });
+      }
+      return send(res, 200, observerEngine?.stateView());
+    }
+    if (url.pathname === "/api/watch-feedback" && req.method === "POST") {
+      const body = await readJson(req);
+      const value = String(body.value ?? "");
+      if (!["useful", "not_useful", "dismiss"].includes(value)) return send(res, 400, { error: "value must be useful|not_useful|dismiss" });
+      const watch = store.getWatch(String(body.watchId ?? ""));
+      if (!watch) return send(res, 404, { error: "watch not found" });
+      const out = observerEngine!.feedback({
+        watchId: watch.id, fingerprint: typeof body.fingerprint === "string" ? body.fingerprint : null,
+        value: value as "useful" | "not_useful" | "dismiss",
+        text: typeof body.text === "string" ? body.text : undefined,
+      });
+      return send(res, 200, { ok: true, ...out });
+    }
+    if (url.pathname === "/api/rules" && req.method === "GET") {
+      return send(res, 200, { rules: store.listRules() });
+    }
+    if (url.pathname === "/api/rules" && req.method === "POST") {
+      const body = await readJson(req);
+      const text = String(body.text ?? "").trim().slice(0, 300);
+      if (!text) return send(res, 400, { error: "text is required" });
+      const now = Date.now();
+      const rule = { id: `rule_${randomUUID().slice(0, 8)}`, text, enabled: body.enabled !== false, source: "manual", createdAt: now, updatedAt: now };
+      store.addRule(rule);
+      return send(res, 201, { rule });
+    }
+    if (url.pathname === "/api/rules/test" && req.method === "POST") {
+      const body = await readJson(req);
+      return send(res, 200, { matches: observerEngine?.testRule(String(body.text ?? "")) ?? [] });
+    }
+    {
+      const m = url.pathname.match(/^\/api\/rules\/([^/]+)$/);
+      if (m && (req.method === "PATCH" || req.method === "POST" || req.method === "PUT")) {
+        const body = await readJson(req);
+        const rule = store.updateRule(decodeURIComponent(m[1]), {
+          text: typeof body.text === "string" ? body.text.trim().slice(0, 300) : undefined,
+          enabled: typeof body.enabled === "boolean" ? body.enabled : undefined,
+          updatedAt: Date.now(),
+        });
+        return rule ? send(res, 200, { rule }) : send(res, 404, { error: "rule not found" });
+      }
+    }
+    if (url.pathname === "/api/goals" && req.method === "GET") {
+      return send(res, 200, { goals: goalLedger.list() });
+    }
+    if (url.pathname === "/api/goals" && req.method === "POST") {
+      try {
+        const body = await readJson(req);
+        const goal = goalLedger.createGoal({ title: String(body.title ?? ""), steps: Array.isArray(body.steps) ? body.steps : [] });
+        return send(res, 201, { goal });
+      } catch (e) {
+        return send(res, 400, { error: String((e as Error)?.message ?? e) });
+      }
+    }
+    {
+      const m = url.pathname.match(/^\/api\/goals\/([^/]+)(?:\/(proposals|steps))?(?:\/([^/]+))?$/);
+      if (m) {
+        const gid = decodeURIComponent(m[1]);
+        const sub = m[2] ?? "";
+        const subId = m[3] ? decodeURIComponent(m[3]) : "";
+        try {
+          if (!sub && req.method === "GET") {
+            const g = goalLedger.get(gid);
+            return g ? send(res, 200, { goal: g }) : send(res, 404, { error: "goal not found" });
+          }
+          if (sub === "proposals" && req.method === "POST") {
+            const body = await readJson(req);
+            const proposal = goalLedger.propose(gid, { title: String(body.title ?? ""), reason: String(body.reason ?? ""), steps: Array.isArray(body.steps) ? body.steps : [] });
+            return send(res, 201, { proposal });
+          }
+          if (sub === "steps" && subId && (req.method === "PATCH" || req.method === "POST")) {
+            const body = await readJson(req);
+            const goal = goalLedger.updateStep(gid, subId, { title: typeof body.title === "string" ? body.title : undefined, state: typeof body.state === "string" ? body.state : undefined });
+            return goal ? send(res, 200, { goal }) : send(res, 404, { error: "step not found" });
+          }
+        } catch (e) {
+          const err = e as { message?: string; code?: string; status?: number; field?: string };
+          return send(res, err.status ?? (err.code === "proposal_required" ? 409 : 400), { error: String(err.message ?? e), code: err.code, field: err.field });
+        }
+      }
+    }
+    {
+      const m = url.pathname.match(/^\/api\/proposals\/([^/]+)\/decide$/);
+      if (m && req.method === "POST") {
+        const body = await readJson(req);
+        const decision = body.decision === "accepted" || body.accept === true ? "accepted" : "dismissed";
+        const p = goalLedger.decideProposal(decodeURIComponent(m[1]), decision);
+        return p ? send(res, 200, { proposal: p, goal: goalLedger.get(p.goalId) }) : send(res, 404, { error: "proposal not found" });
+      }
+    }
+    if (url.pathname === "/api/evaluations" && (req.method === "POST" || req.method === "GET")) {
+      if (req.method === "GET") {
+        const goals = goalLedger.list();
+        return send(res, 200, { evaluations: goals.flatMap((g) => g.evaluations) });
+      }
+      try {
+        const body = await readJson(req);
+        const out = goalLedger.evaluate({
+          goalId: typeof body.goalId === "string" ? body.goalId : null,
+          contractHash: String(body.contractHash ?? ""), runId: String(body.runId ?? ""),
+          attempt: Number(body.attempt ?? 0), verdict: body.verdict as import("../../shared/src/index.js").EvalVerdict,
+          approved: body.approved === true, evidenceDigest: String(body.evidenceDigest ?? ""),
+          summary: typeof body.summary === "string" ? body.summary : "",
+        });
+        return send(res, out.duplicate ? 200 : 201, out);
+      } catch (e) {
+        const err = e as { message?: string; code?: string; field?: string };
+        return send(res, err.code === "evaluation_conflict" ? 409 : 400, { error: String(err.message ?? e), code: err.code, field: err.field });
+      }
     }
 
     // ---- 定时作业（issue #92）：读 jobs.json / executions.db，写走 `hermes cron` CLI ----
@@ -4033,7 +4253,15 @@ wss.on("connection", (ws) => {
             if (msgs.length) sendEvt({ t: "messages", sessionId: sid, messages: msgs, hasMore: false, partial: true });
           }
           sendEvt(sessionsEvent());
-          sendEvt(watchService.snapshotEvent());
+          if (typeof cmd.watchCursor === "number" && cmd.watchCursor > 0) {
+            const out = watchService.changesSince(cmd.watchCursor);
+            for (const c of out.changes) {
+              sendEvt({ t: "watch", watch: c.watch as import("../../shared/src/index.js").WatchView, cursor: c.seq });
+            }
+            sendEvt(watchService.snapshotEvent());
+          } else {
+            sendEvt(watchService.snapshotEvent());
+          }
           break;
         }
         case "prompt": {

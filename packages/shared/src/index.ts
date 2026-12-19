@@ -457,7 +457,8 @@ export interface CronIncidentsView {
 // ---- Activity / watches (issue #157) ---------------------------------------------------------
 // Quiet-by-default supervision objects. A watch receives events (`liveness`, `progress`,
 // `attention`, `terminal`) from a watcher script / cron job; it owns no scheduler itself.
-export type WatchState = "active" | "done" | "stopped";
+export type ProactivityLevel = "off" | "low" | "default" | "high";
+export type WatchState = "active" | "stale" | "done" | "stopped";
 export type WatchEventKind = "liveness" | "progress" | "attention" | "terminal";
 
 export interface WatchTargetView {
@@ -474,6 +475,16 @@ export interface WatchAttentionView {
   since: number;
   resolvedAt?: number | null;
   notifiedAt?: number | null;
+  /** "now" = immediate push; "later" = panel/digest/morning brief only (sole-spokesperson rule). */
+  urgency?: "now" | "later";
+  ackedAt?: number | null;
+  escalatedAt?: number | null;
+}
+
+export interface WatchResultView {
+  body: string;
+  final: boolean;
+  quiet: boolean;
 }
 
 export interface WatchEventView {
@@ -483,6 +494,9 @@ export interface WatchEventView {
   fingerprint?: string | null;
   summary?: string | null;
   at: number;
+  sourceKey?: string | null;
+  quiet?: boolean;
+  result?: WatchResultView | null;
 }
 
 export interface WatchView {
@@ -497,9 +511,18 @@ export interface WatchView {
   revision: number;
   /** Per-watch: may `progress` events be folded into a server-side chat note? */
   chatDigest: boolean;
+  /** Per-watch proactivity override; null/absent = follow the global level. */
+  level?: ProactivityLevel | null;
+  /** Unresolved attention older than this escalates once (default 30 min). */
+  escalateAfterMs?: number | null;
+  /** No heartbeat for this long → stale + one attention (default 5 min). */
+  staleAfterMs?: number | null;
+  lastTickAt?: number | null;
+  staleAt?: number | null;
   targets: WatchTargetView[];
   progress?: string | null;
   summary?: string | null;
+  result?: WatchResultView | null;
   /** OPEN attentions only (resolved ones move to events / disappear from Needs attention). */
   attentions: WatchAttentionView[];
   createdAt: number;
@@ -520,10 +543,11 @@ export interface WatchReminderView {
   createdAt: number;
 }
 
-/** Global proactivity switch + quiet-hours window (issue #157; global instead of a 4-level matrix). */
+/** Global proactivity level + quiet-hours window (issue #157 §7.3 #8). `enabled` is kept as a
+ *  compatibility mirror: false === level "off". */
 export interface ProactivitySettings {
-  /** false = watches still record state/attention in the panel, but no notifications/notes. */
   enabled: boolean;
+  level: ProactivityLevel;
   quietHours: {
     enabled: boolean;
     /** HH:MM local time; the window may cross midnight (22:00 -> 08:00). */
@@ -534,6 +558,7 @@ export interface ProactivitySettings {
 
 export const PROACTIVITY_DEFAULT: ProactivitySettings = {
   enabled: true,
+  level: "default",
   quietHours: { enabled: false, start: "22:00", end: "08:00" },
 };
 
@@ -542,6 +567,110 @@ export interface WatchSnapshot {
   reminders: WatchReminderView[];
   proactivity: ProactivitySettings;
   serverNow: number;
+  /** Global monotonic cursor for watch changes (incremental reconnect via ?since=). */
+  cursor: number;
+  morningBrief: MorningBriefItem[];
+}
+
+export interface MorningBriefItem {
+  id: string;
+  watchId?: string | null;
+  title: string;
+  body: string;
+  at: number;
+  kind: "watch_digest" | "watch_attention" | "observer" | "other";
+}
+
+// ---- Intent / evaluation ledger (issue #157 §7.3 #11) ----------------------------------------
+export type GoalState = "active" | "paused" | "done" | "cancelled";
+export type StepState = "pending" | "in_progress" | "done" | "blocked" | "skipped";
+export type EvalVerdict = "verified" | "partial" | "unknown" | "contradicted";
+export type EvalDecision = "continue" | "replan" | "escalate" | "stop";
+
+export interface GoalStepView {
+  id: string;
+  title: string;
+  state: StepState;
+  updatedAt: number;
+}
+
+export interface PlanProposalView {
+  id: string;
+  goalId: string;
+  title: string;
+  reason: string;
+  /** Opaque proposed step list; applied only on accept. */
+  steps: Array<{ id?: string; title: string; state?: StepState }>;
+  status: "pending" | "accepted" | "dismissed";
+  createdAt: number;
+  decidedAt?: number | null;
+}
+
+export interface EvaluationView {
+  id: string;
+  goalId?: string | null;
+  contractHash: string;
+  runId: string;
+  attempt: number;
+  verdict: EvalVerdict;
+  decision: EvalDecision;
+  evidenceDigest: string;
+  summary: string;
+  createdAt: number;
+}
+
+export interface GoalView {
+  id: string;
+  title: string;
+  state: GoalState;
+  steps: GoalStepView[];
+  proposals: PlanProposalView[];
+  evaluations: EvaluationView[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+// ---- Feedback / learned rules / observer audit -----------------------------------------------
+export interface LearnedRuleView {
+  id: string;
+  text: string;
+  enabled: boolean;
+  createdAt: number;
+  updatedAt: number;
+  source?: string | null;
+}
+
+export interface WatchFeedbackView {
+  id: string;
+  watchId: string;
+  fingerprint?: string | null;
+  value: "useful" | "not_useful" | "dismiss";
+  at: number;
+}
+
+export interface ObserverLookView {
+  id: string;
+  watchId?: string | null;
+  at: number;
+  verdict: string;
+  decision: string;
+  summary: string;
+  reason?: string | null;
+  heldBack?: string | null;
+  error?: string | null;
+  durationMs?: number | null;
+  budgetUsed?: number | null;
+}
+
+export interface ObserverStateView {
+  paused: boolean;
+  pausedReason?: string | null;
+  pausedAt?: number | null;
+  raisedWithoutInteraction: number;
+  looks: ObserverLookView[];
+  learned: LearnedRuleView[];
+  heldBack: string[];
+  budget: { maxStepsPerLook: number; timeoutMs: number; perHour: number; perDay: number };
 }
 
 export interface UsageView {
@@ -797,9 +926,9 @@ export type ServerEvent =
   | { t: "workflow-started"; instanceId: string }
   /** Activity surface snapshot (issue #157): watches + reminders as STATE, sent on every connect
    *  (and after reminder changes) so a reloaded page is current without a REST sweep. */
-  | { t: "watch-snapshot"; watches: WatchView[]; reminders: WatchReminderView[] }
+  | { t: "watch-snapshot"; watches: WatchView[]; reminders: WatchReminderView[]; cursor?: number; morningBrief?: MorningBriefItem[]; observer?: ObserverStateView }
   /** One watch changed (event routed / action applied). Page upserts by id. */
-  | { t: "watch"; watch: WatchView }
+  | { t: "watch"; watch: WatchView; cursor?: number }
   | { t: "error"; error: string };
 
 /**
@@ -863,7 +992,7 @@ export interface WebNotice {
    *  its own (every one of those is a decision still waiting for an answer). */
   noticeId: string;
   /** Semantic kind, for the page's own choices (per-kind sound, and whether a click is expected). */
-  kind: "agent_running" | "approval" | "agent_done" | "error" | "watch_attention" | "watch_reminder";
+  kind: "agent_running" | "approval" | "agent_done" | "error" | "watch_attention" | "watch_reminder" | "watch_terminal";
   /** What happened (short — the line the OS draws first). */
   title: string;
   /** `<会话名> · <detail>`, the same shape the phone's cards use. */
@@ -995,7 +1124,7 @@ export interface AttachmentSummary {
 }
 
 export type ClientCommand =
-  | { t: "resume"; lastSeq: Record<string, number> }
+  | { t: "resume"; lastSeq: Record<string, number>; watchCursor?: number }
   /** `steer: true` = 「忙时插话」: if a turn is still running, put this sentence INTO that running
    *  turn (Hermes' own steer, ACP `/steer <text>` → gateway `session.steer`) instead of cancelling
    *  and starting over — the agent adjusts while it works. Call mode sends every utterance this way

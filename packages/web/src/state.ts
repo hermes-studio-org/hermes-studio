@@ -17,6 +17,8 @@ import type {
   TurnTrace,
   WatchReminderView,
   WatchView,
+  MorningBriefItem,
+  ObserverStateView,
 } from "../../shared/src/index";
 import { blockKeyOf, foldTextRow, reindexBlocks } from "./transcript";
 import { changesOfTool, type ToolChange } from "./changes";
@@ -422,6 +424,9 @@ export interface StoreSnapshot {
   /** Activity surface (issue #157): watches + reminders as state, pushed by `watch-snapshot`. */
   watches: WatchView[];
   reminders: WatchReminderView[];
+  watchesCursor: number;
+  morningBrief: MorningBriefItem[];
+  observer: ObserverStateView | null;
   version: number;
 }
 
@@ -433,6 +438,7 @@ export type AuthState = "unknown" | "in" | "out";
 export interface AuthInfo {
   authEnabled: boolean;
   authenticated: boolean;
+  readOnly?: boolean;
   kind: "session" | "token" | null;
   username: string | null;
   expiresAt: number | null;
@@ -578,6 +584,10 @@ export class Cockpit {
   #snapshot: StoreSnapshot;
   #watches: WatchView[] = [];
   #reminders: WatchReminderView[] = [];
+  #watchCursor = 0;
+  #morningBrief: MorningBriefItem[] = [];
+  #observer: ObserverStateView | null = null;
+  #watchPollTimer: ReturnType<typeof setInterval> | null = null;
 
   /** Remember which slot the operator was in, so a reload (or a phone waking up)
    *  lands back where they were instead of the oldest session (QA#7). */
@@ -751,15 +761,41 @@ export class Cockpit {
    *  worth it — an unauthenticated upgrade is refused with 401). */
   /** Pull the Activity snapshot over REST (the WS `watch-snapshot` frame is the normal path; this
    *  is the panel's explicit refresh, and a fallback if the frame was missed). */
-  async refreshWatches(): Promise<void> {
+  async refreshWatches(since = this.#watchCursor): Promise<void> {
     try {
-      const res = await fetch("/api/watches", { credentials: "same-origin" });
+      const res = await fetch(`/api/watches${since > 0 ? `?since=${since}` : ""}`, { credentials: "same-origin" });
       if (!res.ok) return;
-      const body = (await res.json()) as { watches?: WatchView[]; reminders?: WatchReminderView[] };
-      if (Array.isArray(body.watches)) this.#watches = [...body.watches].sort((a, b) => b.updatedAt - a.updatedAt);
+      const body = (await res.json()) as {
+        watches?: WatchView[]; reminders?: WatchReminderView[]; cursor?: number;
+        changes?: Array<{ seq: number; kind: string; watch: WatchView | null }>;
+        morningBrief?: MorningBriefItem[]; observer?: ObserverStateView;
+      };
+      if (Array.isArray(body.changes) && body.changes.length) {
+        const map = new Map(this.#watches.map((w) => [w.id, w]));
+        for (const c of body.changes) {
+          if (c.kind === "delete" || !c.watch) map.delete(c.watch?.id ?? "");
+          else map.set(c.watch.id, c.watch);
+        }
+        this.#watches = [...map.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+      } else if (Array.isArray(body.watches)) {
+        this.#watches = [...body.watches].sort((a, b) => b.updatedAt - a.updatedAt);
+      }
       if (Array.isArray(body.reminders)) this.#reminders = body.reminders;
+      if (typeof body.cursor === "number") this.#watchCursor = Math.max(this.#watchCursor, body.cursor);
+      if (Array.isArray(body.morningBrief)) this.#morningBrief = body.morningBrief;
+      if (body.observer) this.#observer = body.observer;
       this.bump();
     } catch { /* keep the last snapshot */ }
+  }
+
+  #startWatchPolling(): void {
+    if (this.#watchPollTimer) return;
+    this.#watchPollTimer = setInterval(() => { void this.refreshWatches(); }, 10_000);
+  }
+
+  #stopWatchPolling(): void {
+    if (this.#watchPollTimer) clearInterval(this.#watchPollTimer);
+    this.#watchPollTimer = null;
   }
 
   async checkAuth(): Promise<void> {
@@ -922,6 +958,9 @@ export class Cockpit {
       unread: new Set([...this.#unread, ...this.#manualUnread]),
       watches: this.#watches,
       reminders: this.#reminders,
+      watchesCursor: this.#watchCursor,
+      morningBrief: this.#morningBrief,
+      observer: this.#observer,
       version: this.#version,
     };
   }
@@ -1003,7 +1042,8 @@ export class Cockpit {
       this.net = "ok";
       this.netError = "";
       this.#retry = 0;
-      ws.send(JSON.stringify({ t: "resume", lastSeq: this.lastSeq } satisfies ClientCommand));
+      this.#stopWatchPolling();
+      ws.send(JSON.stringify({ t: "resume", lastSeq: this.lastSeq, watchCursor: this.#watchCursor } satisfies ClientCommand));
       // flush anything the operator tapped while we were offline
       while (this.#outbox.length) {
         const cmd = this.#outbox.shift()!;
@@ -1023,6 +1063,7 @@ export class Cockpit {
     ws.onmessage = (ev) => this.apply(JSON.parse(ev.data) as ServerEvent);
     ws.onclose = () => {
       this.conn = "offline";
+      this.#startWatchPolling();
       this.bump();
       if (this.auth === "out") return;
       const delay = Math.min(10_000, 800 * 2 ** this.#retry++);
@@ -2762,12 +2803,17 @@ export class Cockpit {
       case "watch-snapshot": {
         this.#watches = [...e.watches].sort((a, b) => b.updatedAt - a.updatedAt);
         this.#reminders = e.reminders;
+        if (typeof e.cursor === "number") this.#watchCursor = Math.max(this.#watchCursor, e.cursor);
+        if (Array.isArray(e.morningBrief)) this.#morningBrief = e.morningBrief;
+        if (e.observer) this.#observer = e.observer;
+        this.#stopWatchPolling();
         break;
       }
       case "watch": {
         const next = this.#watches.filter((w) => w.id !== e.watch.id);
         next.push(e.watch);
         this.#watches = next.sort((a, b) => b.updatedAt - a.updatedAt);
+        if (typeof e.cursor === "number") this.#watchCursor = Math.max(this.#watchCursor, e.cursor);
         break;
       }
       case "workflow-started": {

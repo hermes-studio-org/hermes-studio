@@ -1,0 +1,315 @@
+// Watch observer (issue #157 §7.3 #13-14, §7.5 #15-16).
+//
+// Isolation rules:
+//   · The observer gets ONLY a brief + event delta + learned rules. It never receives the
+//     target session's transcript, and its runner spawns a separate system session in its own
+//     scratch directory with a read-only mode when the backend supports one.
+//   · It can only emit a structured verdict (quiet/progress/attention/terminal). Anything else
+//     (malformed JSON, unknown verdict, timeout, budget exhaustion) falls back to the
+//     deterministic watcher result and is recorded with observer_error.
+//   · Burst merging + hourly/daily budgets + auto-pause after 3 raised items with no feedback.
+import { randomUUID } from "node:crypto";
+import type {
+  LearnedRuleView, ObserverLookView, ObserverStateView, WatchView,
+} from "../../../shared/src/index.js";
+import type { Store } from "../store/store.js";
+
+export const OBSERVER_VERDICTS = ["quiet", "progress", "attention", "terminal"] as const;
+/** The observer is read-only: actions that would speak to the user or touch state are rejected. */
+const FORBIDDEN_ACTION = /^(send|message|post|reply|write|edit|patch|exec|shell|run|spawn|kill|delete|remove|approve|click|publish)/i;
+export function hasForbiddenAction(raw: unknown): string | null {
+  let v = raw;
+  if (typeof v === "string") {
+    const m = v.match(/\{[\s\S]*\}/);
+    if (!m) return null;
+    try { v = JSON.parse(m[0]); } catch { return null; }
+  }
+  if (!v || typeof v !== "object") return null;
+  const actions = (v as { actions?: unknown }).actions;
+  if (!Array.isArray(actions)) return null;
+  const bad = actions.find((a) => typeof a === "string" && FORBIDDEN_ACTION.test(a.trim()));
+  return typeof bad === "string" ? bad.trim().slice(0, 80) : null;
+}
+export type ObserverVerdictKind = (typeof OBSERVER_VERDICTS)[number];
+
+export interface ObserverOutput {
+  verdict: ObserverVerdictKind;
+  summary: string;
+  actions?: string[];
+  reason?: string;
+  heldBack?: string;
+  /** Number of tool/model steps the runner spent (for budget/audit). */
+  steps?: number;
+}
+
+export interface ObserverInput {
+  watchId: string;
+  brief: { title: string; state: string; summary?: string | null; progress?: string | null; targets: unknown };
+  delta: { kind: string; summary: string; count: number };
+  rules: Array<{ id: string; text: string }>;
+}
+
+export type ObserverRunner = (input: ObserverInput, opts: { timeoutMs: number; signal: AbortSignal }) => Promise<unknown>;
+
+export interface ObserverDeps {
+  store: Store;
+  /** Apply a validated verdict to the deterministic service (single routing owner). */
+  onVerdict?: (watchId: string, verdict: ObserverOutput) => void;
+  runner?: ObserverRunner;
+  enabled?: () => boolean;
+  now?: () => number;
+  budget?: Partial<ObserverBudget>;
+  mergeMs?: number;
+  log?: (line: string) => void;
+}
+
+export interface ObserverBudget {
+  maxStepsPerLook: number;
+  timeoutMs: number;
+  perHour: number;
+  perDay: number;
+}
+
+export const OBSERVER_BUDGET_DEFAULT: ObserverBudget = {
+  maxStepsPerLook: 6,
+  timeoutMs: 15_000,
+  perHour: 30,
+  perDay: 720,
+};
+
+interface PendingBurst {
+  watchId: string;
+  kind: string;
+  summary: string;
+  count: number;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+export class ObserverEngine {
+  #deps: ObserverDeps;
+  #now: () => number;
+  #budget: ObserverBudget;
+  #mergeMs: number;
+  #pending = new Map<string, PendingBurst>();
+  #inFlight = 0;
+
+  constructor(deps: ObserverDeps) {
+    this.#deps = deps;
+    this.#now = deps.now ?? (() => Date.now());
+    this.#budget = { ...OBSERVER_BUDGET_DEFAULT, ...(deps.budget ?? {}) };
+    this.#mergeMs = deps.mergeMs ?? 120;
+  }
+
+  stateView(): ObserverStateView {
+    const st = this.#deps.store.getObserverState();
+    const looks = this.#deps.store.listObserverLooks(30).slice().reverse();
+    const held = looks.map((l) => l.heldBack).filter((x): x is string => Boolean(x));
+    return {
+      paused: st.paused, pausedReason: st.pausedReason, pausedAt: st.pausedAt,
+      raisedWithoutInteraction: st.raisedWithoutInteraction,
+      looks, learned: this.#deps.store.listRules(), heldBack: held.slice(0, 20),
+      budget: { ...this.#budget },
+    };
+  }
+
+  /** Feed one watch event into the observer. Bursts for the same watch within mergeMs coalesce. */
+  notify(watchId: string, kind: string, summary: string): void {
+    if (!this.#enabled()) return;
+    const st = this.#deps.store.getObserverState();
+    if (st.paused) return;
+    const cur = this.#pending.get(watchId);
+    if (cur) {
+      cur.count += 1;
+      cur.kind = kind;
+      cur.summary = summary || cur.summary;
+      return;
+    }
+    const burst: PendingBurst = { watchId, kind, summary, count: 1, timer: null };
+    burst.timer = setTimeout(() => { void this.flush(watchId); }, this.#mergeMs);
+    burst.timer.unref?.();
+    this.#pending.set(watchId, burst);
+  }
+
+  /** Test hook / graceful shutdown: immediately flush a watch's pending burst. */
+  async flush(watchId?: string): Promise<void> {
+    const ids = watchId ? [watchId] : [...this.#pending.keys()];
+    for (const id of ids) {
+      const burst = this.#pending.get(id);
+      if (!burst) continue;
+      if (burst.timer) clearTimeout(burst.timer);
+      this.#pending.delete(id);
+      await this.#lookWithBudget(burst);
+    }
+  }
+
+  #enabled(): boolean {
+    return this.#deps.enabled ? this.#deps.enabled() : true;
+  }
+
+  #withinBudget(now: number): { ok: boolean; why?: string } {
+    const looks = this.#deps.store.listObserverLooks(1000);
+    const hour = looks.filter((l) => now - l.at < 3_600_000).length;
+    const day = looks.filter((l) => now - l.at < 86_400_000).length;
+    if (hour >= this.#budget.perHour) return { ok: false, why: "hourly budget reached" };
+    if (day >= this.#budget.perDay) return { ok: false, why: "daily budget reached" };
+    return { ok: true };
+  }
+
+  async #lookWithBudget(burst: PendingBurst): Promise<ObserverLookView | null> {
+    const now = this.#now();
+    const within = this.#withinBudget(now);
+    if (!within.ok) {
+      this.#recordLook({
+        id: `look_${randomUUID().slice(0, 10)}`, watchId: burst.watchId, at: now,
+        verdict: "quiet", decision: "quiet", summary: "", heldBack: burst.summary,
+        error: `observer_error: ${within.why}`, durationMs: 0, budgetUsed: 0,
+      });
+      return null;
+    }
+    const watch = this.#deps.store.getWatch(burst.watchId);
+    if (!watch) return null;
+    const input: ObserverInput = {
+      watchId: watch.id,
+      brief: { title: watch.title, state: watch.state, summary: watch.summary, progress: watch.progress, targets: watch.targets },
+      delta: { kind: burst.kind, summary: burst.summary, count: burst.count },
+      rules: this.#deps.store.listRules().filter((r) => r.enabled).map((r) => ({ id: r.id, text: r.text })),
+    };
+    const started = this.#now();
+    const controller = new AbortController();
+    let raw: unknown;
+    let error: string | null = null;
+    this.#inFlight += 1;
+    try {
+      if (!this.#deps.runner) throw new Error("observer runner not configured");
+      raw = await Promise.race([
+        this.#deps.runner(input, { timeoutMs: this.#budget.timeoutMs, signal: controller.signal }),
+        new Promise((_, reject) => setTimeout(() => {
+          controller.abort();
+          reject(new Error("observer timeout"));
+        }, this.#budget.timeoutMs)),
+      ]);
+    } catch (e) {
+      error = `observer_error: ${String((e as Error)?.message ?? e)}`;
+    } finally {
+      this.#inFlight -= 1;
+    }
+    const durationMs = this.#now() - started;
+    let verdict = error ? null : validateObserverOutput(raw);
+    if (!error && raw) {
+      const bad = hasForbiddenAction(raw);
+      if (bad) { error = `observer_error: disallowed action blocked: ${bad}`; verdict = null; }
+    }
+    if (!error && verdict && Number((raw as { steps?: unknown } | null)?.steps ?? 0) > this.#budget.maxStepsPerLook) {
+      error = `observer_error: step budget exceeded (${String((raw as { steps?: unknown }).steps)} > ${this.#budget.maxStepsPerLook})`;
+      verdict = null;
+    }
+    if (!verdict) {
+      error = error ?? "observer_error: invalid output";
+      // Deterministic fallback: attention/terminal stay as they are; progress/liveness stay quiet.
+      verdict = {
+        verdict: burst.kind === "attention" ? "attention" : burst.kind === "terminal" ? "terminal" : "quiet",
+        summary: burst.summary, reason: "deterministic fallback",
+      };
+    }
+    const steps = Number((raw as { steps?: unknown } | null)?.steps ?? 1);
+    const capped = Math.max(0, Math.min(Number.isFinite(steps) ? steps : 1, this.#budget.maxStepsPerLook));
+    const look: ObserverLookView = {
+      id: `look_${randomUUID().slice(0, 10)}`, watchId: burst.watchId, at: this.#now(),
+      verdict: error && raw ? "fallback" : verdict.verdict,
+      decision: verdict.verdict, summary: verdict.summary ?? "",
+      reason: verdict.reason ?? null, heldBack: verdict.heldBack ?? null,
+      error, durationMs, budgetUsed: capped,
+    };
+    this.#recordLook(look);
+    if (!error && raw) {
+      this.#applyVerdict(watch, verdict);
+    }
+    return look;
+  }
+
+  #applyVerdict(watch: WatchView, verdict: ObserverOutput): void {
+    const st = this.#deps.store.getObserverState();
+    if (verdict.verdict === "attention" || verdict.verdict === "terminal") {
+      const raised = st.raisedWithoutInteraction + 1;
+      if (raised >= 3) {
+        this.#deps.store.saveObserverState({
+          paused: true, pausedReason: "连续 3 条主动提醒没有收到反馈，已自动暂停", pausedAt: this.#now(),
+          raisedWithoutInteraction: raised,
+        });
+        this.#deps.log?.("[watch] observer auto-paused after 3 raised items without feedback");
+      } else {
+        this.#deps.store.saveObserverState({ raisedWithoutInteraction: raised });
+      }
+    }
+    this.#deps.onVerdict?.(watch.id, verdict);
+  }
+
+  #recordLook(l: ObserverLookView): void {
+    this.#deps.store.addObserverLook(l);
+  }
+
+  /** Useful/Not useful/dismiss feedback: resets the no-interaction counter and teaches a rule. */
+  feedback(input: { watchId: string; fingerprint?: string | null; value: "useful" | "not_useful" | "dismiss"; text?: string }): { rule: LearnedRuleView | null } {
+    const now = this.#now();
+    const watch = this.#deps.store.getWatch(input.watchId);
+    this.#deps.store.addFeedback({
+      id: `fb_${randomUUID().slice(0, 10)}`, watchId: input.watchId, fingerprint: input.fingerprint ?? null,
+      value: input.value, at: now,
+    });
+    this.#deps.store.saveObserverState({ raisedWithoutInteraction: 0 });
+    const summary = (input.text ?? watch?.summary ?? watch?.title ?? "").trim();
+    if (!summary) return { rule: null };
+    const prefix = input.value === "useful" ? "用户认可：" : input.value === "not_useful" ? "用户不感兴趣：" : "用户忽略：";
+    const rule: LearnedRuleView = {
+      id: `rule_${randomUUID().slice(0, 8)}`, text: `${prefix}${summary}`.slice(0, 300),
+      enabled: input.value === "useful", source: `feedback:${input.value}`, createdAt: now, updatedAt: now,
+    };
+    this.#deps.store.addRule(rule);
+    return { rule };
+  }
+
+  resume(): void {
+    this.#deps.store.saveObserverState({ paused: false, pausedReason: null, pausedAt: null, raisedWithoutInteraction: 0 });
+  }
+
+  /** Rule test: returns recent watch events whose summary matches the supplied text/rule. */
+  testRule(text: string, limit = 10): Array<{ watchId: string; kind: string; summary: string; at: number }> {
+    const needle = text.trim().toLowerCase();
+    if (!needle) return [];
+    const out: Array<{ watchId: string; kind: string; summary: string; at: number }> = [];
+    for (const w of this.#deps.store.listWatches()) {
+      for (const e of this.#deps.store.listWatchEvents(w.id, 200)) {
+        const hay = `${e.kind} ${e.summary ?? ""}`.toLowerCase();
+        if (hay.includes(needle)) out.push({ watchId: w.id, kind: e.kind, summary: e.summary ?? "", at: e.at });
+      }
+    }
+    return out.sort((a, b) => b.at - a.at).slice(0, limit);
+  }
+}
+
+export function validateObserverOutput(raw: unknown): ObserverOutput | null {
+  let v = raw;
+  if (typeof v === "string") {
+    // Allow fenced/unfenced JSON emitted by a model.
+    const m = v.match(/\{[\s\S]*\}/);
+    if (!m) return null;
+    try { v = JSON.parse(m[0]); } catch { return null; }
+  }
+  if (!v || typeof v !== "object") return null;
+  const o = v as Record<string, unknown>;
+  const verdict = String(o.verdict ?? "");
+  if (!OBSERVER_VERDICTS.includes(verdict as ObserverVerdictKind)) return null;
+  const summary = typeof o.summary === "string" ? o.summary.trim().slice(0, 800) : "";
+  if (!summary) return null;
+  if (o.actions !== undefined && (!Array.isArray(o.actions) || o.actions.some((a) => typeof a !== "string"))) return null;
+  if (o.reason !== undefined && typeof o.reason !== "string") return null;
+  if (o.heldBack !== undefined && typeof o.heldBack !== "string") return null;
+  return {
+    verdict: verdict as ObserverVerdictKind,
+    summary,
+    actions: (o.actions as string[] | undefined)?.slice(0, 10),
+    reason: typeof o.reason === "string" ? o.reason.slice(0, 500) : undefined,
+    heldBack: typeof o.heldBack === "string" ? o.heldBack.slice(0, 500) : undefined,
+    steps: typeof o.steps === "number" && Number.isFinite(o.steps) ? o.steps : undefined,
+  };
+}

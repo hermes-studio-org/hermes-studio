@@ -1,8 +1,8 @@
-// Activity panel (issue #157): a READ-ONLY view of the watch/attention/reminder state, plus the
-// operator actions that steer it (resolve / snooze / stop / chatDigest / global pause). No agent is
-// woken from here: the server owns routing, the page only renders state and sends intents.
+// Activity panel (issue #157 full contract): global overview + sections + detail timeline + actions,
+// observer looks / learned rules / feedback, and read-only role handling. The page renders state and
+// sends intents; the server owns routing, outbox, quiet hours, and the single notification channel.
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
-import type { ProactivitySettings, WatchView } from "../../shared/src/index.js";
+import type { ObserverStateView, ProactivitySettings, WatchView } from "../../shared/src/index.js";
 import { cockpit } from "./state";
 import { IconClose, IconRefresh } from "./Icons";
 
@@ -35,53 +35,75 @@ async function post(path: string, body: unknown, method: "POST" | "PATCH" | "PUT
   }
 }
 
-export function ActivityPanel({ onClose }: { onClose: () => void }): JSX.Element {
+export function ActivityPanel({ onClose, focusSessionId }: { onClose: () => void; focusSessionId?: string | null }): JSX.Element {
   const snap = useSyncExternalStore(cockpit.subscribe, cockpit.getSnapshot);
+  const readOnly = Boolean(snap.authInfo?.readOnly);
   const watches = snap.watches;
   const reminders = snap.reminders;
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState("");
   const [proactivity, setProactivity] = useState<ProactivitySettings | null>(null);
+  const [observer, setObserver] = useState<ObserverStateView | null>(null);
   const [reminderText, setReminderText] = useState("");
   const [reminderAt, setReminderAt] = useState("");
+  const [detail, setDetail] = useState<WatchView | null>(null);
+  const [ruleDraft, setRuleDraft] = useState<Record<string, string>>({});
+  const [ruleTest, setRuleTest] = useState("");
+  const [ruleMatches, setRuleMatches] = useState<Array<{ watchId: string; kind: string; summary: string; at: number }> | null>(null);
 
-  const loadSettings = useCallback(async (): Promise<void> => {
+  const loadMeta = useCallback(async (): Promise<void> => {
     try {
-      const res = await fetch("/api/settings", { credentials: "same-origin" });
-      if (!res.ok) return;
-      const body = (await res.json()) as { proactivity?: ProactivitySettings };
-      if (body.proactivity) setProactivity(body.proactivity);
-    } catch { /* panel still works without the switch */ }
+      const [sres, ores] = await Promise.all([
+        fetch("/api/settings", { credentials: "same-origin" }),
+        fetch("/api/observer-state", { credentials: "same-origin" }),
+      ]);
+      if (sres.ok) {
+        const body = (await sres.json()) as { proactivity?: ProactivitySettings };
+        if (body.proactivity) setProactivity(body.proactivity);
+      }
+      if (ores.ok) setObserver((await ores.json()) as ObserverStateView);
+    } catch { /* panel still works without meta */ }
   }, []);
-  useEffect(() => { void loadSettings(); }, [loadSettings]);
+  useEffect(() => { void loadMeta(); }, [loadMeta]);
 
   const act = async (key: string, path: string, body: unknown, method: "POST" | "PATCH" | "PUT" = "POST"): Promise<void> => {
+    if (readOnly) return;
     setBusy(key);
     setErr("");
     const e = await post(path, body, method);
     if (e) setErr(e);
     setBusy("");
+    if (!e) void loadMeta();
+  };
+
+  const openDetail = async (id: string): Promise<void> => {
+    try {
+      const res = await fetch(`/api/watches/${encodeURIComponent(id)}`, { credentials: "same-origin" });
+      if (res.ok) setDetail((await res.json()) as WatchView);
+    } catch { /* ignore */ }
+  };
+
+  const refresh = (): void => {
+    void loadMeta();
+    void cockpit.refreshWatches();
+    if (detail) void openDetail(detail.id);
   };
 
   const toggleProactivity = (): void => {
-    if (!proactivity) return;
-    const next = { ...proactivity, enabled: !proactivity.enabled };
+    if (!proactivity || readOnly) return;
+    const next = { ...proactivity, enabled: !proactivity.enabled, level: proactivity.enabled ? "off" as const : "default" as const };
     setProactivity(next);
     void act("proactivity", "/api/settings", { proactivity: next }, "PUT");
   };
 
-  const refresh = (): void => {
-    // The WS snapshot is the source of truth; this pulls the same REST snapshot and reloads the switch.
-    void loadSettings();
-    void cockpit.refreshWatches();
-  };
-
-  const needs = watches.filter((w) => w.state === "active" && w.attentions.length > 0);
+  const needs = watches.filter((w) => (w.state === "active" || w.state === "stale") && w.attentions.length > 0);
+  const stale = watches.filter((w) => w.state === "stale");
   const active = watches.filter((w) => w.state === "active");
-  const recent = watches.filter((w) => w.state !== "active");
+  const recent = watches.filter((w) => w.state === "done" || w.state === "stopped");
   const pendingReminders = reminders.filter((r) => r.deliveredAt == null);
 
   const addReminder = async (): Promise<void> => {
+    if (readOnly) return;
     const text = reminderText.trim();
     if (!text) return;
     const body: Record<string, unknown> = { text };
@@ -91,7 +113,11 @@ export function ActivityPanel({ onClose }: { onClose: () => void }): JSX.Element
     }
     const e = await post("/api/reminders", body);
     if (e) setErr(e);
-    else { setReminderText(""); setReminderAt(""); }
+    else { setReminderText(""); setReminderAt(""); void loadMeta(); }
+  };
+
+  const feedback = async (w: WatchView, value: "useful" | "not_useful" | "dismiss"): Promise<void> => {
+    await act(`fb:${w.id}:${value}`, "/api/watch-feedback", { watchId: w.id, value }, "POST");
   };
 
   const row = (w: WatchView): JSX.Element => (
@@ -100,16 +126,18 @@ export function ActivityPanel({ onClose }: { onClose: () => void }): JSX.Element
         <div className="act-title">
           <span className={`act-dot ${w.state}`} aria-hidden />
           {w.title}
+          {w.level ? <span className="act-tag" title="此 watch 单独覆盖的档位">{w.level}</span> : null}
           {w.chatDigest ? <span className="act-tag" title="进度摘要会折进聊天（服务端 note，不进模型回合）">进度摘要</span> : null}
           {w.snoozeUntil && w.snoozeUntil > Date.now() ? <span className="act-tag" title={`暂停到 ${when(w.snoozeUntil)}`}>已暂停</span> : null}
         </div>
         <div className="act-meta">
-          {(w.state === "active" ? (w.progress || w.summary) : (w.summary || w.progress)) || "（还没有进度）"}
+          {(w.state === "active" || w.state === "stale" ? (w.progress || w.summary) : (w.summary || w.progress)) || "（还没有进度）"}
         </div>
         <div className="act-meta act-dim">
           {w.ownerSessionId ? `会话 ${w.ownerSessionId.slice(0, 8)}` : "无归属会话"}
           {` · 更新 ${ago(w.updatedAt)}`}
           {w.lastEventAt ? ` · 最后事件 ${ago(w.lastEventAt)}` : ""}
+          {w.lastTickAt ? ` · 心跳 ${ago(w.lastTickAt)}` : ""}
           {` · r${w.revision}`}
         </div>
         {w.targets.length ? (
@@ -125,22 +153,23 @@ export function ActivityPanel({ onClose }: { onClose: () => void }): JSX.Element
         ) : null}
       </div>
       <div className="act-acts">
+        <button type="button" className="act-btn" onClick={() => void openDetail(w.id)} data-act-detail={w.id}>详情</button>
         {w.ownerSessionId ? (
-          <button type="button" className="act-btn" onClick={() => { cockpit.setActive(w.ownerSessionId!); onClose(); }}>打开会话</button>
+          <button type="button" className="act-btn" onClick={() => { cockpit.setActive(w.ownerSessionId!); onClose(); }} data-act-open-session>打开会话</button>
         ) : null}
         <button
-          type="button" className="act-btn" disabled={busy === `digest:${w.id}`}
+          type="button" className="act-btn" disabled={readOnly || busy === `digest:${w.id}`}
           title="每窗进度摘要：开=折进聊天的服务端 note；关=只进 Activity 面板"
           onClick={() => void act(`digest:${w.id}`, `/api/watches/${encodeURIComponent(w.id)}`, { chatDigest: !w.chatDigest }, "PATCH")}
         >{w.chatDigest ? "关进度摘要" : "开进度摘要"}</button>
-        {w.state === "active" ? (
+        {w.state === "active" || w.state === "stale" ? (
           <>
             <button
-              type="button" className="act-btn" disabled={busy === `snooze:${w.id}`}
+              type="button" className="act-btn" disabled={readOnly || busy === `snooze:${w.id}`}
               onClick={() => void act(`snooze:${w.id}`, `/api/watches/${encodeURIComponent(w.id)}/snooze`, { minutes: 60 })}
             >暂停 1h</button>
             <button
-              type="button" className="act-btn danger" disabled={busy === `stop:${w.id}`}
+              type="button" className="act-btn danger" disabled={readOnly || busy === `stop:${w.id}`}
               onClick={() => void act(`stop:${w.id}`, `/api/watches/${encodeURIComponent(w.id)}/stop`, {})}
             >停止</button>
           </>
@@ -154,7 +183,8 @@ export function ActivityPanel({ onClose }: { onClose: () => void }): JSX.Element
       <header className="cron-head">
         <strong>Activity</strong>
         <span className="cron-sub">
-          {active.length} 个进行中 · {needs.reduce((n, w) => n + w.attentions.length, 0)} 条待处理
+          {active.length} 个进行中 · {stale.length} 个失联 · {needs.reduce((n, w) => n + w.attentions.length, 0)} 条待处理
+          {readOnly ? " · 只读角色" : ""}
         </span>
         <span className="cron-spacer" />
         {proactivity ? (
@@ -163,12 +193,10 @@ export function ActivityPanel({ onClose }: { onClose: () => void }): JSX.Element
             className={`act-toggle ${proactivity.enabled ? "on" : ""}`}
             data-act-proactivity
             aria-pressed={proactivity.enabled}
-            title={proactivity.enabled
-              ? "全局主动提示开着：点一下暂停（watch 继续记状态，不推通知、不写 digest；显式 reminder 不受影响）"
-              : "全局主动提示暂停中：点一下恢复"}
-            disabled={busy === "proactivity"}
+            disabled={readOnly || busy === "proactivity"}
+            title={proactivity.enabled ? "暂停主动提示（watch 继续记状态，不推通知、不写 digest；显式 reminder 不受影响）" : "恢复主动提示"}
             onClick={toggleProactivity}
-          >主动提示：{proactivity.enabled ? "开" : "关"}</button>
+          >主动提示：{proactivity.enabled ? (proactivity.level ?? "default") : "off"}</button>
         ) : null}
         <button type="button" className="icon-btn" title="刷新" aria-label="刷新 Activity" onClick={refresh}>
           <IconRefresh size={14} />
@@ -178,9 +206,24 @@ export function ActivityPanel({ onClose }: { onClose: () => void }): JSX.Element
         </button>
       </header>
 
+      {snap.conn !== "online" ? (
+        <p className="cron-error" role="status" data-act-stale-conn>
+          WebSocket 连接断开，显示的是上次快照；正在每 10 秒轮询补进度（游标 r{snap.watchesCursor}）。
+        </p>
+      ) : null}
       {err ? <p className="cron-error" role="alert">{err}</p> : null}
 
       <div className="cron-body act-body">
+        <section className="act-block" data-act-overview>
+          <div className="act-overview">
+            <div className="act-stat" data-act-stat="attention"><strong>{needs.reduce((n, w) => n + w.attentions.length, 0)}</strong><span>需要处理</span></div>
+            <div className="act-stat" data-act-stat="active"><strong>{active.length}</strong><span>进行中</span></div>
+            <div className="act-stat" data-act-stat="stale"><strong>{stale.length}</strong><span>失联</span></div>
+            <div className="act-stat" data-act-stat="done"><strong>{recent.length}</strong><span>最近结束</span></div>
+          </div>
+        </section>
+        {focusSessionId ? <p className="set-hint" data-act-focus-session>当前会话：{focusSessionId.slice(0, 8)}</p> : null}
+
         <section className="act-block" data-act-needs>
           <h4>需要处理 <span className="cron-sub">· {needs.length}</span></h4>
           {needs.length ? needs.map((w) => (
@@ -188,17 +231,30 @@ export function ActivityPanel({ onClose }: { onClose: () => void }): JSX.Element
               <div className="act-attn-head">
                 <strong>{w.title}</strong>
                 <span className="act-dim">{w.ownerSessionId ? `会话 ${w.ownerSessionId.slice(0, 8)}` : "无归属会话"}</span>
+                {w.ownerSessionId ? (
+                  <button type="button" className="act-btn" onClick={() => { cockpit.setActive(w.ownerSessionId!); onClose(); }} data-act-attn-open>回到会话</button>
+                ) : null}
               </div>
               <ul className="act-attn-list">
                 {w.attentions.map((a) => (
                   <li key={a.fingerprint} data-act-fingerprint={a.fingerprint}>
                     <span className="act-attn-text">{a.summary}</span>
+                    {a.urgency === "later" ? <span className="act-tag">稍后</span> : null}
+                    {a.escalatedAt ? <span className="act-tag" title="已升级一次">已升级</span> : null}
                     <span className="act-dim"> · {ago(a.since)}</span>
                     <button
                       type="button" className="act-btn"
-                      disabled={busy === `resolve:${w.id}:${a.fingerprint}`}
+                      disabled={readOnly || busy === `ack:${w.id}:${a.fingerprint}`}
+                      onClick={() => void act(`ack:${w.id}:${a.fingerprint}`, `/api/watches/${encodeURIComponent(w.id)}/ack`, { fingerprint: a.fingerprint })}
+                    >知道了（停止升级）</button>
+                    <button
+                      type="button" className="act-btn"
+                      disabled={readOnly || busy === `resolve:${w.id}:${a.fingerprint}`}
                       onClick={() => void act(`resolve:${w.id}:${a.fingerprint}`, `/api/watches/${encodeURIComponent(w.id)}/resolve`, { fingerprint: a.fingerprint })}
-                    >知道了</button>
+                    >已解决</button>
+                    <button type="button" className="act-btn" disabled={readOnly} onClick={() => void feedback(w, "useful")} data-act-fb="useful">有用</button>
+                    <button type="button" className="act-btn" disabled={readOnly} onClick={() => void feedback(w, "not_useful")} data-act-fb="not_useful">不需要</button>
+                    <button type="button" className="act-btn" disabled={readOnly} onClick={() => void feedback(w, "dismiss")} data-act-fb="dismiss">忽略</button>
                   </li>
                 ))}
               </ul>
@@ -206,10 +262,38 @@ export function ActivityPanel({ onClose }: { onClose: () => void }): JSX.Element
           )) : <p className="cron-empty">没有待处理事项。</p>}
         </section>
 
+        <section className="act-block" data-act-stale>
+          <h4>失联 watcher <span className="cron-sub">· {stale.length}</span></h4>
+          {stale.length ? stale.map(row) : <p className="cron-empty">没有失联的监督对象。</p>}
+        </section>
+
         <section className="act-block" data-act-active>
           <h4>进行中 <span className="cron-sub">· {active.length}</span></h4>
           {active.length ? active.map(row) : <p className="cron-empty">没有正在监督的对象。</p>}
         </section>
+
+        {detail ? (
+          <section className="act-block act-detail" data-act-detail-drawer data-act-detail-id={detail.id}>
+            <h4>详情 · {detail.title} <span className="cron-sub">· r{detail.revision}</span>
+              <button type="button" className="act-btn" onClick={() => setDetail(null)}>收起</button></h4>
+            {detail.result ? (
+              <p className="act-result" data-act-result>
+                结果（{detail.result.final ? "final" : "progress"}{detail.result.quiet ? " · quiet" : ""}）：{detail.result.body}
+              </p>
+            ) : null}
+            <p className="act-meta">归属会话：{detail.ownerSessionId ?? "无"} · 最近心跳：{when(detail.lastTickAt)} · 门限：escalate {detail.escalateAfterMs ?? "默认"}/stale {detail.staleAfterMs ?? "默认"}</p>
+            <ul className="act-timeline">
+              {(detail.events ?? []).slice().reverse().map((e) => (
+                <li key={e.id} data-act-event-kind={e.kind}>
+                  <span className="act-tag">{e.kind}</span>
+                  <span className="act-dim"> {when(e.at)}</span>
+                  {e.quiet ? <span className="act-tag">quiet</span> : null}
+                  <span> {e.summary ?? ""}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
 
         <section className="act-block" data-act-reminders>
           <h4>提醒 <span className="cron-sub">· {pendingReminders.length} 条未送达</span></h4>
@@ -218,15 +302,15 @@ export function ActivityPanel({ onClose }: { onClose: () => void }): JSX.Element
               className="act-input" placeholder="显式提醒（不受 watch 开关/静默时段吞掉）"
               value={reminderText} onChange={(e) => setReminderText(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter") void addReminder(); }}
-              data-act-reminder-input
+              data-act-reminder-input disabled={readOnly}
             />
             <input
               className="act-input act-input-time" type="datetime-local"
               value={reminderAt} onChange={(e) => setReminderAt(e.target.value)}
               title="留空 = 立即提醒；静默时段内会推到窗口结束补一次"
-              aria-label="提醒时间（可留空）"
+              aria-label="提醒时间（可留空）" disabled={readOnly}
             />
-            <button type="button" className="act-btn" disabled={!reminderText.trim()} onClick={() => void addReminder()} data-act-reminder-add>添加</button>
+            <button type="button" className="act-btn" disabled={readOnly || !reminderText.trim()} onClick={() => void addReminder()} data-act-reminder-add>添加</button>
           </div>
           {pendingReminders.length ? (
             <ul className="act-reminder-list">
@@ -238,6 +322,78 @@ export function ActivityPanel({ onClose }: { onClose: () => void }): JSX.Element
               ))}
             </ul>
           ) : null}
+        </section>
+
+        <section className="act-block" data-act-observer>
+          <h4>观察员与规则 <span className="cron-sub">· {observer?.looks?.length ?? 0} 次观察</span></h4>
+          {observer ? (
+            <>
+              <div className="act-observer-head">
+                <span className={`act-tag ${observer.paused ? "danger" : ""}`} data-act-observer-state={observer.paused ? "paused" : "active"}>
+                  {observer.paused ? `已自动暂停：${observer.pausedReason ?? ""}` : "运行中"}
+                </span>
+                <span className="act-dim"> · 无互动计数 {observer.raisedWithoutInteraction} / 3 · 预算 {observer.budget.perHour}/h · {observer.budget.perDay}/d</span>
+                {observer.paused ? (
+                  <button type="button" className="act-btn" disabled={readOnly} onClick={() => void act("observer-resume", "/api/observer", { resume: true }, "POST")} data-act-observer-resume>一键恢复</button>
+                ) : null}
+              </div>
+              {observer.heldBack.length ? <p className="act-meta" data-act-held-back>被压住（held back）：{observer.heldBack.slice(0, 3).join("；")}</p> : null}
+              <ul className="act-looks" data-act-looks>
+                {observer.looks.slice(0, 5).map((l) => (
+                  <li key={l.id} data-act-look={l.verdict}>
+                    <span className="act-tag">{l.verdict}</span>
+                    <span className="act-dim"> {when(l.at)} · {l.durationMs ?? 0}ms · {l.budgetUsed ?? 0} 步</span>
+                    {l.error ? <span className="act-tag danger">observer_error</span> : null}
+                    <span> {l.summary}</span>
+                    {l.heldBack ? <span className="act-dim"> · 压住：{l.heldBack}</span> : null}
+                  </li>
+                ))}
+              </ul>
+              <h4>学到的规则 <span className="cron-sub">· {observer.learned.length}</span></h4>
+              <ul className="act-rules" data-act-rules>
+                {observer.learned.map((r) => (
+                  <li key={r.id} data-act-rule={r.id}>
+                    <input
+                      className="act-input" defaultValue={r.text}
+                      onChange={(e) => setRuleDraft({ ...ruleDraft, [r.id]: e.target.value })}
+                      disabled={readOnly}
+                    />
+                    <label className="act-check">
+                      <input type="checkbox" checked={r.enabled} disabled={readOnly}
+                        onChange={(e) => void act(`rule:${r.id}`, `/api/rules/${encodeURIComponent(r.id)}`, { enabled: e.target.checked }, "PATCH")} />
+                      启用
+                    </label>
+                    <button type="button" className="act-btn" disabled={readOnly || ruleDraft[r.id] === undefined}
+                      onClick={() => void act(`rule:${r.id}`, `/api/rules/${encodeURIComponent(r.id)}`, { text: ruleDraft[r.id] }, "PATCH")}
+                    >保存</button>
+                  </li>
+                ))}
+              </ul>
+              <div className="act-reminder-add">
+                <input className="act-input" placeholder="用一段规则文字试跑最近事件" value={ruleTest}
+                  onChange={(e) => setRuleTest(e.target.value)} data-act-rule-test-input />
+                <button type="button" className="act-btn" disabled={!ruleTest.trim()}
+                  onClick={() => {
+                    void fetch("/api/rules/test", {
+                      method: "POST", credentials: "same-origin",
+                      headers: { "content-type": "application/json" },
+                      body: JSON.stringify({ text: ruleTest }),
+                    }).then(async (r) => {
+                      if (!r.ok) return null;
+                      const body = (await r.json()) as { matches?: Array<{ watchId: string; kind: string; summary: string; at: number }> };
+                      return body.matches ?? [];
+                    }).then((m) => { if (m) setRuleMatches(m); }).catch(() => undefined);
+                  }} data-act-rule-test>试跑</button>
+              </div>
+              {ruleMatches ? (
+                <ul className="act-looks" data-act-rule-test-result>
+                  {ruleMatches.length ? ruleMatches.slice(0, 5).map((m, i) => (
+                    <li key={i}><span className="act-tag">{m.kind}</span><span className="act-dim"> {when(m.at)}</span><span> {m.summary}</span></li>
+                  )) : <li className="cron-empty">最近事件里没有命中。</li>}
+                </ul>
+              ) : null}
+            </>
+          ) : <p className="cron-empty">观察员状态读取中…</p>}
         </section>
 
         <section className="act-block" data-act-recent>

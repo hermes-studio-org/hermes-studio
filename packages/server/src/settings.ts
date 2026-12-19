@@ -199,20 +199,30 @@ export const INTERRUPT_MODES: InterruptMode[] = ["button", "live"];
 
 /** Proactivity (issue #157): one global switch + quiet-hours window. Per-watch `chatDigest` is
  *  the only per-object knob; there is deliberately no 4-level matrix. */
+export const PROACTIVITY_LEVELS = ["off", "low", "default", "high"] as const;
 export const PROACTIVITY_DEFAULT: ProactivitySettings = {
   enabled: true,
+  level: "default",
   quietHours: { enabled: false, start: "22:00", end: "08:00" },
 };
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+const PROACTIVITY_LEVEL_SET = new Set<string>(PROACTIVITY_LEVELS);
 
 function pickProactivity(raw: unknown): ProactivitySettings {
   const out: ProactivitySettings = {
     enabled: PROACTIVITY_DEFAULT.enabled,
+    level: PROACTIVITY_DEFAULT.level,
     quietHours: { ...PROACTIVITY_DEFAULT.quietHours },
   };
   if (!raw || typeof raw !== "object") return out;
   const o = raw as Record<string, unknown>;
-  if (typeof o.enabled === "boolean") out.enabled = o.enabled;
+  if (typeof o.level === "string" && PROACTIVITY_LEVEL_SET.has(o.level)) out.level = o.level as ProactivitySettings["level"];
+  if (typeof o.enabled === "boolean") {
+    out.enabled = o.enabled;
+    if (!o.enabled) out.level = "off";
+    else if (out.level === "off") out.level = "default";
+  } else if (out.level === "off") out.enabled = false;
+  else out.enabled = true;
   const qh = o.quietHours;
   if (qh && typeof qh === "object") {
     const q = qh as Record<string, unknown>;
@@ -227,6 +237,9 @@ export function saveProactivity(patch: Record<string, unknown>): Settings {
   const next = pickProactivity({ ...cache.proactivity, ...patch, ...(patch.quietHours && typeof patch.quietHours === "object"
     ? { quietHours: { ...cache.proactivity.quietHours, ...(patch.quietHours as Record<string, unknown>) } } : {}) });
   // Reject explicitly invalid time strings instead of silently keeping the old value.
+  if (patch.level !== undefined && (typeof patch.level !== "string" || !PROACTIVITY_LEVEL_SET.has(patch.level))) {
+    throw new Error("invalid proactivity.level: expected off|low|default|high");
+  }
   const qh = patch.quietHours;
   if (qh && typeof qh === "object") {
     for (const k of ["start", "end"] as const) {

@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { BackendId, EdgeKind, PlanSnapshot, SessionStage, SessionStatus, StatusNoteItem, StoredMessage, WatchAttentionView, WatchEventKind, WatchEventView, WatchReminderView, WatchState, WatchTargetView, WatchView } from "../../../shared/src/index.js";
+import type { BackendId, EdgeKind, PlanSnapshot, SessionStage, SessionStatus, StatusNoteItem, StoredMessage, WatchAttentionView, WatchEventKind, WatchEventView, WatchReminderView, WatchState, WatchTargetView, WatchView, GoalView, GoalStepView, PlanProposalView, EvaluationView, LearnedRuleView, WatchFeedbackView, ObserverLookView, MorningBriefItem } from "../../../shared/src/index.js";
 import type { BackendHandshake, BackendHealth, BackendKind, BackendRow } from "../acp/registry.js";
 import { normalizeItems } from "../plan/plan.js";
 import { DEFAULT_NATIVE_PLAN_SOURCE } from "../acp/backends.js";
@@ -694,6 +694,95 @@ export class Store {
         owner_session_id text,
         created_at integer not null
       );
+      -- v0.60.0 reliability layer (issue #157 §7.3 #10/#12): a durable delivery outbox. source_key
+      -- is UNIQUE so a crashed/retried delivery cannot double-write; claim is a status transition
+      -- (pending -> claimed -> done -> finalized). Recovery finalizes done rows first, then
+      -- re-queues claimed rows once.
+      create table if not exists watch_outbox (
+        id integer primary key autoincrement,
+        source_key text not null unique,
+        session_id text,
+        watch_id text,
+        kind text not null,
+        payload text not null default '{}',
+        deliver_at integer not null,
+        status text not null default 'pending',
+        attempts integer not null default 0,
+        claimed_at integer,
+        delivered_at integer,
+        finalized_at integer,
+        created_at integer not null
+      );
+      create index if not exists idx_watch_outbox_status on watch_outbox (status, deliver_at);
+      -- Idempotency key for notes written by the outbox: retrying a delivery after a crash finds
+      -- the key and returns the existing row instead of appending a duplicate bubble.
+      create table if not exists note_keys (
+        key text primary key,
+        session_id text not null,
+        seq integer not null,
+        created_at integer not null
+      );
+      -- Per-window digest accumulation: one line per changed target, flushed as <=8 lines.
+      create table if not exists watch_digest_pending (
+        watch_id text not null,
+        target_id text not null,
+        line text not null,
+        at integer not null,
+        primary key (watch_id, target_id)
+      );
+      -- Global cookie for the Activity surface: every watch mutation appends its snapshot here
+      -- so a reconnecting client can ask for changes after its last cursor.
+      create table if not exists watch_changes (
+        seq integer primary key autoincrement,
+        watch_id text not null,
+        kind text not null default 'upsert',
+        payload text not null,
+        at integer not null
+      );
+      -- Intent / evaluation ledger (issue #157 §7.3 #11).
+      create table if not exists goals (
+        id text primary key, title text not null, state text not null default 'active',
+        created_at integer not null, updated_at integer not null
+      );
+      create table if not exists goal_steps (
+        goal_id text not null, id text not null, title text not null,
+        state text not null default 'pending', updated_at integer not null,
+        primary key (goal_id, id)
+      );
+      create table if not exists plan_proposals (
+        id text primary key, goal_id text not null, title text not null,
+        reason text not null default '', steps text not null default '[]',
+        status text not null default 'pending', created_at integer not null, decided_at integer
+      );
+      create table if not exists evaluations (
+        id text primary key, goal_id text, contract_hash text not null, run_id text not null,
+        attempt integer not null, verdict text not null, decision text not null,
+        evidence_digest text not null, summary text not null default '', created_at integer not null,
+        unique (contract_hash, run_id, attempt)
+      );
+      -- Feedback / learned rules / observer isolation audit (issue #157 §7.3 #13/#14).
+      create table if not exists learned_rules (
+        id text primary key, text text not null, enabled integer not null default 1,
+        source text, created_at integer not null, updated_at integer not null
+      );
+      create table if not exists watch_feedback (
+        id text primary key, watch_id text not null, fingerprint text,
+        value text not null, at integer not null
+      );
+      create table if not exists observer_looks (
+        id text primary key, watch_id text, at integer not null,
+        verdict text not null, decision text not null, summary text not null default '',
+        reason text, held_back text, error text, duration_ms integer, budget_used integer
+      );
+      create table if not exists observer_state (
+        id integer primary key check (id = 1), paused integer not null default 0,
+        paused_reason text, paused_at integer, raised_without_interaction integer not null default 0,
+        budget text not null default '{}'
+      );
+      create table if not exists morning_brief (
+        id text primary key, watch_id text, title text not null, body text not null,
+        at integer not null, kind text not null default 'other'
+      );
     `);
     // 0.44.4 issue #131：0.44.3 引入的排队整体撤回——DROP 掉那张表，别在用户机上留死表。
     // 同时把 0.44.3 遗留的 phase='queued' 登记（消息载荷已随表删除，永远不会被投递）终态化为
@@ -708,6 +797,30 @@ export class Store {
       fs.chmodSync(path, 0o600);
     } catch { /* someone else's filesystem: nothing to tighten */ }
     // additive migration: mode/config persistence for resume (M4-lite)
+    // v0.60.0 Activity columns: additive so existing 0.58/0.59 DBs upgrade in place.
+    for (const [table, col, def] of [
+      ["watches", "level", "text"],
+      ["watches", "escalate_after", "integer"],
+      ["watches", "stale_after", "integer"],
+      ["watches", "last_tick_at", "integer"],
+      ["watches", "stale_at", "integer"],
+      ["watches", "result_body", "text"],
+      ["watches", "result_final", "integer not null default 0"],
+      ["watches", "result_quiet", "integer not null default 0"],
+      ["watch_attentions", "urgency", "text not null default 'now'"],
+      ["watch_attentions", "acked_at", "integer"],
+      ["watch_attentions", "escalated_at", "integer"],
+      ["watch_events", "source_key", "text"],
+      ["watch_events", "quiet", "integer not null default 0"],
+      ["watch_events", "result", "text"],
+      ["watch_reminders", "source_key", "text"],
+    ] as const) {
+      const have = new Set((this.#db.prepare(`pragma table_info(${table})`).all() as { name: string }[]).map((c) => c.name));
+      if (!have.has(col)) this.#db.exec(`alter table ${table} add column ${col} ${def}`);
+    }
+    this.#db.exec("create unique index if not exists idx_watch_events_source on watch_events (watch_id, source_key) where source_key is not null");
+    this.#db.exec("create unique index if not exists idx_watch_reminders_source on watch_reminders (source_key) where source_key is not null");
+
     const cols = new Set(
       (this.#db.prepare("pragma table_info(sessions)").all() as { name: string }[]).map((c) => c.name),
     );
@@ -1888,6 +2001,8 @@ export class Store {
     category: string; text: string; createdAt?: number;
     /** memory 行的条目（issue #37）—— 只在 category==="memory" 时有意义。 */
     items?: StatusNoteItem[]; truncated?: boolean;
+    /** False disables consecutive same-category folding (watch digests must stay one row per window). */
+    fold?: boolean;
   }): StoredMessage {
     const createdAt = note.createdAt ?? Date.now();
     const edge = this.#db
@@ -1896,7 +2011,7 @@ export class Store {
     const last = this.#db
       .prepare("select seq, payload, created_at from messages where session_id = ? and kind = 'note' order by seq desc limit 1")
       .get(sessionId) as { seq: number; payload: string; created_at: number } | undefined;
-    if (last && last.seq === edge.seq) {
+    if (note.fold !== false && last && last.seq === edge.seq) {
       const prev = JSON.parse(last.payload) as {
         category?: string; text?: string; hits?: number; items?: StatusNoteItem[]; truncated?: boolean;
       };
@@ -2694,15 +2809,43 @@ export class Store {
   }
 
   // ---- Activity / watches (issue #157) -------------------------------------------------------
+  appendNoteOnce(sessionId: string, note: {
+    category: string; text: string; createdAt?: number; items?: StatusNoteItem[]; truncated?: boolean; fold?: boolean;
+  }, key: string): { row: StoredMessage; created: boolean } {
+    const hit = this.#db.prepare("select session_id, seq, created_at from note_keys where key = ?").get(key) as
+      { session_id: string; seq: number; created_at: number } | undefined;
+    if (hit) {
+      const existing = this.getMessage(hit.session_id, hit.seq);
+      if (existing) return { row: existing, created: false };
+    }
+    const row = this.appendNote(sessionId, note);
+    this.#db.prepare("insert or ignore into note_keys (key, session_id, seq, created_at) values (?, ?, ?, ?)")
+      .run(key, sessionId, row.seq, note.createdAt ?? Date.now());
+    return { row, created: true };
+  }
+
+  getMessage(sessionId: string, seq: number): StoredMessage | null {
+    const r = this.#db.prepare("select seq, session_id, kind, payload, created_at from messages where session_id = ? and seq = ?")
+      .get(sessionId, seq) as Record<string, unknown> | undefined;
+    if (!r) return null;
+    return {
+      seq: Number(r.seq), sessionId: String(r.session_id), kind: String(r.kind) as StoredMessage["kind"],
+      payload: JSON.parse(String(r.payload)) as Record<string, unknown>, createdAt: Number(r.created_at),
+    };
+  }
+
   createWatch(w: {
     id: string; key?: string | null; title: string; ownerSessionId?: string | null;
-    chatDigest?: boolean; targets?: WatchTargetView[]; createdAt: number; updatedAt: number;
+    chatDigest?: boolean; level?: string | null; escalateAfterMs?: number | null; staleAfterMs?: number | null;
+    targets?: WatchTargetView[]; createdAt: number; updatedAt: number;
   }): WatchView {
     this.#db.prepare(
-      `insert into watches (id, key, title, owner_session_id, state, revision, chat_digest, targets, created_at, updated_at)
-       values (?, ?, ?, ?, 'active', 1, ?, ?, ?, ?)`,
+      `insert into watches (id, key, title, owner_session_id, state, revision, chat_digest, level,
+         escalate_after, stale_after, last_tick_at, targets, created_at, updated_at)
+       values (?, ?, ?, ?, 'active', 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       w.id, w.key ?? null, w.title, w.ownerSessionId ?? null, w.chatDigest ? 1 : 0,
+      w.level ?? null, w.escalateAfterMs ?? null, w.staleAfterMs ?? null, w.updatedAt,
       JSON.stringify(w.targets ?? []), w.createdAt, w.updatedAt,
     );
     return this.getWatch(w.id)!;
@@ -2714,6 +2857,7 @@ export class Store {
       const parsed = JSON.parse(String(r.targets ?? "[]"));
       if (Array.isArray(parsed)) targets = parsed as WatchTargetView[];
     } catch { /* corrupt targets -> empty, never throw the panel */ }
+    const hasResult = r.result_body != null;
     return {
       id: String(r.id),
       key: (r.key as string | null) ?? null,
@@ -2722,9 +2866,19 @@ export class Store {
       state: (String(r.state ?? "active") as WatchState),
       revision: Number(r.revision ?? 1),
       chatDigest: Number(r.chat_digest ?? 0) === 1,
+      level: (r.level as WatchView["level"]) ?? null,
+      escalateAfterMs: r.escalate_after == null ? null : Number(r.escalate_after),
+      staleAfterMs: r.stale_after == null ? null : Number(r.stale_after),
+      lastTickAt: r.last_tick_at == null ? null : Number(r.last_tick_at),
+      staleAt: r.stale_at == null ? null : Number(r.stale_at),
       targets,
       progress: (r.progress as string | null) ?? null,
       summary: (r.summary as string | null) ?? null,
+      result: hasResult ? {
+        body: String(r.result_body ?? ""),
+        final: Number(r.result_final ?? 0) === 1,
+        quiet: Number(r.result_quiet ?? 0) === 1,
+      } : null,
       attentions: this.listWatchAttentions(String(r.id)),
       createdAt: Number(r.created_at ?? 0),
       updatedAt: Number(r.updated_at ?? 0),
@@ -2751,16 +2905,28 @@ export class Store {
 
   updateWatch(id: string, patch: {
     title?: string; ownerSessionId?: string | null; chatDigest?: boolean; state?: WatchState;
+    level?: string | null; escalateAfterMs?: number | null; staleAfterMs?: number | null;
+    lastTickAt?: number | null; staleAt?: number | null;
+    resultBody?: string | null; resultFinal?: boolean; resultQuiet?: boolean;
     targets?: WatchTargetView[]; progress?: string | null; summary?: string | null;
     snoozeUntil?: number | null; lastEventAt?: number | null; stoppedAt?: number | null; updatedAt: number;
   }): void {
     const cur = this.#db.prepare("select * from watches where id = ?").get(id) as Record<string, unknown> | undefined;
     if (!cur) return;
+    const pick = <T>(v: T | undefined, old: unknown): unknown => (v !== undefined ? v : old);
     const next = {
       title: patch.title ?? String(cur.title ?? ""),
       owner: patch.ownerSessionId !== undefined ? patch.ownerSessionId : (cur.owner_session_id as string | null),
       chatDigest: patch.chatDigest !== undefined ? patch.chatDigest : Number(cur.chat_digest ?? 0) === 1,
       state: patch.state ?? String(cur.state ?? "active"),
+      level: pick(patch.level, cur.level),
+      escalateAfter: pick(patch.escalateAfterMs, cur.escalate_after),
+      staleAfter: pick(patch.staleAfterMs, cur.stale_after),
+      lastTick: pick(patch.lastTickAt, cur.last_tick_at),
+      staleAt: pick(patch.staleAt, cur.stale_at),
+      resultBody: pick(patch.resultBody, cur.result_body),
+      resultFinal: patch.resultFinal !== undefined ? patch.resultFinal : Number(cur.result_final ?? 0) === 1,
+      resultQuiet: patch.resultQuiet !== undefined ? patch.resultQuiet : Number(cur.result_quiet ?? 0) === 1,
       targets: patch.targets !== undefined ? patch.targets : cur.targets,
       progress: patch.progress !== undefined ? patch.progress : cur.progress,
       summary: patch.summary !== undefined ? patch.summary : cur.summary,
@@ -2769,12 +2935,20 @@ export class Store {
       stoppedAt: patch.stoppedAt !== undefined ? patch.stoppedAt : cur.stopped_at,
     };
     this.#db.prepare(
-      `update watches set title = ?, owner_session_id = ?, chat_digest = ?, state = ?, targets = ?,
-         progress = ?, summary = ?, snooze_until = ?, last_event_at = ?, stopped_at = ?,
+      `update watches set title = ?, owner_session_id = ?, chat_digest = ?, state = ?, level = ?,
+         escalate_after = ?, stale_after = ?, last_tick_at = ?, stale_at = ?,
+         result_body = ?, result_final = ?, result_quiet = ?,
+         targets = ?, progress = ?, summary = ?, snooze_until = ?, last_event_at = ?, stopped_at = ?,
          revision = revision + 1, updated_at = ?
        where id = ?`,
     ).run(
       next.title, next.owner ?? null, next.chatDigest ? 1 : 0, String(next.state),
+      (next.level as string | null) ?? null,
+      next.escalateAfter == null ? null : Number(next.escalateAfter),
+      next.staleAfter == null ? null : Number(next.staleAfter),
+      next.lastTick == null ? null : Number(next.lastTick),
+      next.staleAt == null ? null : Number(next.staleAt),
+      (next.resultBody as string | null) ?? null, next.resultFinal ? 1 : 0, next.resultQuiet ? 1 : 0,
       typeof next.targets === "string" ? next.targets : JSON.stringify(next.targets ?? []),
       (next.progress as string | null) ?? null, (next.summary as string | null) ?? null,
       next.snoozeUntil == null ? null : Number(next.snoozeUntil),
@@ -2784,11 +2958,23 @@ export class Store {
     );
   }
 
-  addWatchEvent(watchId: string, kind: WatchEventKind, fingerprint: string | null, summary: string | null, at: number): number {
-    const info = this.#db.prepare(
-      "insert into watch_events (watch_id, kind, fingerprint, summary, at) values (?, ?, ?, ?, ?)",
-    ).run(watchId, kind, fingerprint, summary, at);
-    // Bounded: a long-running watch must not keep every liveness tick forever.
+  hasWatchEventSource(watchId: string, sourceKey: string): boolean {
+    return Boolean(this.#db.prepare("select 1 as x from watch_events where watch_id = ? and source_key = ? limit 1").get(watchId, sourceKey));
+  }
+
+  addWatchEvent(watchId: string, kind: WatchEventKind, fingerprint: string | null, summary: string | null, at: number, extra?: {
+    sourceKey?: string | null; quiet?: boolean; result?: { body: string; final: boolean; quiet: boolean } | null;
+  }): number {
+    let info;
+    try {
+      info = this.#db.prepare(
+        `insert into watch_events (watch_id, kind, fingerprint, summary, at, source_key, quiet, result)
+         values (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(watchId, kind, fingerprint, summary, at, extra?.sourceKey ?? null, extra?.quiet ? 1 : 0,
+        extra?.result ? JSON.stringify(extra.result) : null);
+    } catch {
+      return 0; // UNIQUE(watch_id, source_key): duplicate delivery is a no-op
+    }
     this.#db.prepare(
       `delete from watch_events where watch_id = ? and id not in
          (select id from watch_events where watch_id = ? order by id desc limit 200)`,
@@ -2799,33 +2985,43 @@ export class Store {
   listWatchEvents(watchId: string, limit = 50): WatchEventView[] {
     const n = Math.max(1, Math.min(200, Math.floor(limit)));
     const rows = this.#db.prepare(
-      `select id, watch_id, kind, fingerprint, summary, at from watch_events
+      `select id, watch_id, kind, fingerprint, summary, at, source_key, quiet, result from watch_events
        where watch_id = ? order by id desc limit ?`,
     ).all(watchId, n) as Record<string, unknown>[];
-    return rows.reverse().map((r) => ({
-      id: Number(r.id), watchId: String(r.watch_id), kind: String(r.kind) as WatchEventKind,
-      fingerprint: (r.fingerprint as string | null) ?? null,
-      summary: (r.summary as string | null) ?? null, at: Number(r.at),
-    }));
+    return rows.reverse().map((r) => {
+      let result: WatchEventView["result"] = null;
+      if (r.result) { try { result = JSON.parse(String(r.result)); } catch { /* ignore */ } }
+      return {
+        id: Number(r.id), watchId: String(r.watch_id), kind: String(r.kind) as WatchEventKind,
+        fingerprint: (r.fingerprint as string | null) ?? null,
+        summary: (r.summary as string | null) ?? null, at: Number(r.at),
+        sourceKey: (r.source_key as string | null) ?? null,
+        quiet: Number(r.quiet ?? 0) === 1 ? true : undefined,
+        result,
+      };
+    });
   }
 
   listWatchAttentions(watchId: string): WatchAttentionView[] {
     const rows = this.#db.prepare(
-      `select fingerprint, summary, since, resolved_at, notified_at from watch_attentions
-       where watch_id = ? and resolved_at is null order by since asc`,
+      `select fingerprint, summary, since, resolved_at, notified_at, urgency, acked_at, escalated_at
+       from watch_attentions where watch_id = ? and resolved_at is null order by since asc`,
     ).all(watchId) as Record<string, unknown>[];
     return rows.map((r) => ({
       fingerprint: String(r.fingerprint), summary: String(r.summary ?? ""), since: Number(r.since),
       resolvedAt: r.resolved_at == null ? null : Number(r.resolved_at),
       notifiedAt: r.notified_at == null ? null : Number(r.notified_at),
+      urgency: (String(r.urgency ?? "now") === "later" ? "later" : "now"),
+      ackedAt: r.acked_at == null ? null : Number(r.acked_at),
+      escalatedAt: r.escalated_at == null ? null : Number(r.escalated_at),
     }));
   }
 
-  addWatchAttention(watchId: string, fingerprint: string, summary: string, since: number): void {
+  addWatchAttention(watchId: string, fingerprint: string, summary: string, since: number, urgency: "now" | "later" = "now"): void {
     this.#db.prepare(
-      `insert into watch_attentions (watch_id, fingerprint, summary, since)
-       values (?, ?, ?, ?) on conflict(watch_id, fingerprint) do nothing`,
-    ).run(watchId, fingerprint, summary, since);
+      `insert into watch_attentions (watch_id, fingerprint, summary, since, urgency)
+       values (?, ?, ?, ?, ?) on conflict(watch_id, fingerprint) do nothing`,
+    ).run(watchId, fingerprint, summary, since, urgency);
   }
 
   resolveWatchAttentions(watchId: string, fingerprint: string | null, at: number): string[] {
@@ -2846,10 +3042,146 @@ export class Store {
     ).run(at, watchId, fingerprint);
   }
 
-  createReminder(r: { id: string; text: string; deliverAt: number; ownerSessionId?: string | null; createdAt: number }): WatchReminderView {
+  markWatchAttentionAcked(watchId: string, fingerprint: string | null, at: number): string[] {
+    const open = this.#db.prepare(
+      "select fingerprint from watch_attentions where watch_id = ? and resolved_at is null and acked_at is null" +
+      (fingerprint === null ? "" : " and fingerprint = ?"),
+    ).all(...(fingerprint === null ? [watchId] : [watchId, fingerprint])) as { fingerprint: string }[];
+    const stmt = this.#db.prepare("update watch_attentions set acked_at = ? where watch_id = ? and fingerprint = ?");
+    for (const r of open) stmt.run(at, watchId, r.fingerprint);
+    return open.map((r) => r.fingerprint);
+  }
+
+  markWatchAttentionEscalated(watchId: string, fingerprint: string, at: number): void {
+    this.#db.prepare("update watch_attentions set escalated_at = ? where watch_id = ? and fingerprint = ?")
+      .run(at, watchId, fingerprint);
+  }
+
+  // ---- durable outbox (#10/#12/#13) ----
+  enqueueOutbox(o: {
+    sourceKey: string; sessionId?: string | null; watchId?: string | null; kind: string;
+    payload?: Record<string, unknown>; deliverAt: number; createdAt: number;
+  }): { inserted: boolean; id: number; status: string } {
+    const info = this.#db.prepare(
+      `insert or ignore into watch_outbox (source_key, session_id, watch_id, kind, payload, deliver_at, created_at)
+       values (?, ?, ?, ?, ?, ?, ?)`,
+    ).run(o.sourceKey, o.sessionId ?? null, o.watchId ?? null, o.kind, JSON.stringify(o.payload ?? {}), o.deliverAt, o.createdAt);
+    const row = this.#db.prepare("select id, status from watch_outbox where source_key = ?").get(o.sourceKey) as { id: number; status: string };
+    return { inserted: Number(info.changes) > 0, id: Number(row.id), status: row.status };
+  }
+
+  getOutboxBySource(sourceKey: string): (OutboxRow & { payload: Record<string, unknown> }) | null {
+    const r = this.#db.prepare("select * from watch_outbox where source_key = ?").get(sourceKey) as Record<string, unknown> | undefined;
+    return r ? this.#outboxRow(r) : null;
+  }
+
+  #outboxRow(r: Record<string, unknown>): OutboxRow & { payload: Record<string, unknown> } {
+    let payload: Record<string, unknown> = {};
+    try { payload = JSON.parse(String(r.payload ?? "{}")); } catch { /* ignore */ }
+    return {
+      id: Number(r.id), sourceKey: String(r.source_key), sessionId: (r.session_id as string | null) ?? null,
+      watchId: (r.watch_id as string | null) ?? null, kind: String(r.kind), payload,
+      deliverAt: Number(r.deliver_at), status: String(r.status), attempts: Number(r.attempts ?? 0),
+      claimedAt: r.claimed_at == null ? null : Number(r.claimed_at),
+      deliveredAt: r.delivered_at == null ? null : Number(r.delivered_at),
+      finalizedAt: r.finalized_at == null ? null : Number(r.finalized_at),
+      createdAt: Number(r.created_at),
+    };
+  }
+
+  listOutbox(status?: string): Array<OutboxRow & { payload: Record<string, unknown> }> {
+    const rows = (status
+      ? this.#db.prepare("select * from watch_outbox where status = ? order by id asc").all(status)
+      : this.#db.prepare("select * from watch_outbox order by id asc").all()) as Record<string, unknown>[];
+    return rows.map((r) => this.#outboxRow(r));
+  }
+
+  claimOutbox(now: number, limit = 10): Array<OutboxRow & { payload: Record<string, unknown> }> {
+    const rows = this.#db.prepare(
+      "select * from watch_outbox where status = 'pending' and deliver_at <= ? order by deliver_at asc, id asc limit ?",
+    ).all(now, limit) as Record<string, unknown>[];
+    const claimed: Array<OutboxRow & { payload: Record<string, unknown> }> = [];
+    const upd = this.#db.prepare(
+      "update watch_outbox set status = 'claimed', claimed_at = ?, attempts = attempts + 1 where id = ? and status = 'pending'",
+    );
+    for (const r of rows) {
+      const info = upd.run(now, Number(r.id));
+      if (Number(info.changes) === 1) {
+        const fresh = this.#db.prepare("select * from watch_outbox where id = ?").get(Number(r.id)) as Record<string, unknown>;
+        claimed.push(this.#outboxRow(fresh));
+      }
+    }
+    return claimed;
+  }
+
+  markOutboxDelivered(id: number, at: number): void {
+    this.#db.prepare("update watch_outbox set status = 'done', delivered_at = ? where id = ? and status = 'claimed'").run(at, id);
+  }
+
+  finalizeOutbox(id: number, at: number): void {
+    this.#db.prepare("update watch_outbox set status = 'finalized', finalized_at = ? where id = ? and status = 'done'").run(at, id);
+  }
+
+  requeueOutbox(id: number, deliverAt: number): void {
+    this.#db.prepare("update watch_outbox set status = 'pending', deliver_at = ?, claimed_at = null where id = ? and status in ('pending','claimed')").run(deliverAt, id);
+  }
+
+  recoverOutbox(now: number): { finalized: number; requeued: number } {
+    const fin = this.#db.prepare("update watch_outbox set status = 'finalized', finalized_at = ? where status = 'done'").run(now);
+    const req = this.#db.prepare("update watch_outbox set status = 'pending', claimed_at = null where status = 'claimed'").run();
+    return { finalized: Number(fin.changes), requeued: Number(req.changes) };
+  }
+
+  // ---- digest accumulation ----
+  setDigestPending(watchId: string, targetId: string, line: string, at: number): void {
     this.#db.prepare(
-      "insert into watch_reminders (id, text, deliver_at, owner_session_id, created_at) values (?, ?, ?, ?, ?)",
-    ).run(r.id, r.text, r.deliverAt, r.ownerSessionId ?? null, r.createdAt);
+      `insert into watch_digest_pending (watch_id, target_id, line, at) values (?, ?, ?, ?)
+       on conflict(watch_id, target_id) do update set line = excluded.line, at = excluded.at`,
+    ).run(watchId, targetId, line, at);
+  }
+
+  listDigestPending(watchId: string): Array<{ targetId: string; line: string; at: number }> {
+    const rows = this.#db.prepare("select target_id, line, at from watch_digest_pending where watch_id = ? order by at asc, target_id asc limit 8")
+      .all(watchId) as Record<string, unknown>[];
+    return rows.map((r) => ({ targetId: String(r.target_id), line: String(r.line), at: Number(r.at) }));
+  }
+
+  clearDigestPending(watchId: string): void {
+    this.#db.prepare("delete from watch_digest_pending where watch_id = ?").run(watchId);
+  }
+
+  hasDigestPending(watchId: string): boolean {
+    return Boolean(this.#db.prepare("select 1 as x from watch_digest_pending where watch_id = ? limit 1").get(watchId));
+  }
+
+  // ---- global watch change cursor ----
+  appendWatchChange(watchId: string, kind: string, watch: WatchView | null, at: number): number {
+    const info = this.#db.prepare("insert into watch_changes (watch_id, kind, payload, at) values (?, ?, ?, ?)")
+      .run(watchId, kind, JSON.stringify(watch ?? null), at);
+    this.#db.prepare("delete from watch_changes where seq not in (select seq from watch_changes order by seq desc limit 1000)").run();
+    return Number(info.lastInsertRowid);
+  }
+
+  watchCursor(): number {
+    const r = this.#db.prepare("select coalesce(max(seq), 0) as seq from watch_changes").get() as { seq: number };
+    return Number(r?.seq ?? 0);
+  }
+
+  watchChangesSince(seq: number, limit = 500): Array<{ seq: number; watchId: string; kind: string; watch: WatchView | null; at: number }> {
+    const rows = this.#db.prepare("select seq, watch_id, kind, payload, at from watch_changes where seq > ? order by seq asc limit ?")
+      .all(seq, limit) as Record<string, unknown>[];
+    return rows.map((r) => {
+      let w: WatchView | null = null;
+      try { w = JSON.parse(String(r.payload)) as WatchView | null; } catch { /* ignore */ }
+      return { seq: Number(r.seq), watchId: String(r.watch_id), kind: String(r.kind), watch: w, at: Number(r.at) };
+    });
+  }
+
+  // ---- reminders ----
+  createReminder(r: { id: string; text: string; deliverAt: number; ownerSessionId?: string | null; createdAt: number; sourceKey?: string | null }): WatchReminderView {
+    this.#db.prepare(
+      "insert or ignore into watch_reminders (id, text, deliver_at, owner_session_id, created_at, source_key) values (?, ?, ?, ?, ?, ?)",
+    ).run(r.id, r.text, r.deliverAt, r.ownerSessionId ?? null, r.createdAt, r.sourceKey ?? null);
     return {
       id: r.id, text: r.text, deliverAt: r.deliverAt, deliveredAt: null,
       ownerSessionId: r.ownerSessionId ?? null, createdAt: r.createdAt,
@@ -2885,4 +3217,223 @@ export class Store {
     this.#db.prepare("update watch_reminders set delivered_at = ? where id = ? and delivered_at is null").run(at, id);
   }
 
+  // ---- intent / evaluation ledger ----
+  createGoal(g: { id: string; title: string; steps?: Array<{ id: string; title: string; state?: string }>; createdAt: number }): GoalView {
+    this.#db.prepare("insert into goals (id, title, state, created_at, updated_at) values (?, ?, 'active', ?, ?)")
+      .run(g.id, g.title, g.createdAt, g.createdAt);
+    for (const s of g.steps ?? []) {
+      this.#db.prepare("insert into goal_steps (goal_id, id, title, state, updated_at) values (?, ?, ?, ?, ?)")
+        .run(g.id, s.id, s.title, s.state ?? "pending", g.createdAt);
+    }
+    return this.getGoal(g.id)!;
+  }
+
+  getGoal(id: string): GoalView | null {
+    const g = this.#db.prepare("select * from goals where id = ?").get(id) as Record<string, unknown> | undefined;
+    if (!g) return null;
+    const steps = (this.#db.prepare("select id, title, state, updated_at from goal_steps where goal_id = ? order by rowid asc").all(id) as Record<string, unknown>[])
+      .map((r) => ({ id: String(r.id), title: String(r.title), state: String(r.state) as GoalStepView["state"], updatedAt: Number(r.updated_at) }));
+    const proposals = (this.#db.prepare("select * from plan_proposals where goal_id = ? order by created_at asc, rowid asc").all(id) as Record<string, unknown>[])
+      .map((r) => ({
+        id: String(r.id), goalId: String(r.goal_id), title: String(r.title), reason: String(r.reason ?? ""),
+        steps: JSON.parse(String(r.steps ?? "[]")) as PlanProposalView["steps"],
+        status: String(r.status) as PlanProposalView["status"],
+        createdAt: Number(r.created_at), decidedAt: r.decided_at == null ? null : Number(r.decided_at),
+      }));
+    const evaluations = (this.#db.prepare("select * from evaluations where goal_id = ? order by created_at asc, rowid asc").all(id) as Record<string, unknown>[])
+      .map((r) => this.#evalRow(r));
+    return {
+      id: String(g.id), title: String(g.title), state: String(g.state) as GoalView["state"],
+      steps, proposals, evaluations, createdAt: Number(g.created_at), updatedAt: Number(g.updated_at),
+    };
+  }
+
+  listGoals(): GoalView[] {
+    const rows = this.#db.prepare("select id from goals order by updated_at desc").all() as { id: string }[];
+    return rows.map((r) => this.getGoal(r.id)!).filter(Boolean);
+  }
+
+  updateGoal(id: string, patch: { title?: string; state?: string; updatedAt: number }): void {
+    const cur = this.#db.prepare("select * from goals where id = ?").get(id) as Record<string, unknown> | undefined;
+    if (!cur) return;
+    this.#db.prepare("update goals set title = ?, state = ?, updated_at = ? where id = ?")
+      .run(patch.title ?? String(cur.title ?? ""), patch.state ?? String(cur.state ?? ""), patch.updatedAt, id);
+  }
+
+  setGoalStep(goalId: string, stepId: string, patch: { title?: string; state?: string; updatedAt: number }): void {
+    const cur = this.#db.prepare("select * from goal_steps where goal_id = ? and id = ?").get(goalId, stepId) as Record<string, unknown> | undefined;
+    if (!cur) {
+      if (!patch.title) return;
+      this.#db.prepare("insert into goal_steps (goal_id, id, title, state, updated_at) values (?, ?, ?, ?, ?)")
+        .run(goalId, stepId, patch.title, patch.state ?? "pending", patch.updatedAt);
+      return;
+    }
+    this.#db.prepare("update goal_steps set title = ?, state = ?, updated_at = ? where goal_id = ? and id = ?")
+      .run(patch.title ?? String(cur.title ?? ""), patch.state ?? String(cur.state ?? ""), patch.updatedAt, goalId, stepId);
+  }
+
+  replaceGoalSteps(goalId: string, steps: Array<{ id?: string; title: string; state?: string }>, at: number): void {
+    this.#db.prepare("delete from goal_steps where goal_id = ?").run(goalId);
+    steps.forEach((s, i) => {
+      this.#db.prepare("insert into goal_steps (goal_id, id, title, state, updated_at) values (?, ?, ?, ?, ?)")
+        .run(goalId, s.id ?? `s${i + 1}`, s.title, s.state ?? "pending", at);
+    });
+  }
+
+  createProposal(p: { id: string; goalId: string; title: string; reason?: string; steps: PlanProposalView["steps"]; createdAt: number }): PlanProposalView {
+    this.#db.prepare("insert into plan_proposals (id, goal_id, title, reason, steps, status, created_at) values (?, ?, ?, ?, ?, 'pending', ?)")
+      .run(p.id, p.goalId, p.title, p.reason ?? "", JSON.stringify(p.steps), p.createdAt);
+    return this.getGoal(p.goalId)!.proposals.find((x) => x.id === p.id)!;
+  }
+
+  decideProposal(id: string, status: "accepted" | "dismissed", at: number): PlanProposalView | null {
+    this.#db.prepare("update plan_proposals set status = ?, decided_at = ? where id = ? and status = 'pending'").run(status, at, id);
+    const r = this.#db.prepare("select * from plan_proposals where id = ?").get(id) as Record<string, unknown> | undefined;
+    if (!r) return null;
+    return {
+      id: String(r.id), goalId: String(r.goal_id), title: String(r.title), reason: String(r.reason ?? ""),
+      steps: JSON.parse(String(r.steps ?? "[]")), status: String(r.status) as PlanProposalView["status"],
+      createdAt: Number(r.created_at), decidedAt: r.decided_at == null ? null : Number(r.decided_at),
+    };
+  }
+
+  #evalRow(r: Record<string, unknown>): EvaluationView {
+    return {
+      id: String(r.id), goalId: (r.goal_id as string | null) ?? null,
+      contractHash: String(r.contract_hash), runId: String(r.run_id), attempt: Number(r.attempt),
+      verdict: String(r.verdict) as EvaluationView["verdict"], decision: String(r.decision) as EvaluationView["decision"],
+      evidenceDigest: String(r.evidence_digest), summary: String(r.summary ?? ""), createdAt: Number(r.created_at),
+    };
+  }
+
+  getEvaluation(contractHash: string, runId: string, attempt: number): EvaluationView | null {
+    const r = this.#db.prepare("select * from evaluations where contract_hash = ? and run_id = ? and attempt = ?")
+      .get(contractHash, runId, attempt) as Record<string, unknown> | undefined;
+    return r ? this.#evalRow(r) : null;
+  }
+
+  addEvaluation(e: Omit<EvaluationView, "id"> & { id?: string }): EvaluationView {
+    const id = e.id ?? `e_${e.contractHash.slice(0, 8)}_${e.runId}_${e.attempt}`;
+    this.#db.prepare(
+      `insert or ignore into evaluations (id, goal_id, contract_hash, run_id, attempt, verdict, decision, evidence_digest, summary, created_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(id, e.goalId ?? null, e.contractHash, e.runId, e.attempt, e.verdict, e.decision, e.evidenceDigest, e.summary, e.createdAt);
+    return this.getEvaluation(e.contractHash, e.runId, e.attempt)!;
+  }
+
+  // ---- feedback / rules / observer ----
+  addFeedback(f: WatchFeedbackView): void {
+    this.#db.prepare("insert or replace into watch_feedback (id, watch_id, fingerprint, value, at) values (?, ?, ?, ?, ?)")
+      .run(f.id, f.watchId, f.fingerprint ?? null, f.value, f.at);
+  }
+
+  listFeedback(limit = 200): WatchFeedbackView[] {
+    const rows = this.#db.prepare("select * from watch_feedback order by at desc limit ?").all(limit) as Record<string, unknown>[];
+    return rows.map((r) => ({
+      id: String(r.id), watchId: String(r.watch_id), fingerprint: (r.fingerprint as string | null) ?? null,
+      value: String(r.value) as WatchFeedbackView["value"], at: Number(r.at),
+    }));
+  }
+
+  listRules(): LearnedRuleView[] {
+    const rows = this.#db.prepare("select * from learned_rules order by created_at asc").all() as Record<string, unknown>[];
+    return rows.map((r) => ({
+      id: String(r.id), text: String(r.text), enabled: Number(r.enabled ?? 1) === 1,
+      source: (r.source as string | null) ?? null, createdAt: Number(r.created_at), updatedAt: Number(r.updated_at),
+    }));
+  }
+
+  addRule(r: LearnedRuleView): void {
+    this.#db.prepare(
+      `insert into learned_rules (id, text, enabled, source, created_at, updated_at) values (?, ?, ?, ?, ?, ?)
+       on conflict(id) do update set text = excluded.text, enabled = excluded.enabled, updated_at = excluded.updated_at`,
+    ).run(r.id, r.text, r.enabled ? 1 : 0, r.source ?? null, r.createdAt, r.updatedAt);
+  }
+
+  updateRule(id: string, patch: { text?: string; enabled?: boolean; updatedAt: number }): LearnedRuleView | null {
+    const cur = this.#db.prepare("select * from learned_rules where id = ?").get(id) as Record<string, unknown> | undefined;
+    if (!cur) return null;
+    this.#db.prepare("update learned_rules set text = ?, enabled = ?, updated_at = ? where id = ?")
+      .run(patch.text ?? String(cur.text ?? ""), (patch.enabled !== undefined ? patch.enabled : Number(cur.enabled) === 1) ? 1 : 0, patch.updatedAt, id);
+    return this.listRules().find((r) => r.id === id) ?? null;
+  }
+
+  addObserverLook(l: ObserverLookView): void {
+    this.#db.prepare(
+      `insert into observer_looks (id, watch_id, at, verdict, decision, summary, reason, held_back, error, duration_ms, budget_used)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(l.id, l.watchId ?? null, l.at, l.verdict, l.decision, l.summary, l.reason ?? null, l.heldBack ?? null,
+      l.error ?? null, l.durationMs ?? null, l.budgetUsed ?? null);
+  }
+
+  listObserverLooks(limit = 50): ObserverLookView[] {
+    const rows = this.#db.prepare("select * from observer_looks order by at desc limit ?").all(limit) as Record<string, unknown>[];
+    return rows.map((r) => ({
+      id: String(r.id), watchId: (r.watch_id as string | null) ?? null, at: Number(r.at),
+      verdict: String(r.verdict), decision: String(r.decision), summary: String(r.summary ?? ""),
+      reason: (r.reason as string | null) ?? null, heldBack: (r.held_back as string | null) ?? null,
+      error: (r.error as string | null) ?? null,
+      durationMs: r.duration_ms == null ? null : Number(r.duration_ms),
+      budgetUsed: r.budget_used == null ? null : Number(r.budget_used),
+    }));
+  }
+
+  getObserverState(): { paused: boolean; pausedReason: string | null; pausedAt: number | null; raisedWithoutInteraction: number; budget: Record<string, number> } {
+    const r = this.#db.prepare("select * from observer_state where id = 1").get() as Record<string, unknown> | undefined;
+    if (!r) return { paused: false, pausedReason: null, pausedAt: null, raisedWithoutInteraction: 0, budget: {} };
+    let budget: Record<string, number> = {};
+    try { budget = JSON.parse(String(r.budget ?? "{}")) as Record<string, number>; } catch { /* ignore */ }
+    return {
+      paused: Number(r.paused ?? 0) === 1, pausedReason: (r.paused_reason as string | null) ?? null,
+      pausedAt: r.paused_at == null ? null : Number(r.paused_at),
+      raisedWithoutInteraction: Number(r.raised_without_interaction ?? 0), budget,
+    };
+  }
+
+  saveObserverState(patch: { paused?: boolean; pausedReason?: string | null; pausedAt?: number | null; raisedWithoutInteraction?: number; budget?: Record<string, number> }): void {
+    const cur = this.getObserverState();
+    this.#db.prepare(
+      `insert into observer_state (id, paused, paused_reason, paused_at, raised_without_interaction, budget)
+       values (1, ?, ?, ?, ?, ?)
+       on conflict(id) do update set paused = excluded.paused, paused_reason = excluded.paused_reason,
+         paused_at = excluded.paused_at, raised_without_interaction = excluded.raised_without_interaction,
+         budget = excluded.budget`,
+    ).run(
+      (patch.paused ?? cur.paused) ? 1 : 0,
+      patch.pausedReason !== undefined ? patch.pausedReason : cur.pausedReason,
+      patch.pausedAt !== undefined ? patch.pausedAt : cur.pausedAt,
+      patch.raisedWithoutInteraction ?? cur.raisedWithoutInteraction,
+      JSON.stringify(patch.budget ?? cur.budget),
+    );
+  }
+
+  addMorningBrief(item: MorningBriefItem): void {
+    this.#db.prepare("insert or replace into morning_brief (id, watch_id, title, body, at, kind) values (?, ?, ?, ?, ?, ?)")
+      .run(item.id, item.watchId ?? null, item.title, item.body, item.at, item.kind);
+    this.#db.prepare("delete from morning_brief where id not in (select id from morning_brief order by at desc limit 100)").run();
+  }
+
+  listMorningBrief(limit = 20): MorningBriefItem[] {
+    const rows = this.#db.prepare("select * from morning_brief order by at desc limit ?").all(limit) as Record<string, unknown>[];
+    return rows.map((r) => ({
+      id: String(r.id), watchId: (r.watch_id as string | null) ?? null, title: String(r.title),
+      body: String(r.body), at: Number(r.at), kind: String(r.kind) as MorningBriefItem["kind"],
+    }));
+  }
+}
+
+export interface OutboxRow {
+  id: number;
+  sourceKey: string;
+  sessionId: string | null;
+  watchId: string | null;
+  kind: string;
+  payload: Record<string, unknown>;
+  deliverAt: number;
+  status: string;
+  attempts: number;
+  claimedAt: number | null;
+  deliveredAt: number | null;
+  finalizedAt: number | null;
+  createdAt: number;
 }

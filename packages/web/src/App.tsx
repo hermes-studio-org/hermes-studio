@@ -255,7 +255,7 @@ export function App(): JSX.Element {
           openId={topoWin}
         />
       ) : activityOpen ? (
-        <ActivityPanel onClose={() => setActivityOpen(false)} />
+        <ActivityPanel onClose={() => setActivityOpen(false)} focusSessionId={snap.activeId} />
       ) : cron ? (
         <CronPanel onClose={() => setCron(false)} />
       ) : workflowOpen ? (
@@ -855,7 +855,7 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
   onNavigate: () => void;
 }): JSX.Element {
   const { sessions, cold, archived, activeId, conn, net, netError, watches } = useSyncExternalStore(cockpit.subscribe, cockpit.getSnapshot);
-  const attentionCount = watches.reduce((n, w) => n + (w.state === "active" ? w.attentions.length : 0), 0);
+  const attentionCount = watches.reduce((n, w) => n + (w.state === "active" || w.state === "stale" ? w.attentions.length : 0), 0);
   // 中文用户改会话名时第一下回车是「选词」(#29)，不是「确认重命名」。
   const ime = useImeGuard();
   // ---- presence: tell the server which session is on screen, so the phone can stay quiet while
@@ -2592,6 +2592,10 @@ const TurnLine = memo(function TurnLine({ busy, since, tps }: { busy: boolean; s
 // badge lit up while this row stayed invisible forever.
 function BackgroundRow({ v }: { v: SessionView }): JSX.Element | null {
   const tasks = v.background ?? [];
+  const snap = useSyncExternalStore(cockpit.subscribe, cockpit.getSnapshot);
+  const sessionWatches = snap.watches.filter((w) => w.ownerSessionId === v.info.id && (w.state === "active" || w.state === "stale"));
+  const pendingAttention = sessionWatches.reduce((n, w) => n + w.attentions.length, 0);
+  const staleWatches = sessionWatches.filter((w) => w.state === "stale").length;
   const [open, setOpen] = useState(false);
   // RUNNING ONLY (2026-11-08). This row answers one question — 「这个会话还在干活吗」 — so a finished
   // process has no business here; it is history, and it is reported once as a folded row in the
@@ -2602,7 +2606,7 @@ function BackgroundRow({ v }: { v: SessionView }): JSX.Element | null {
   // Shown whenever the agent has background work — during a turn too. Hiding it while busy made the row
   // flash out of existence exactly when a completion wakes a new turn (measured: it was never visible for
   // a full second), and the operator's question 「这个会话还在干活吗」 does not pause while the agent talks.
-  if (!running.length) return null;
+  if (!running.length && !sessionWatches.length) return null;
   // #39: a subagent is not a process — it has no pid and no command line, it has a GOAL. Counted
   // separately so the head line can say 「其中 2 个子任务」 instead of pretending they are shell jobs.
   // 按「行」数，不是把每行的 `taskCount` 加起来 —— ACP 投影是一行一个子代理（id = subagent:<id>），
@@ -2615,6 +2619,30 @@ function BackgroundRow({ v }: { v: SessionView }): JSX.Element | null {
   const head = `后台任务 ${running.length} 个运行中${subs ? `（含 ${subs} 个子任务）` : ""} · 完成后会唤醒会话`;
   return (
     <div className={`bg-row ${open ? "open" : ""}`} data-count={running.length}>
+      {sessionWatches.length ? (
+        <div className="bg-watches" data-bg-watches>
+          <button
+            type="button" className="bg-watch-head"
+            onClick={() => window.dispatchEvent(new CustomEvent("hermes-studio:open-activity"))}
+            data-bg-watches-open
+          >
+            <span className="bg-dot" data-state={staleWatches ? "stale" : "active"} aria-hidden="true" />
+            <span className="bg-text">
+              关注事项 {sessionWatches.length} 个{sessionWatches.some((w) => w.attentions.length) ? ` · 待处理 ${pendingAttention}` : ""}{staleWatches ? ` · 失联 ${staleWatches}` : ""} → Activity
+            </span>
+          </button>
+          <ul className="bg-watch-list">
+            {sessionWatches.slice(0, 4).map((w) => (
+              <li key={w.id} data-bg-watch={w.id} data-bg-watch-state={w.state}>
+                <span className={`act-dot ${w.state}`} aria-hidden />
+                <span>{w.title}</span>
+                <span className="bg-meta"> · {w.attentions.length ? `待处理 ${w.attentions.length} · ` : ""}{w.progress || w.summary || w.state}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {running.length ? (
       <button type="button" className="bg-head" aria-expanded={open} onClick={() => setOpen(!open)}>
         <span
           className="bg-dot"
@@ -2630,7 +2658,8 @@ function BackgroundRow({ v }: { v: SessionView }): JSX.Element | null {
         {!busyNow(v) ? <span className="bg-hint">会话已空闲，后台仍在跑</span> : null}
         <span className="bg-caret" aria-hidden="true">{open ? "▾" : "▸"}</span>
       </button>
-      {open && (
+      ) : null}
+      {open && running.length ? (
         <ul className="bg-list">
           {running.map((t) => (
             <li key={t.id} className="bg-item" data-state={t.status} data-kind={t.kind ?? "process"}>
@@ -2663,7 +2692,7 @@ function BackgroundRow({ v }: { v: SessionView }): JSX.Element | null {
             </li>
           ))}
         </ul>
-      )}
+      ) : null}
     </div>
   );
 }

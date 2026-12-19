@@ -603,17 +603,17 @@ export class NotifyCenter {
   }
 
   /** Take a watch notice off BOTH channels (phone activity + page card). Cleanup is unconditional. */
-  dismissWatch(activityId: string, kind: "watch_attention" | "watch_reminder" = "watch_attention"): void {
+  dismissWatch(activityId: string, kind: "watch_attention" | "watch_reminder" | "watch_terminal" = "watch_attention"): void {
     this.dismiss(activityId);
     this.emitNotice({ op: "dismiss", noticeId: activityId, kind, title: "", body: "" });
   }
 
   /** Publish an externally-authored activity (watch attention / reminder) through the phone
    *  channel and, when its rule allows, the page + web-push channel. Returns the activity seq. */
-  publishWatch(activity: ActivityObject, notice: Omit<WebNotice, "at" | "kind">, kind: "watch_attention" | "watch_reminder"): number {
+  publishWatch(activity: ActivityObject, notice: Omit<WebNotice, "at" | "kind">, kind: "watch_attention" | "watch_reminder" | "watch_terminal"): number {
     const seq = this.publish(activity);
     const web = this.rules().web;
-    const rule = kind === "watch_attention" ? web.watchAttention : web.watchReminder;
+    const rule = kind === "watch_reminder" ? web.watchReminder : web.watchAttention;
     if (web.enabled && rule) this.emitNotice({ ...notice, kind });
     return seq;
   }

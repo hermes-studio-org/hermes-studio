@@ -56,15 +56,21 @@ export function ProactivitySettingsCard(): JSX.Element {
         仍记录状态并出现在 Activity 面板，但不推通知、不写进度摘要；显式提醒永远不受开关或静默时段吞掉。
       </p>
       <div className="set-row">
-        <label>主动提示</label>
-        <label className="set-check">
-          <input
-            type="checkbox" checked={value.enabled}
-            onChange={(e) => void save({ ...value, enabled: e.target.checked })}
-            data-proactivity-enabled
-          />
-          开启（attention 立即推；每个 watch 的进度摘要单独由 chatDigest 决定）
-        </label>
+        <label>主动提示档位</label>
+        <select
+          className="settings-input"
+          value={value.level ?? (value.enabled ? "default" : "off")}
+          data-proactivity-level
+          onChange={(e) => {
+            const level = e.target.value as ProactivitySettings["level"];
+            void save({ ...value, level, enabled: level !== "off" });
+          }}
+        >
+          <option value="off">off — 只记录状态与配置，不推通知、不写摘要（显式提醒仍送达）</option>
+          <option value="low">low — 只在需要处理 / 结束时触达</option>
+          <option value="default">default — attention + 进度摘要（每 watch chatDigest 决定）</option>
+          <option value="high">high — 每个窗口都有摘要（含心跳）</option>
+        </select>
       </div>
       <div className="set-row">
         <label>静默时段</label>
@@ -93,7 +99,7 @@ export function ProactivitySettingsCard(): JSX.Element {
         </div>
       </div>
       <p className="set-hint">
-        静默时段里：attention 推迟到窗口结束补一次；进度摘要丢弃（下一窗带最新状态）；显式提醒推到窗口结束补一次。
+        静默时段里：attention / 进度摘要 / 显式提醒都排队到窗口结束补投一次；会话忙或正在看时只入面板与队列，不打断当前回合。每个 watch 还可单独覆盖档位。
       </p>
       {note ? <p className="set-hint" data-proactivity-note>{note}</p> : null}
       {err ? <p className="set-hint" role="alert">{err}</p> : null}
