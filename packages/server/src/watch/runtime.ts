@@ -650,7 +650,6 @@ export class WatchRuntime {
         store.updateWakeJob(existing.id, {
           prompt: this.#buildPrompt(existing.ownerSessionId ?? "", items, cur.instruction),
           summary: items.map((i) => `[${i.title ?? i.watchId ?? "watch"}] ${i.reason}: ${i.summary ?? ""}`).join("; ").slice(0, 500),
-          availableAt: Math.min(existing.availableAt, now),
           updatedAt: now,
         });
         job = existing;
@@ -659,10 +658,13 @@ export class WatchRuntime {
     }
     if (!job) {
       const id = `wj_${randomUUID().slice(0, 12)}`;
+      // Coalesce a short burst before the first dispatch: mergeWindowMs still bounds how long later
+      // events may join, but a synchronous burst (e.g. 3 sensors firing together) must become one wake.
+      const coalesceMs = !scheduled && policy.mergeWindowMs > 0 ? Math.min(policy.mergeWindowMs, envMs("HERMES_STUDIO_WAKE_COALESCE_MS", 250)) : 0;
       try {
         job = store.createWakeJob({
           id, watchId: w.id, ownerSessionId: cur.ownerSessionId, reason,
-          summary, prompt: opts.prompt ?? null, sourceKey, availableAt: now, createdAt: now,
+          summary, prompt: opts.prompt ?? null, sourceKey, availableAt: now + coalesceMs, createdAt: now,
         });
       } catch { return; }
       // createWakeJob uses INSERT OR IGNORE on source_key; if it returned an existing row id differs.
