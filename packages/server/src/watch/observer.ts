@@ -242,10 +242,7 @@ export class ObserverEngine {
     }
     const durationMs = this.#now() - started;
     let verdict = error ? null : validateObserverOutput(raw);
-    if (!error && raw) {
-      const bad = hasForbiddenAction(raw);
-      if (bad) { error = `observer_error: disallowed action blocked: ${bad}`; verdict = null; }
-    }
+    ({ error, verdict } = this.#guardOutput(error, raw, verdict));
     const rawSteps = Number((raw as { steps?: unknown } | null)?.steps ?? 0);
     if (!error && verdict && rawSteps > this.#budget.maxStepsPerLook) {
       error = `observer_error: step budget exceeded (${rawSteps} > ${this.#budget.maxStepsPerLook})`;
@@ -274,18 +271,7 @@ export class ObserverEngine {
       error, durationMs, budgetUsed: capped,
     };
     this.#recordLook(look);
-    if (verdict.verdict === "attention" || verdict.verdict === "terminal") {
-      const raised = st.raisedWithoutInteraction + 1;
-      if (raised >= 3) {
-        this.#deps.store.saveObserverState({
-          paused: true, pausedReason: "连续 3 条主动提醒没有收到反馈，已自动暂停", pausedAt: this.#now(),
-          raisedWithoutInteraction: raised,
-        });
-        this.#deps.log?.("[watch] observer auto-paused after 3 raised items without feedback");
-      } else {
-        this.#deps.store.saveObserverState({ raisedWithoutInteraction: raised });
-      }
-    }
+    this.#countRaised(verdict.verdict, st.raisedWithoutInteraction);
     return {
       verdict: verdict.verdict, decision: error ? "fallback" : verdict.verdict,
       summary: verdict.summary ?? "", reason: verdict.reason ?? null,
@@ -342,10 +328,7 @@ export class ObserverEngine {
     }
     const durationMs = this.#now() - started;
     let verdict = error ? null : validateObserverOutput(raw);
-    if (!error && raw) {
-      const bad = hasForbiddenAction(raw);
-      if (bad) { error = `observer_error: disallowed action blocked: ${bad}`; verdict = null; }
-    }
+    ({ error, verdict } = this.#guardOutput(error, raw, verdict));
     if (!error && verdict && Number((raw as { steps?: unknown } | null)?.steps ?? 0) > this.#budget.maxStepsPerLook) {
       error = `observer_error: step budget exceeded (${String((raw as { steps?: unknown }).steps)} > ${this.#budget.maxStepsPerLook})`;
       verdict = null;
@@ -376,19 +359,32 @@ export class ObserverEngine {
 
   #applyVerdict(watch: WatchView, verdict: ObserverOutput): void {
     const st = this.#deps.store.getObserverState();
-    if (verdict.verdict === "attention" || verdict.verdict === "terminal") {
-      const raised = st.raisedWithoutInteraction + 1;
-      if (raised >= 3) {
-        this.#deps.store.saveObserverState({
-          paused: true, pausedReason: "连续 3 条主动提醒没有收到反馈，已自动暂停", pausedAt: this.#now(),
-          raisedWithoutInteraction: raised,
-        });
-        this.#deps.log?.("[watch] observer auto-paused after 3 raised items without feedback");
-      } else {
-        this.#deps.store.saveObserverState({ raisedWithoutInteraction: raised });
-      }
-    }
+    this.#countRaised(verdict.verdict, st.raisedWithoutInteraction);
     this.#deps.onVerdict?.(watch.id, verdict);
+  }
+
+  /** Shared guardrail: observer outputs never get to perform mutating/spoken actions. */
+  #guardOutput(error: string | null, raw: unknown, verdict: ObserverOutput | null): { error: string | null; verdict: ObserverOutput | null } {
+    if (!error && raw) {
+      const bad = hasForbiddenAction(raw);
+      if (bad) { error = `observer_error: disallowed action blocked: ${bad}`; verdict = null; }
+    }
+    return { error, verdict };
+  }
+
+  /** Shared anti-spam budget: 3 raised items without feedback auto-pause the observer. */
+  #countRaised(verdict: string, prior: number): void {
+    if (verdict !== "attention" && verdict !== "terminal") return;
+    const raised = prior + 1;
+    if (raised >= 3) {
+      this.#deps.store.saveObserverState({
+        paused: true, pausedReason: "连续 3 条主动提醒没有收到反馈，已自动暂停", pausedAt: this.#now(),
+        raisedWithoutInteraction: raised,
+      });
+      this.#deps.log?.("[watch] observer auto-paused after 3 raised items without feedback");
+    } else {
+      this.#deps.store.saveObserverState({ raisedWithoutInteraction: raised });
+    }
   }
 
   #recordLook(l: ObserverLookView): void {
