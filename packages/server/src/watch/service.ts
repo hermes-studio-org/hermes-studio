@@ -486,13 +486,15 @@ export class WatchService {
     for (const a of resolved) if (a.notifiedAt != null) this.#dismissAttention(cur, a.fingerprint);
     const result = { body: doneSummary, final: true, quiet };
     store.updateWatch(id, {
-      state: "done", summary: doneSummary,
+      state: "done", summary: doneSummary, stoppedAt: now, nextRunAt: null,
       resultBody: result.body, resultFinal: true, resultQuiet: quiet,
       ...(wasStale ? { staleAt: null } : {}),
       ...(progress !== undefined ? { progress } : {}),
       ...(targets !== undefined ? { targets } : {}),
       lastEventAt: now, lastTickAt: now, updatedAt: now, snoozeUntil: null,
     });
+    store.setWatchSensorStatus(id, "stopped", now);
+    store.cancelWakeJobsForWatch(id, now);
     store.addWatchEvent(id, "terminal", null, doneSummary, now, { sourceKey, quiet, result });
     this.#digestDue.delete(id);
     store.clearDigestPending(id);
