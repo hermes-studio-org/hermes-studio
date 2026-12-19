@@ -2159,6 +2159,7 @@ function ChatHead({ v, onMenu, panelOpen, panelTab, onOpenPane, panes, wide, cal
   const myWatchOpenCount = myWatches.filter((w) => w.state !== "done" && w.state !== "stopped" && w.state !== "closed_no_change" && w.state !== "failed" && w.state !== "paused" && w.state !== "waiting").length;
   const myWatchAttention = myWatches.filter((w) => w.state !== "done" && w.state !== "stopped" && w.state !== "closed_no_change" && w.state !== "failed").reduce((n, w) => n + w.attentions.length, 0);
   const [watchPanelOpen, setWatchPanelOpen] = useState(false);
+  const watchTriggerRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     const open = (): void => setWatchPanelOpen(true);
     window.addEventListener("hermes-studio:open-session-watch", open);
@@ -2283,16 +2284,20 @@ function ChatHead({ v, onMenu, panelOpen, panelTab, onOpenPane, panes, wide, cal
       <TurnPulse busy={busyNow(v)} lastAt={v.lastAt} />
       <span className="watch-chip-wrap">
         <button
+          ref={watchTriggerRef}
           type="button"
-          className={`chip watch-chip ${myWatchAttention ? "has-attn" : ""}`}
-          title="关注 —— 当前会话的主动关注面板（新建/暂停/继续/巡检/唤醒/结束）"
+          className={`icon-btn watch-trigger ${myWatchAttention ? "has-attn" : ""} ${watchPanelOpen ? "on" : ""}`}
+          title={`关注面板：${myWatchOpenCount} 个关注${myWatchAttention ? `，${myWatchAttention} 个待处理` : ""}（新建/暂停/继续/巡检/唤醒/结束）`}
+          aria-label={`关注面板：${myWatchOpenCount} 个关注${myWatchAttention ? `，${myWatchAttention} 个待处理` : ""}`}
+          aria-haspopup="dialog"
           aria-expanded={watchPanelOpen}
           onClick={() => setWatchPanelOpen((x) => !x)}
           data-session-watch-toggle
         >
-          关注 {myWatchOpenCount}{myWatchAttention ? ` · 待处理 ${myWatchAttention}` : ""}
+          <IconEye size={16} />
+          <span className="watch-count-pill" data-watch-count>{myWatchOpenCount}</span>
         </button>
-        {watchPanelOpen ? <SessionWatchPanel sessionId={info.id} onClose={() => setWatchPanelOpen(false)} /> : null}
+        {watchPanelOpen ? <SessionWatchPanel sessionId={info.id} anchorRef={watchTriggerRef} onClose={() => setWatchPanelOpen(false)} /> : null}
       </span>
       {v.perms.length > 0 ? (
         <button
@@ -2650,27 +2655,24 @@ function BackgroundRow({ v }: { v: SessionView }): JSX.Element | null {
         <div className="bg-watches" data-bg-watches>
           <button
             type="button" className="bg-watch-head"
-            onClick={() => window.dispatchEvent(new CustomEvent("hermes-studio:open-activity"))}
+            onClick={() => window.dispatchEvent(new CustomEvent("hermes-studio:open-session-watch"))}
             data-bg-watches-open
+            aria-label={`关注事项 ${sessionWatches.length} 个，打开关注面板`}
           >
             <span className="bg-dot" data-state={staleWatches ? "stale" : "active"} aria-hidden="true" />
-            <span className="bg-text">
-              关注事项 {sessionWatches.length} 个{sessionWatches.some((w) => w.attentions.length) ? ` · 待处理 ${pendingAttention}` : ""}{openWatches.length ? ` · 进行中 ${openWatches.length}` : ""}{pausedWatches.length ? ` · 暂停/等待 ${pausedWatches.length}` : ""}{staleWatches ? ` · 失联 ${staleWatches}` : ""} → Activity
-            </span>
+            <span className="bg-watch-title">关注事项 <strong>{sessionWatches.length}</strong> 个</span>
+            {pendingAttention ? <span className="bg-watch-badge attn">待处理 {pendingAttention}</span> : null}
+            {openWatches.length ? <span className="bg-watch-badge">{openWatches.length} 进行中</span> : null}
+            {pausedWatches.length ? <span className="bg-watch-badge">{pausedWatches.length} 暂停/等待</span> : null}
+            {staleWatches ? <span className="bg-watch-badge stale">{staleWatches} 失联</span> : null}
+            <span className="bg-watch-open-hint">查看<IconChevronRight size={12} /></span>
           </button>
-          <button
-            type="button"
-            className="act-btn"
-            onClick={() => window.dispatchEvent(new CustomEvent("hermes-studio:open-session-watch"))}
-            data-bg-watches-panel
-            title="打开当前会话的关注面板"
-          >关注面板</button>
           <ul className="bg-watch-list">
             {sessionWatches.slice(0, 4).map((w) => (
               <li key={w.id} data-bg-watch={w.id} data-bg-watch-state={w.state}>
-                <span className={`act-dot ${w.state}`} aria-hidden />
-                <span>{w.title}</span>
-                <span className="bg-meta"> · {w.attentions.length ? `待处理 ${w.attentions.length} · ` : ""}{w.progress || w.summary || w.state}</span>
+                <span className={`watch-dot ${w.state}`} aria-hidden />
+                <span className="bg-watch-name">{w.title}</span>
+                <span className="bg-meta">{w.attentions.length ? `待处理 ${w.attentions.length} · ` : ""}{w.progress || w.summary || w.state}</span>
               </li>
             ))}
           </ul>
