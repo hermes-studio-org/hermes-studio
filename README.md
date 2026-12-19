@@ -430,13 +430,22 @@ with `hermes-studio cockpit skill`, which is also why the document is never past
   only the automatic send; a tap on the orb always sends. While a call is open it owns the
   voice: the auto-read of the same reply stands down, and a call reads **this turn's** answer
   only — never the answer to the question before it
+- **unified microphone / capture settings** (issue #158): one group on the settings page
+  (input gain, noise suppression / echo cancellation / auto gain toggles, microphone device
+  picker) applies to every voice entry — hold-to-talk / dictation, button call and live call
+  — and persists server-side across devices. The panel reports the device's actual settings
+  (and states plainly when a path cannot honour them), records a 5 s test clip through the
+  same processing chain for playback with a noise-floor / gate / speech level meter, and can
+  auto-calibrate gate and gain from a quiet-then-speak sample with manual sliders always
+  overriding it. Gain and gate only reject background quieter than the speaker; equal-volume
+  nearby voices are not promised to be solved
 - **settings page** (⚙ in the rail): theme (light / dark / follow-the-OS, plus an accent
   colour that retints the whole cockpit), the speech provider, endpoint and key, the
   models (picked from the endpoint's own list), the hotword list, and a test button for
   each direction. Everything the operator chooses — theme, speech endpoint, the call's
   thresholds, and the talk-to-agent preferences (read replies aloud, voice, speed,
   language, recogniser, server-side synthesis) — is a **row in the store's `settings`
-  table** (`voice` / `theme` / `call` / `prefs`, one row per section), not a file beside it
+  table** (`voice` / `theme` / `call` / `mic` / `prefs`, one row per section), not a file beside it
   and not a browser's localStorage: settings follow the operator from the phone to the
   laptop, and two tabs of one instance cannot disagree. A pre-store `settings.json` is
   imported once and kept as `.imported`; the browser keeps a copy of each section only so
