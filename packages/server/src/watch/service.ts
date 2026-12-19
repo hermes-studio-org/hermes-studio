@@ -59,6 +59,8 @@ export interface WatchServiceDeps {
   onAttention?: (watch: WatchView, attention: WatchAttentionView) => void;
   /** Called when a watch reaches any terminal state (done / closed_no_change / failed / stopped). */
   onTerminal?: (watch: WatchView) => void;
+  /** v0.62.0: watch ended/stopped/finished — release its warm observer fork. Pause does NOT call this. */
+  onWatchEnded?: (watch: WatchView, why: "stopped" | "terminal" | "finished" | "deleted") => void;
   /** Called whenever a new runtime watch is created / changed (runtime recalculates nextRunAt). */
   onWatchChanged?: (watch: WatchView, kind: "created" | "updated") => void;
   now?: () => number;
@@ -171,6 +173,7 @@ export class WatchService {
     if (!w) return null;
     return {
       ...w,
+      observer: store.getWatchObserver(id),
       events: store.listWatchEvents(id, eventLimit),
       runs: store.listWatchRuns(id, 100),
       wakeAttempts: store.listWakeAttempts(id, 30),
@@ -362,7 +365,8 @@ export class WatchService {
     }
     store.updateWatch(id, next);
     if (patch.mode !== undefined && patch.mode !== "supervise" && cur.mode === "supervise") store.deleteWatchSensors(id);
-    this.#emitWatch(id);
+    const nextEv = this.#emitWatch(id).watch;
+    if (!isTerminalWatchState(cur.state) && isTerminalWatchState(nextEv.state)) this.#deps.onWatchEnded?.(nextEv, "terminal");
     this.#deps.onWatchChanged?.(store.getWatch(id)!, "updated");
     return store.getWatch(id)!;
   }
@@ -512,6 +516,7 @@ export class WatchService {
       this.#processOutbox(now);
     }
     this.#deps.onTerminal?.(done);
+    this.#deps.onWatchEnded?.(done, "terminal");
     return { watch: done };
   }
 
@@ -530,6 +535,21 @@ export class WatchService {
     return this.#emitWatch(id).watch;
   }
 
+  /** Permanently delete a watch row (v0.62.0: releases its hidden observer fork first). */
+  remove(id: string): WatchView | null {
+    const store = this.#deps.store;
+    const existing = this.detail(id);
+    if (!existing) return null;
+    this.#digestDue.delete(id);
+    store.clearDigestPending(id);
+    store.cancelWakeJobsForWatch(id, this.#now());
+    this.#deps.onWatchEnded?.(existing, "deleted");
+    store.deleteWatch(id);
+    this.#emitWatch(id);
+    this.broadcastSnapshot();
+    return existing;
+  }
+
   stop(id: string): WatchView | null {
     const store = this.#deps.store;
     const cur = store.getWatch(id);
@@ -543,7 +563,9 @@ export class WatchService {
     store.cancelWakeJobsForWatch(id, now);
     this.#digestDue.delete(id);
     store.clearDigestPending(id);
-    return this.#emitWatch(id).watch;
+    const stopped = this.#emitWatch(id).watch;
+    this.#deps.onWatchEnded?.(stopped, "stopped");
+    return stopped;
   }
 
   /** Pause: stop sensors/timers/patrol/wake but keep state and binding. */
@@ -661,6 +683,7 @@ export class WatchService {
       this.#processOutbox(now);
     }
     const out = this.#emitWatch(id).watch;
+    this.#deps.onWatchEnded?.(out, "finished");
     return out;
   }
 

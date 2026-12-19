@@ -1,0 +1,56 @@
+// Named-mutation harness for the v0.62.0 fork-patrol QA suite.
+// Run: npx tsx scripts/qa/mutation-fork.mts   (MUTATION_ONLY substring filter supported)
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+
+const REPO = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..");
+type Mutation = { name: string; file: string; old: string; next: string; test: string; expect: string };
+const M: Mutation[] = [
+  { name: "warm observer fork is reused (no re-fork per patrol)", file: "packages/server/src/watch/patrol-observer.ts",
+    old: "const existing = store.getWatchObserver(watchId);\n    if (existing) {",
+    next: "const existing = store.getWatchObserver(watchId);\n    if (existing && process.env.MUTATION_NEVER) {",
+    test: "scripts/qa/proactivity-fork.mts", expect: "FAIL  fork: second patrol reuses the same warm observer" },
+  { name: "incremental evidence cursor advances after a valid look", file: "packages/server/src/watch/runtime.ts",
+    old: "if (result && !result.error) {",
+    next: "if (result && !result.error && process.env.MUTATION_NEVER) {",
+    test: "scripts/qa/proactivity-fork.mts", expect: "FAIL  delta: second look sends only the incremental slice" },
+  { name: "terminal/stop/delete releases the observer fork", file: "packages/server/src/watch/patrol-observer.ts",
+    old: "async release(watchId: string): Promise<void> {\n    const store = this.#deps.store;",
+    next: "async release(watchId: string): Promise<void> {\n    if (watchId) return;\n    const store = this.#deps.store;",
+    test: "scripts/qa/proactivity-fork.mts", expect: "FAIL  lifecycle: stop closes and purges the observer fork" },
+];
+
+let killed = 0, survived = 0;
+const only = process.env.MUTATION_ONLY ?? "";
+for (const m of M) {
+  if (only && !m.name.includes(only)) continue;
+  const abs = path.join(REPO, m.file);
+  const orig = fs.readFileSync(abs, "utf8");
+  if (!orig.includes(m.old)) {
+    console.log(`FAIL  mutation ${m.name}: anchor not found in ${m.file}`);
+    survived++;
+    continue;
+  }
+  let out = "";
+  try {
+    fs.writeFileSync(abs, orig.replace(m.old, m.next));
+    try {
+      out = execFileSync(process.execPath, ["--import", "tsx", m.test], { cwd: REPO, encoding: "utf8", timeout: 240_000 });
+    } catch (e) {
+      const err = e as { stdout?: string; stderr?: string };
+      out = `${err.stdout ?? ""}${err.stderr ?? ""}`;
+    }
+  } finally {
+    fs.writeFileSync(abs, orig);
+  }
+  const red = out.includes(m.expect);
+  if (red) { killed++; console.log(`KILLED  ${m.name} — ${m.expect}`); }
+  else {
+    survived++;
+    const fails = out.split("\n").filter((l) => l.startsWith("FAIL") || l.includes("FATAL")).slice(0, 4).join(" | ");
+    console.log(`SURVIVED  ${m.name} — expected ${m.expect}${fails ? ` (saw: ${fails})` : ""}`);
+  }
+}
+console.log(`\nmutation-fork: ${killed} killed, ${survived} survived`);
+process.exit(survived ? 1 : 0);
