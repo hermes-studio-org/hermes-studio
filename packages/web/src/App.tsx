@@ -2294,8 +2294,8 @@ function ChatHead({ v, onMenu, panelOpen, panelTab, onOpenPane, panes, wide, cal
           onClick={() => setWatchPanelOpen((x) => !x)}
           data-session-watch-toggle
         >
-          <IconEye size={16} />
-          <span className="watch-count-pill" data-watch-count>{myWatchOpenCount}</span>
+          <IconActivity size={15} />
+          {myWatchAttention ? <span className="watch-attn-badge" data-watch-count>{myWatchAttention > 9 ? "9+" : myWatchAttention}</span> : null}
         </button>
         {watchPanelOpen ? <SessionWatchPanel sessionId={info.id} anchorRef={watchTriggerRef} onClose={() => setWatchPanelOpen(false)} /> : null}
       </span>
