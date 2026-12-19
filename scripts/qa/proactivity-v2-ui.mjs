@@ -176,13 +176,18 @@ try {
   await p1.goto(`${BASE}/?session=${owner}`);
   const headerEntry = await waitFor(async () => p1.ev(`(() => {
     const b = document.querySelector('[data-session-watch-toggle]'); if (!b) return null;
-    const r = b.getBoundingClientRect();
+    const r = b.getBoundingClientRect(); const cs = getComputedStyle(b);
     return { tag: b.tagName, label: b.getAttribute('aria-label') || '', text: b.textContent.trim(),
       count: b.querySelector('[data-watch-count]')?.textContent?.trim() ?? '', hasSvg: !!b.querySelector('svg'),
+      iconD: b.querySelector('svg path')?.getAttribute('d') ?? '',
+      border: parseFloat(cs.borderTopWidth) || 0, bg: cs.backgroundColor,
       rect: { l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height } };
   })()`));
-  check("UI 1: owner session header has icon+count watch entry with accessible name",
-    headerEntry?.tag === "BUTTON" && headerEntry.hasSvg && /^[0-9]+$/.test(headerEntry.count) && /关注/.test(headerEntry.label) && headerEntry.rect.w >= 30 && headerEntry.rect.h >= 28,
+  check("UI 1: owner session header has compact Activity-icon watch entry with accessible name (no capsule/count at rest)",
+    headerEntry?.tag === "BUTTON" && headerEntry.hasSvg && headerEntry.iconD.includes("M3 12h4l2.5-7 4 14 2.5-7H21") &&
+    /关注/.test(headerEntry.label) && headerEntry.count === "" && headerEntry.border === 0 &&
+    (headerEntry.bg === "rgba(0, 0, 0, 0)" || headerEntry.bg === "transparent") &&
+    headerEntry.rect.w >= 20 && headerEntry.rect.h >= 20 && headerEntry.rect.h <= 26,
     JSON.stringify(headerEntry));
   await click(p1, "[data-session-watch-toggle]");
   await sleep(300);
@@ -375,13 +380,17 @@ try {
   await p3.goto(`${BASE}/?session=${owner}`);
   const mHeader = await waitFor(async () => p3.ev(`(() => {
     const b = document.querySelector('[data-session-watch-toggle]'); if (!b) return null;
-    const r = b.getBoundingClientRect();
+    const r = b.getBoundingClientRect(); const cs = getComputedStyle(b);
     return { label: b.getAttribute('aria-label') || '', count: b.querySelector('[data-watch-count]')?.textContent?.trim() ?? '',
-      hasSvg: !!b.querySelector('svg'), l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height, vw: innerWidth };
+      hasSvg: !!b.querySelector('svg'), iconD: b.querySelector('svg path')?.getAttribute('d') ?? '',
+      border: parseFloat(cs.borderTopWidth) || 0, bg: cs.backgroundColor,
+      l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height, vw: innerWidth };
   })()`), 6000);
-  check("UI mobile: header icon+count entry fits viewport and is thumb-sized",
-    Boolean(mHeader) && mlogin === 200 && mHeader.hasSvg && /^[0-9]+$/.test(mHeader.count) && /关注/.test(mHeader.label) &&
-    mHeader.l >= 0 && mHeader.r <= mHeader.vw && mHeader.w >= 34 && mHeader.h >= 34,
+  check("UI mobile: header watch entry is compact inline Activity icon (text-height, no capsule/count at rest)",
+    Boolean(mHeader) && mlogin === 200 && mHeader.hasSvg && mHeader.iconD.includes("M3 12h4l2.5-7 4 14 2.5-7H21") &&
+    /关注/.test(mHeader.label) && mHeader.count === "" && mHeader.border === 0 &&
+    (mHeader.bg === "rgba(0, 0, 0, 0)" || mHeader.bg === "transparent") &&
+    mHeader.l >= 0 && mHeader.r <= mHeader.vw && mHeader.w >= 20 && mHeader.h >= 20 && mHeader.h <= 28,
     JSON.stringify({ login: mlogin, header: mHeader }));
   await click(p3, "[data-session-watch-toggle]");
   const mobileShape = await waitFor(async () => p3.ev(`(() => {
@@ -440,6 +449,42 @@ try {
     JSON.stringify(mobileForm));
   await p3.shot("08-mobile-session-form.png");
   await p3.close();
+
+  // ---- attention indicator: tiny red number badge only when an attention exists, never grows the trigger ----
+  await api(`/api/watches/${wp.id}/events`, { method: "POST", body: JSON.stringify({ kind: "attention", fingerprint: "ui-header-attn", summary: "需要确认方案" }) });
+  const p4 = await openTab();
+  await p4.setViewport(390, 844, true);
+  await p4.send("Network.clearBrowserCookies");
+  await p4.goto(BASE);
+  await p4.ev(`fetch('/api/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:'uiqa',password:'uiqa-pass'})}).then(r=>r.status)`);
+  await p4.goto(`${BASE}/?session=${owner}`);
+  const mAttn = await waitFor(async () => p4.ev(`(() => {
+    const b = document.querySelector('[data-session-watch-toggle]'); if (!b) return null;
+    const badge = b.querySelector('[data-watch-count]'); if (!badge) return null;
+    const r = b.getBoundingClientRect(), br = badge.getBoundingClientRect(), bs = getComputedStyle(badge);
+    return { trigger: { w: r.width, h: r.height, l: r.left, r: r.right }, count: badge.textContent.trim(),
+      badge: { w: br.width, h: br.height, bg: bs.backgroundColor, font: parseFloat(bs.fontSize) }, vw: innerWidth };
+  })()`), 6000);
+  check("UI mobile: attention shows only a tiny red number badge and does not grow the compact trigger",
+    Boolean(mAttn) && /^[0-9]+$/.test(mAttn.count) && mAttn.trigger.w >= 20 && mAttn.trigger.h >= 20 && mAttn.trigger.h <= 28 &&
+    mAttn.trigger.l >= 0 && mAttn.trigger.r <= mAttn.vw && mAttn.badge.w <= 22 && mAttn.badge.h <= 16 &&
+    /rgb\(/.test(mAttn.badge.bg) && mAttn.badge.bg !== "rgba(0, 0, 0, 0)",
+    JSON.stringify(mAttn));
+  await p4.shot("09-mobile-header-attention.png");
+  await p4.close();
+
+  await p1.goto(`${BASE}/?session=${owner}`);
+  const dAttn = await waitFor(async () => p1.ev(`(() => {
+    const b = document.querySelector('[data-session-watch-toggle]'); const badge = b?.querySelector('[data-watch-count]');
+    if (!b || !badge) return null;
+    const r = b.getBoundingClientRect(), br = badge.getBoundingClientRect();
+    return { trigger: { w: r.width, h: r.height }, count: badge.textContent.trim(), badge: { w: br.width, h: br.height } };
+  })()`), 6000);
+  check("UI desktop: attention badge is small and does not enlarge the header trigger",
+    Boolean(dAttn) && /^[0-9]+$/.test(dAttn.count) && dAttn.trigger.w >= 20 && dAttn.trigger.h >= 20 && dAttn.trigger.h <= 26 &&
+    dAttn.badge.w <= 22 && dAttn.badge.h <= 16,
+    JSON.stringify(dAttn));
+  await p1.shot("10-desktop-header-attention.png");
 
   console.log(`screenshots: ${[shotPanel0, shotPanel].join(", ")} (+ 04/05/06 in ${shots})`);
 } catch (e) {
