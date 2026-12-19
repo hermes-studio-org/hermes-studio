@@ -52,7 +52,7 @@ import {
 } from "./settings.js";
 import { ObserverHub } from "./observer/hub.js";
 import { WatchService } from "./watch/service.js";
-import { ObserverEngine, type ObserverInput, type ObserverRunner } from "./watch/observer.js";
+import { ObserverEngine, OBSERVER_COLD_START_DEFAULT_MS, type ObserverInput, type ObserverRunner } from "./watch/observer.js";
 import { PatrolObserverSessions, type PatrolObserverManager } from "./watch/patrol-observer.js";
 import { GoalLedger } from "./watch/ledger.js";
 import { WatchRuntime, type CronSync } from "./watch/runtime.js";
@@ -824,11 +824,25 @@ const observerEnabled = (): boolean => {
   if (process.env.HERMES_STUDIO_WATCH_OBSERVER === "1") return true;
   return Number(store.getObserverState().budget.enabled ?? 0) === 1;
 };
+const observerEnvMs = (name: string): number | undefined => {
+  const raw = process.env[name];
+  if (!raw) return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : undefined;
+};
+const observerTimeoutMs = observerEnvMs("HERMES_STUDIO_WATCH_OBSERVER_TIMEOUT_MS");
+const observerColdStartMs = observerEnvMs("HERMES_STUDIO_WATCH_OBSERVER_COLD_START_MS");
 observerEngine = new ObserverEngine({
   store,
   runner: observerRunner,
   enabled: observerEnabled,
   patrolEnabled: () => process.env.HERMES_STUDIO_WATCH_OBSERVER !== "0" && process.env.HERMES_STUDIO_WATCH_OBSERVER_BACKEND !== "none",
+  // v0.62.2: a cold fork/resume (first look, target change, or restore after restart) may spend
+  // 15-20 s spawning a real backend process before the prompt runs. Give only those looks the
+  // cold-start allowance; live warm looks keep the normal per-look timeout.
+  needsColdStart: (input) => patrolSessions.needsColdStart(input),
+  coldStartTimeoutMs: observerColdStartMs ?? OBSERVER_COLD_START_DEFAULT_MS,
+  ...(observerTimeoutMs ? { budget: { timeoutMs: observerTimeoutMs } } : {}),
   log: (line) => console.log(line),
   onVerdict: (watchId, verdict) => {
     if (verdict.verdict === "quiet") return;

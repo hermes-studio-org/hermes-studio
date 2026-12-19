@@ -95,6 +95,27 @@ export class PatrolObserverSessions {
     return hit ? String(hit.id) : null;
   }
 
+  /** A patrol look is cold when it must fork a target or resume a non-live observer session
+   *  (first look, target change, mapping/session lost, or after a server restart). Those looks
+   *  pay the backend's process-spawn cost before the prompt can run, so the caller gives them a
+   *  larger allowance than the normal per-look budget; live warm looks keep the normal timeout. */
+  needsColdStart(input: ObserverInput): boolean {
+    if (input.mode !== "patrol") return false;
+    const targetId = input.targetSessionId ?? this.#targetOf(input);
+    if (!targetId) return false;
+    const store = this.#deps.store;
+    const existing = store.getWatchObserver(input.watchId);
+    if (!existing) return true;
+    if (existing.forkedFrom !== targetId) return true;
+    if (!store.getSession(existing.observerSessionId)) return true;
+    try {
+      if (!this.#deps.sessions.hasSession(existing.observerSessionId)) return true;
+    } catch {
+      return true;
+    }
+    return false;
+  }
+
   async #tryForkLook(
     input: ObserverInput, targetId: string, prompt: string,
     opts: { timeoutMs: number; signal: AbortSignal },

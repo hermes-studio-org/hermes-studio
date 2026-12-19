@@ -1659,14 +1659,24 @@ const stdinFilter = new Transform({
           continue;
         }
         const forkId = `mock-${++seq}`;
-        sessions.set(forkId, { ...parent, parent: params.sessionId, currentModeId: parent.currentModeId, config: { ...(parent.config || {}) } });
-        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {
-          sessionId: forkId,
-          modes: { currentModeId: parent.currentModeId || "default", availableModes: MODES },
-          configOptions: configOptionsFor(parent.config || {}),
-          models: modelsFor(parent.config || {}),
-        } }) + "\n");
-        process.stderr.write(`[mock-agent] session/fork ${params.sessionId} -> ${forkId}\n`);
+        const sendForkResult = () => {
+          sessions.set(forkId, { ...parent, parent: params.sessionId, currentModeId: parent.currentModeId, config: { ...(parent.config || {}) } });
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {
+            sessionId: forkId,
+            modes: { currentModeId: parent.currentModeId || "default", availableModes: MODES },
+            configOptions: configOptionsFor(parent.config || {}),
+            models: modelsFor(parent.config || {}),
+          } }) + "\n");
+          process.stderr.write(`[mock-agent] session/fork ${params.sessionId} -> ${forkId}\n`);
+        };
+        // v0.62.2 QA knob: a target carrying [[fork-slow]] delays `session/fork` to model a cold
+        // real-backend fork/resume that takes longer than a single warm look timeout.
+        if ((parent.history ?? []).some((t) => String(t).includes("[[fork-slow]]"))) {
+          const slowMs = Math.max(1, Number(process.env.MOCK_FORK_SLOW_MS ?? 1200));
+          setTimeout(sendForkResult, slowMs);
+        } else {
+          sendForkResult();
+        }
         continue; // never forwarded: this SDK version does not route the method
       }
       if (msg?.method && STDIN_INTERCEPTED.has(msg.method)) {

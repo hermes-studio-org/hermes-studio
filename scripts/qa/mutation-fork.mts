@@ -19,6 +19,14 @@ const M: Mutation[] = [
     old: "async release(watchId: string): Promise<void> {\n    const store = this.#deps.store;",
     next: "async release(watchId: string): Promise<void> {\n    if (watchId) return;\n    const store = this.#deps.store;",
     test: "scripts/qa/proactivity-fork.mts", expect: "FAIL  lifecycle: stop closes and purges the observer fork" },
+  { name: "cold fork/resume look gets the cold-start timeout allowance", file: "packages/server/src/watch/observer.ts",
+    old: "const lookTimeoutMs = coldStart\n      ? Math.max(this.#budget.timeoutMs, this.#deps.coldStartTimeoutMs ?? OBSERVER_COLD_START_DEFAULT_MS)\n      : this.#budget.timeoutMs;",
+    next: "const lookTimeoutMs = this.#budget.timeoutMs;",
+    test: "scripts/qa/proactivity-cold-start.mts", expect: "FAIL  cold-start: cold fork look gets the cold-start allowance and succeeds" },
+  { name: "needsColdStart marks first/target-change/restored fork looks", file: "packages/server/src/watch/patrol-observer.ts",
+    old: "if (input.mode !== \"patrol\") return false;",
+    next: "if (input.mode !== \"patrol\" || Date.now() > 0) return false;",
+    test: "scripts/qa/proactivity-fork.mts", expect: "FAIL  cold-start: first patrol survives a fork slower than the normal look budget" },
 ];
 
 let killed = 0, survived = 0;

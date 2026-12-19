@@ -92,6 +92,10 @@ export interface ObserverDeps {
   now?: () => number;
   budget?: Partial<ObserverBudget>;
   mergeMs?: number;
+  /** Cold forked/resumed observers may need a backend process spawn before the prompt starts. */
+  coldStartTimeoutMs?: number;
+  /** True when this look has no live warm observer yet (first fork, target change, or cold resume). */
+  needsColdStart?: (input: ObserverInput) => boolean;
   log?: (line: string) => void;
 }
 
@@ -108,6 +112,10 @@ export const OBSERVER_BUDGET_DEFAULT: ObserverBudget = {
   perHour: 30,
   perDay: 720,
 };
+
+/** A real backend's cold fork/resume spawns a process (~15-20 s on Hermes), then the prompt runs.
+ *  Only the cold look gets this larger allowance; warm looks and reactive observers keep timeoutMs. */
+export const OBSERVER_COLD_START_DEFAULT_MS = 45_000;
 
 interface PendingBurst {
   watchId: string;
@@ -247,17 +255,21 @@ export class ObserverEngine {
       rules,
     };
     const controller = new AbortController();
+    const coldStart = Boolean(this.#deps.needsColdStart?.(input));
+    const lookTimeoutMs = coldStart
+      ? Math.max(this.#budget.timeoutMs, this.#deps.coldStartTimeoutMs ?? OBSERVER_COLD_START_DEFAULT_MS)
+      : this.#budget.timeoutMs;
     let raw: unknown;
     let error: string | null = null;
     this.#inFlight += 1;
     try {
       raw = await Promise.race([
-        this.#deps.runner(input, { timeoutMs: this.#budget.timeoutMs, signal: controller.signal }),
+        this.#deps.runner(input, { timeoutMs: lookTimeoutMs, signal: controller.signal }),
         new Promise((_, reject) => {
           const t = setTimeout(() => {
             controller.abort();
             reject(new Error("observer timeout"));
-          }, this.#budget.timeoutMs);
+          }, lookTimeoutMs);
           t.unref?.();
         }),
       ]);

@@ -48,6 +48,11 @@ const serverEnv = (): NodeJS.ProcessEnv => {
     HERMES_STUDIO_WATCH_DIGEST_MS: "120",
     HERMES_STUDIO_WATCH_OBSERVER: "1",
     HERMES_STUDIO_WATCH_OBSERVER_BACKEND: "mock",
+    // Cold fork/resume models a real backend process spawn: longer than the normal look timeout,
+    // shorter than the cold-start allowance. Existing mock forks remain immediate.
+    HERMES_STUDIO_WATCH_OBSERVER_TIMEOUT_MS: "1500",
+    HERMES_STUDIO_WATCH_OBSERVER_COLD_START_MS: "6000",
+    MOCK_FORK_SLOW_MS: process.env.QA_FORK_SLOW_MS ?? "2500",
     MOCK_READ_ONLY_MODE: "1",
   };
   for (const k of ["HERMES_SESSION_CHAT_ID", "HERMES_SESSION_ID", "HERMES_STUDIO_SESSION_ROLE", "STUDIO_COCKPIT_TOKEN", "HERMES_STUDIO_COCKPIT_TOKEN", "STUDIO_COCKPIT_SESSION", "HERMES_STUDIO_COCKPIT_SESSION", "STUDIO_COCKPIT_ENDPOINT", "HERMES_STUDIO_COCKPIT_ENDPOINT"]) delete env[k];
@@ -304,6 +309,35 @@ try {
   check("lifecycle: dead observer session triggers a fresh fork and updates the mapping",
     cleared && Boolean(runs6) && obsSid3 !== obsSid2 && d6?.observer?.forkedFrom === target2 && Number(sessionRow(obsSid3)?.system) === 1,
     JSON.stringify({ cleared, newSid: obsSid3, forkedFrom: d6?.observer?.forkedFrom }));
+
+  // Cold start: fork slower than the normal look budget still succeeds in the first patrol under
+  // the cold-start allowance, and the follow-up warm look keeps the normal budget + warm fork.
+  const targetSlow = await mkSession("fork-slow");
+  const slowPromptOk = await promptAndWait(targetSlow, "[[fork-slow]] 冷启动目标 [[patrol:quiet]]", "冷启动目标");
+  if (!slowPromptOk) check("setup: cold-start target output", false);
+  const wC = await mkWatch(baseWatch("Cold-start 巡检", targetSlow, owner));
+  await triggerPatrol(wC.id);
+  const coldRuns = await waitRuns(wC.id, 1);
+  const coldD = await waitFor(async () => {
+    const d = await watchOf(wC.id);
+    return d?.observer?.observerSessionId ? d : null;
+  }, 6000);
+  const coldRun = (coldD?.runs ?? []).filter((r: any) => r.kind === "patrol")[0];
+  const coldObsSid = String(coldD?.observer?.observerSessionId ?? "");
+  check("cold-start: first patrol survives a fork slower than the normal look budget",
+    Boolean(coldRuns?.length) && coldRun?.error == null && coldRun?.decision !== "fallback"
+      && Boolean(coldObsSid) && !String(coldD?.runtimeNote ?? "").includes("degraded")
+      && Number(coldRun?.durationMs ?? 0) > 1500 && Number(coldRun?.durationMs ?? 0) < 6000,
+    JSON.stringify({ run: coldRun, observer: coldD?.observer ?? null, runtimeNote: coldD?.runtimeNote ?? null }));
+  await triggerPatrol(wC.id);
+  const warmRuns = await waitRuns(wC.id, 2);
+  const warmD = await watchOf(wC.id);
+  const warmRun = (warmD?.runs ?? []).filter((r: any) => r.kind === "patrol")[1];
+  check("cold-start: warm follow-up reuses the fork within the normal look budget",
+    Boolean(warmRuns?.length) && warmRun?.error == null && warmD?.observer?.observerSessionId === coldObsSid
+      && observerRows(wC.id).length === 1 && Number(warmRun?.durationMs ?? 0) < 1500,
+    JSON.stringify({ run: warmRun, sid: warmD?.observer?.observerSessionId ?? null, same: warmD?.observer?.observerSessionId === coldObsSid }));
+  await api(`/api/watches/${wC.id}/stop`, { method: "POST", body: "{}" });
 
   // Fallback: target refuses fork ([[fork-fail]]) → fresh observer path succeeds, no mapping row.
   const target3 = await mkSession("fork-fallback");
