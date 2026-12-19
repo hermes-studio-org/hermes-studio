@@ -60,7 +60,7 @@ export interface WatchServiceDeps {
   /** Called when a watch reaches any terminal state (done / closed_no_change / failed / stopped). */
   onTerminal?: (watch: WatchView) => void;
   /** v0.62.0: watch ended/stopped/finished — release its warm observer fork. Pause does NOT call this. */
-  onWatchEnded?: (watch: WatchView, why: "stopped" | "terminal" | "finished") => void;
+  onWatchEnded?: (watch: WatchView, why: "stopped" | "terminal" | "finished" | "deleted") => void;
   /** Called whenever a new runtime watch is created / changed (runtime recalculates nextRunAt). */
   onWatchChanged?: (watch: WatchView, kind: "created" | "updated") => void;
   now?: () => number;
@@ -533,6 +533,21 @@ export class WatchService {
     if (until !== null && until <= now) throw Object.assign(new Error("snooze until must be in the future"), { field: "until" });
     store.updateWatch(id, { snoozeUntil: until, updatedAt: now });
     return this.#emitWatch(id).watch;
+  }
+
+  /** Permanently delete a watch row (v0.62.0: releases its hidden observer fork first). */
+  remove(id: string): WatchView | null {
+    const store = this.#deps.store;
+    const existing = this.detail(id);
+    if (!existing) return null;
+    this.#digestDue.delete(id);
+    store.clearDigestPending(id);
+    store.cancelWakeJobsForWatch(id, this.#now());
+    this.#deps.onWatchEnded?.(existing, "deleted");
+    store.deleteWatch(id);
+    this.#emitWatch(id);
+    this.broadcastSnapshot();
+    return existing;
   }
 
   stop(id: string): WatchView | null {

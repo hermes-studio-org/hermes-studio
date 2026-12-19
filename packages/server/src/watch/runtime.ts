@@ -252,17 +252,139 @@ export class WatchRuntime {
     } catch { return ""; }
   }
 
-  #gatherEvidence(w: WatchView): string {
+  /** Text of one stored transcript row, bounded for the incremental evidence packet. */
+  #deltaText(payload: Record<string, unknown>): string {
+    const content = payload.content as { text?: unknown } | undefined;
+    const text = typeof payload.text === "string" && payload.text ? payload.text
+      : typeof content?.text === "string" ? content.text
+      : typeof payload.output === "string" ? payload.output
+      : typeof payload.title === "string" ? payload.title
+      : typeof payload.tool === "string" ? `tool:${payload.tool}`
+      : "";
+    let out = text;
+    if (!out) {
+      const bits: string[] = [];
+      for (const key of ["tool", "name", "command", "path", "category"]) {
+        const v = payload[key];
+        if (typeof v === "string" && v) bits.push(`${key}=${v}`);
+      }
+      out = bits.join(" ") || JSON.stringify(payload);
+    }
+    return out.replace(/\s+/g, " ").trim().slice(0, 220);
+  }
+
+  /** New evidence for one target since its last committed patrol cursor. The first look (cursor
+   *  absent) uses a bounded recent tail as the baseline; later looks include ONLY rows with a higher
+   *  seq, so the prompt never replays the whole transcript (the fork already carries it). */
+  #deltaForTarget(sid: string, sinceSeq: number | null): {
+    text: string; count: number; nextCursor: number; initial: boolean; sinceSeq: number; truncated: boolean;
+  } {
+    const initial = sinceSeq == null;
+    const maxEntries = 40;
+    const maxChars = 1400;
+    const allowed = new Set(["user", "agent", "tool", "error", "approval", "note"]);
+    let rows: Array<{ seq: number; kind: string; payload: Record<string, unknown> }> = [];
+    try {
+      if (initial) {
+        rows = (this.#deps.store.messagesTail(sid, 240).messages as unknown as Array<{ seq: number; kind: string; payload: Record<string, unknown> }>)
+          .filter((m) => allowed.has(String(m.kind)));
+      } else if (sinceSeq > 0) {
+        rows = (this.#deps.store.messagesAfter(sid, sinceSeq, 240) as unknown as Array<{ seq: number; kind: string; payload: Record<string, unknown> }>)
+          .filter((m) => allowed.has(String(m.kind)));
+      } else {
+        // cursor 0 is a valid incremental cursor; start from seq 0 (only rows above 0 exist).
+        rows = (this.#deps.store.messagesAfter(sid, 0, 240) as unknown as Array<{ seq: number; kind: string; payload: Record<string, unknown> }>)
+          .filter((m) => allowed.has(String(m.kind)));
+      }
+    } catch { rows = []; }
+    const entries: Array<{ kind: string; text: string; seq: number }> = [];
+    for (const m of rows) {
+      const kind = String(m.kind);
+      const text = this.#deltaText((m.payload ?? {}) as Record<string, unknown>);
+      if (!text) continue;
+      const last = entries.at(-1);
+      // Streaming agents persist one row per chunk; collapse consecutive agent rows so the
+      // bounded packet covers the latest real turns instead of 40 fragments of one answer.
+      if (last && last.kind === kind && kind === "agent") {
+        last.text = `${last.text} ${text}`.slice(0, 260);
+        last.seq = Number(m.seq);
+      } else {
+        entries.push({ kind, text, seq: Number(m.seq) });
+      }
+    }
+    const chosen: Array<{ kind: string; text: string; seq: number }> = [];
+    let chars = 0;
+    let truncated = false;
+    if (initial) {
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const e = entries[i];
+        const line = `[${e.kind}] ${e.text}`;
+        if (chosen.length >= maxEntries || chars + line.length > maxChars) { truncated = true; break; }
+        chosen.unshift(e);
+        chars += line.length + 1;
+      }
+      let maxSeq = 0;
+      try { maxSeq = this.#deps.store.maxSeq(sid); } catch { maxSeq = rows.at(-1)?.seq ?? 0; }
+      return {
+        text: chosen.map((e) => `[${e.kind}] ${e.text}`).join("\n"),
+        count: chosen.length, nextCursor: maxSeq, initial: true,
+        sinceSeq: 0, truncated,
+      };
+    }
+    let lastIncluded = sinceSeq;
+    for (const e of entries) {
+      const line = `[${e.kind}] ${e.text}`;
+      if (chosen.length >= maxEntries || chars + line.length > maxChars) { truncated = true; break; }
+      chosen.push(e);
+      chars += line.length + 1;
+      lastIncluded = e.seq;
+    }
+    if (!chosen.length && entries.length) lastIncluded = entries.at(-1)!.seq;
+    return {
+      text: chosen.map((e) => `[${e.kind}] ${e.text}`).join("\n"),
+      count: chosen.length, nextCursor: lastIncluded, initial: false,
+      sinceSeq, truncated,
+    };
+  }
+
+  #capEvidence(obj: Record<string, unknown>, limit = 6000): string {
+    let out = JSON.stringify(obj);
+    if (out.length <= limit) return out;
+    const sessions = Array.isArray(obj.sessions) ? (obj.sessions as Array<Record<string, unknown>>) : [];
+    for (const keepFrac of [0.7, 0.45, 0.25, 0.1, 0]) {
+      const trimmed = {
+        ...obj,
+        sessions: sessions.map((s) => {
+          const raw = String(s.recentMessages ?? "");
+          if (!raw) return s;
+          const lines = raw.split("\n");
+          const keep = Math.max(0, Math.floor(lines.length * keepFrac));
+          return { ...s, recentMessages: keep === 0 ? "" : lines.slice(-keep).join("\n"), truncated: true };
+        }),
+      };
+      out = JSON.stringify(trimmed);
+      if (out.length <= limit) return out;
+    }
+    return JSON.stringify({ ...obj, sessions: sessions.map((s) => ({ ...s, recentMessages: "", truncated: true })) });
+  }
+
+  #gatherEvidence(w: WatchView): { evidence: string; cursors: Array<{ targetId: string; seq: number }> } {
     const live = this.#deps.sessions.list();
     const pending = this.#deps.sessions.pendingPermissions();
     const bg = this.#deps.sessions.backgroundSnapshots();
+    const cursors: Array<{ targetId: string; seq: number }> = [];
     const sessions = w.targets.filter((t) => t.kind === "session" || t.kind == null).map((t) => {
       const id = t.id;
       const row = live.find((s) => s.id === id);
       const cold = this.#deps.store.getSession(id);
       const pend = pending.filter((p) => p.sessionId === id);
       const tasks = bg.find((b) => b.sessionId === id)?.tasks ?? [];
-      const last = this.#deps.store.listWatchRuns(w.id, 8).slice(-3).map((r) => `${r.kind}:${r.verdict ?? ""}:${String(r.summary ?? "").slice(0, 100)}`);
+      const runs = this.#deps.store.listWatchRuns(w.id, 8);
+      const last = runs.slice(-3).map((r) => `${r.kind}:${r.verdict ?? ""}:${String(r.summary ?? "").slice(0, 100)}`);
+      const since = typeof this.#deps.store.getPatrolCursor === "function"
+        ? this.#deps.store.getPatrolCursor(w.id, id) : null;
+      const delta = this.#deltaForTarget(id, since);
+      cursors.push({ targetId: id, seq: delta.nextCursor });
       return {
         sessionId: id, title: row?.title ?? cold?.title ?? null,
         status: row?.status ?? (cold ? "cold" : "missing"),
@@ -270,18 +392,28 @@ export class WatchRuntime {
         lastError: row?.lastError ?? null,
         lastActivityAt: this.#lastActivity.get(id)?.at ?? null,
         lastText: (this.#lastActivity.get(id)?.lastText ?? "").slice(0, 800) || null,
-        recentMessages: this.#evidenceFor(id, 6).slice(-1500),
+        recentMessages: delta.text,
+        newMessages: delta.count,
+        initialLook: delta.initial,
+        sinceSeq: delta.sinceSeq,
+        cursorSeq: delta.nextCursor,
+        truncated: delta.truncated,
         pendingPermissions: pend.map((p) => ({ requestId: p.requestId, kind: p.kind, title: p.toolCallTitle })),
         background: tasks.map((t) => ({ id: (t as { id?: string }).id, status: t.status, command: String(t.command ?? "").slice(0, 120), exitCode: (t as { exitCode?: number }).exitCode })),
         recentRuns: last,
       };
     });
-    return JSON.stringify({
+    const runs = this.#deps.store.listWatchRuns(w.id, 20);
+    const lastPatrol = runs.filter((r) => r.kind === "patrol").at(-1) ?? null;
+    const evidence = this.#capEvidence({
       watchId: w.id, title: w.title, mode: w.mode, goal: w.goal, instruction: w.instruction,
       until: w.until, state: w.state, lastLookAt: w.lastLookAt, lastSummary: w.summary,
+      lastVerdict: lastPatrol?.verdict ?? null,
+      lastPatrolAt: lastPatrol?.at ?? w.lastLookAt ?? null,
       attentions: w.attentions.map((a) => ({ fingerprint: a.fingerprint, summary: a.summary })),
       sessions,
-    }).slice(0, 16000);
+    });
+    return { evidence, cursors };
   }
 
   #forWatchesTargeting(sid: string, mode?: string): WatchView[] {
@@ -495,7 +627,8 @@ export class WatchRuntime {
 
   async #runPatrol(w: WatchView, runId: string): Promise<void> {
     const now = this.#now();
-    const evidence = this.#gatherEvidence(w);
+    const gathered = this.#gatherEvidence(w);
+    const evidence = gathered.evidence;
     if (this.#deps.observerAvailable && !this.#deps.observerAvailable()) {
       this.#deps.service.runtimeUpdate(w.id, { sensorLive: "degraded: observer unavailable" });
       this.#recordRun(w.id, { kind: "patrol", at: now, verdict: "quiet", decision: "degraded", summary: "observer unavailable — deterministic sensor only", error: "observer_error: observer unavailable", runKey: runId, evidence: evidence.slice(0, 1000) });
@@ -509,6 +642,15 @@ export class WatchRuntime {
     } catch (e) {
       result = { verdict: "quiet" as const, decision: "fallback", summary: "", reason: "deterministic fallback", evidence, error: `observer_error: ${String((e as Error)?.message ?? e)}`, durationMs: this.#now() - now, budgetUsed: 0, fallback: true };
     }
+    // Advance the incremental cursor only after the observer produced a valid answer. A failed look
+    // keeps the same delta for the retry instead of silently dropping evidence.
+    if (result && !result.error) {
+      for (const c of gathered.cursors) {
+        if (typeof this.#deps.store.setPatrolCursor === "function") {
+          this.#deps.store.setPatrolCursor(w.id, c.targetId, c.seq, this.#now());
+        }
+      }
+    }
     const cur = this.#deps.store.getWatch(w.id);
     if (!cur || isTerminalWatchState(cur.state) || cur.state === "paused") return;
     const at = this.#now();
@@ -517,9 +659,8 @@ export class WatchRuntime {
       summary: result.summary, error: result.error ?? null, durationMs: result.durationMs,
       runKey: runId, evidence: (result.evidence ?? evidence).slice(0, 4000),
     });
-    const budgetError = Boolean(result.error && /budget|paused|disabled/i.test(result.error));
-    if (budgetError) {
-      this.#deps.service.runtimeUpdate(w.id, { sensorLive: `degraded: ${result.error}` });
+    if (result.error) {
+      this.#deps.service.runtimeUpdate(w.id, { sensorLive: `degraded: ${String(result.error).slice(0, 160)}` });
     } else if (cur.runtimeNote?.startsWith("degraded:")) {
       this.#deps.service.runtimeUpdate(w.id, { sensorLive: null });
     }

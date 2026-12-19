@@ -2855,6 +2855,10 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
             const w = watchService.patch(id, await readJson(req));
             return w ? send(res, 200, w) : send(res, 404, { error: "watch not found" });
           }
+          if (!action && req.method === "DELETE") {
+            const w = watchService.remove(id);
+            return w ? send(res, 200, { deleted: id }) : send(res, 404, { error: "watch not found" });
+          }
           if (action === "events" && req.method === "POST") {
             const out = watchService.emitEvent(id, await readJson(req));
             return out ? send(res, 200, out) : send(res, 404, { error: "watch not found" });

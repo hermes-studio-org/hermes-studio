@@ -38,6 +38,8 @@ export interface ObserverOutput {
   actions?: string[];
   reason?: string;
   heldBack?: string;
+  /** The observer's own running judgment notes, persisted per watch and fed back in the handoff. */
+  notes?: string;
   /** Number of tool/model steps the runner spent (for budget/audit). */
   steps?: number;
 }
@@ -50,6 +52,15 @@ export interface ObserverInput {
   /** v2 patrol context: goal/instruction, evidence the Sensor gathered, and the run id. */
   goal?: string | null;
   instruction?: string | null;
+  until?: string | null;
+  attentions?: Array<{ fingerprint?: string | null; summary: string; since?: number | null }>;
+  lastVerdict?: string | null;
+  lastSummary?: string | null;
+  lastPatrolAt?: number | null;
+  /** Persisted observer notes from the previous valid look (if any). */
+  notes?: string | null;
+  /** The session target this observer should fork/reuse (session-kind watches). */
+  targetSessionId?: string | null;
   mode?: string;
   evidence?: string;
   runId?: string;
@@ -205,11 +216,26 @@ export class ObserverEngine {
       return { ...base, decision: "budget_exhausted", error: err, fallback: true, reason: "deterministic fallback" };
     }
     const rules = this.#deps.store.listRules().filter((r) => r.enabled).map((r) => ({ id: r.id, text: r.text }));
+    const store = this.#deps.store;
+    const patrolRuns = typeof store.listWatchRuns === "function"
+      ? store.listWatchRuns(watch.id, 20).filter((r) => r.kind === "patrol")
+      : [];
+    const lastRun = patrolRuns.at(-1) ?? null;
+    const targets = Array.isArray(watch.targets) ? watch.targets : [];
+    const targetSessionId = (targets.find((t) => t.kind === "session" || t.kind == null)?.id ?? null) as string | null;
+    const notes = typeof store.getObserverNotes === "function" ? store.getObserverNotes(watch.id) : null;
     const input: ObserverInput = {
       watchId: watch.id,
       mode: "patrol",
       goal: watch.goal ?? null,
       instruction: watch.instruction ?? null,
+      until: watch.until ?? null,
+      attentions: watch.attentions.map((a) => ({ fingerprint: a.fingerprint, summary: a.summary, since: a.since })),
+      lastVerdict: lastRun?.verdict ?? null,
+      lastSummary: lastRun?.summary ?? watch.summary ?? null,
+      lastPatrolAt: lastRun?.at ?? watch.lastLookAt ?? null,
+      notes,
+      targetSessionId,
       evidence,
       runId: opts.runId,
       readApiHint: opts.readApiHint,
@@ -270,6 +296,11 @@ export class ObserverEngine {
       reason: verdict.reason ?? null, heldBack: verdict.heldBack ?? null,
       error, durationMs, budgetUsed: capped,
     };
+    // Persist the observer's own notes only on a valid, unguarded output: a malformed/forbidden
+    // answer must never poison the next handoff sheet.
+    if (!error && verdict.notes !== undefined && typeof store.setObserverNotes === "function") {
+      store.setObserverNotes(watch.id, verdict.notes, this.#now());
+    }
     this.#recordLook(look);
     this.#countRaised(verdict.verdict, st.raisedWithoutInteraction);
     return {
@@ -447,12 +478,14 @@ export function validateObserverOutput(raw: unknown): ObserverOutput | null {
   if (o.actions !== undefined && (!Array.isArray(o.actions) || o.actions.some((a) => typeof a !== "string"))) return null;
   if (o.reason !== undefined && typeof o.reason !== "string") return null;
   if (o.heldBack !== undefined && typeof o.heldBack !== "string") return null;
+  if (o.notes !== undefined && typeof o.notes !== "string") return null;
   return {
     verdict: verdict as ObserverVerdictKind,
     summary,
     actions: (o.actions as string[] | undefined)?.slice(0, 10),
     reason: typeof o.reason === "string" ? o.reason.slice(0, 500) : undefined,
     heldBack: typeof o.heldBack === "string" ? o.heldBack.slice(0, 500) : undefined,
+    notes: typeof o.notes === "string" ? o.notes.slice(0, 1000) : undefined,
     steps: typeof o.steps === "number" && Number.isFinite(o.steps) ? o.steps : undefined,
   };
 }
