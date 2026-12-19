@@ -123,6 +123,7 @@ const openTab = async () => {
   await send("Page.enable"); await send("Runtime.enable");
   await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 980, deviceScaleFactor: 1, mobile: false });
   const goto = async (url) => { await send("Page.navigate", { url }); await sleep(1600); };
+  const setViewport = (width, height, mobile = false) => send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile });
   const shot = async (name) => {
     const r = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
     const file = path.join(shots, name);
@@ -130,7 +131,7 @@ const openTab = async () => {
     return file;
   };
   const close = async () => { try { await fetch(`${CDP}/json/close/${tab.id}`); } catch { /* ignore */ } try { ws.close(); } catch { /* ignore */ } };
-  return { send, ev, goto, shot, close, exceptions };
+  return { send, ev, goto, shot, close, exceptions, setViewport };
 };
 
 const setVal = (page, sel, val) => page.ev(`(() => {
@@ -173,10 +174,27 @@ try {
   const login = await p1.ev(`fetch('/api/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:'uiqa',password:'uiqa-pass'})}).then(r=>r.status)`);
   check("UI: operator login works in real browser", login === 200, `status=${login}`);
   await p1.goto(`${BASE}/?session=${owner}`);
-  const chip = await waitFor(async () => p1.ev(`(() => { const b = document.querySelector('[data-session-watch-toggle]'); return b ? b.textContent.trim() : ''; })()`));
-  check("UI 1: owner session header shows 关注 N chip", Boolean(chip) && /关注/.test(String(chip)), String(chip));
+  const headerEntry = await waitFor(async () => p1.ev(`(() => {
+    const b = document.querySelector('[data-session-watch-toggle]'); if (!b) return null;
+    const r = b.getBoundingClientRect();
+    return { tag: b.tagName, label: b.getAttribute('aria-label') || '', text: b.textContent.trim(),
+      count: b.querySelector('[data-watch-count]')?.textContent?.trim() ?? '', hasSvg: !!b.querySelector('svg'),
+      rect: { l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height } };
+  })()`));
+  check("UI 1: owner session header has icon+count watch entry with accessible name",
+    headerEntry?.tag === "BUTTON" && headerEntry.hasSvg && /^[0-9]+$/.test(headerEntry.count) && /关注/.test(headerEntry.label) && headerEntry.rect.w >= 30 && headerEntry.rect.h >= 28,
+    JSON.stringify(headerEntry));
   await click(p1, "[data-session-watch-toggle]");
   await sleep(300);
+  const desktopBounds = await p1.ev(`(() => {
+    const p = document.querySelector('[data-session-watch-panel]'); if (!p) return null;
+    const r = p.getBoundingClientRect();
+    return { l: r.left, t: r.top, r: r.right, b: r.bottom, vw: innerWidth, vh: innerHeight,
+      overflowX: document.documentElement.scrollWidth - innerWidth, panelOverflowX: p.scrollWidth - p.clientWidth };
+  })()`);
+  check("UI 1: desktop watch panel stays within viewport with no horizontal overflow",
+    Boolean(desktopBounds) && desktopBounds.l >= 0 && desktopBounds.t >= 0 && desktopBounds.r <= desktopBounds.vw && desktopBounds.b <= desktopBounds.vh && Math.abs(desktopBounds.overflowX) <= 1,
+    JSON.stringify(desktopBounds));
   const panelShape = await p1.ev(`(() => {
     const p = document.querySelector('[data-session-watch-panel]'); if (!p) return null;
     const rows = [...p.querySelectorAll('[data-session-watch]')];
@@ -256,14 +274,21 @@ try {
   check("UI 3f: panel stop → server stopped", Boolean(stopped));
 
   // ---- BackgroundRow -> same scoped panel ----
-  const bgShape = await waitFor(async () => p1.ev(`(() => { const b = document.querySelector('[data-bg-watches]'); return b ? b.textContent : ''; })()`), 4000);
-  check("UI 1: BackgroundRow shows watch count summary", Boolean(bgShape) && /关注事项/.test(String(bgShape)), String(bgShape).slice(0, 80));
-  // close panel, then open via BackgroundRow button
+  const bgShape = await waitFor(async () => p1.ev(`(() => {
+    const b = document.querySelector('[data-bg-watches]'); if (!b) return null;
+    const btns = [...b.querySelectorAll('button')].filter(x => x.getBoundingClientRect().width > 0);
+    return { text: b.textContent, buttons: btns.length, labels: btns.map(x => x.textContent.trim()),
+      hasOldPanelBtn: !!document.querySelector('[data-bg-watches-panel]') };
+  })()`), 4000);
+  check("UI 1: BackgroundRow watch summary is a single clean entry (no second 关注面板 button)",
+    Boolean(bgShape) && /关注事项/.test(String(bgShape.text)) && bgShape?.buttons === 1 && !bgShape?.hasOldPanelBtn && !String(bgShape?.text).includes("→ Activity") && !bgShape?.labels.some((t) => t === "关注面板"),
+    JSON.stringify(bgShape && { buttons: bgShape.buttons, labels: bgShape.labels, hasOld: bgShape.hasOldPanelBtn, text: bgShape.text.slice(0, 120) }));
+  // close panel, then open via the single BackgroundRow entry
   await click(p1, "[data-watch-panel-close]");
   await sleep(150);
-  await click(p1, "[data-bg-watches-panel]");
+  await click(p1, "[data-bg-watches-open]");
   const bgOpened = await waitFor(async () => p1.ev(`(() => { const p = document.querySelector('[data-session-watch-panel]'); return p ? [...p.querySelectorAll('[data-session-watch]')].map(r => r.getAttribute('data-session-watch')) : null; })()`), 4000);
-  check("UI 1: BackgroundRow 关注面板 opens the same session-scoped panel",
+  check("UI 1: single BackgroundRow entry opens the session-scoped panel",
     Array.isArray(bgOpened) && bgOpened.includes(wp.id) && !bgOpened.includes(wother.id), JSON.stringify(bgOpened));
   await p1.shot("03-background-row-panel.png");
 
@@ -340,6 +365,81 @@ try {
   const roInputs = await p2.ev(`(() => [...document.querySelectorAll('[data-session-watch-panel] [data-watch-title],[data-session-watch-panel] [data-watch-edit-title],[data-session-watch-panel] [data-watch-goal]')].map(i => i.disabled))()`);
   check("UI 5: readonly form inputs disabled (no ghost writes)", Array.isArray(roInputs) && roInputs.every(Boolean), JSON.stringify({ roForm, roInputs }));
   await p2.close();
+
+  // ---- mobile 390x844: header entry, bottom-sheet panel inside viewport, buttons clickable ----
+  const p3 = await openTab();
+  await p3.setViewport(390, 844, true);
+  await p3.send("Network.clearBrowserCookies");
+  await p3.goto(BASE);
+  const mlogin = await p3.ev(`fetch('/api/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:'uiqa',password:'uiqa-pass'})}).then(r=>r.status)`);
+  await p3.goto(`${BASE}/?session=${owner}`);
+  const mHeader = await waitFor(async () => p3.ev(`(() => {
+    const b = document.querySelector('[data-session-watch-toggle]'); if (!b) return null;
+    const r = b.getBoundingClientRect();
+    return { label: b.getAttribute('aria-label') || '', count: b.querySelector('[data-watch-count]')?.textContent?.trim() ?? '',
+      hasSvg: !!b.querySelector('svg'), l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height, vw: innerWidth };
+  })()`), 6000);
+  check("UI mobile: header icon+count entry fits viewport and is thumb-sized",
+    Boolean(mHeader) && mlogin === 200 && mHeader.hasSvg && /^[0-9]+$/.test(mHeader.count) && /关注/.test(mHeader.label) &&
+    mHeader.l >= 0 && mHeader.r <= mHeader.vw && mHeader.w >= 34 && mHeader.h >= 34,
+    JSON.stringify({ login: mlogin, header: mHeader }));
+  await click(p3, "[data-session-watch-toggle]");
+  const mobileShape = await waitFor(async () => p3.ev(`(() => {
+    const p = document.querySelector('[data-session-watch-panel]'); if (!p) return null;
+    const r = p.getBoundingClientRect(); const cs = getComputedStyle(p);
+    const visible = (el) => { const s = getComputedStyle(el); const b = el.getBoundingClientRect(); return s.display !== 'none' && s.visibility !== 'hidden' && b.width > 0 && b.height > 0; };
+    const badButtons = [...p.querySelectorAll('button')].filter(visible).filter((el) => {
+      const b = el.getBoundingClientRect();
+      return b.left < Math.max(0, r.left) - 1 || b.right > Math.min(innerWidth, r.right) + 1;
+    }).map((el) => ({ t: el.textContent.trim().slice(0, 24), l: el.getBoundingClientRect().left, r: el.getBoundingClientRect().right }));
+    const hit = (sel) => {
+      const el = p.querySelector(sel); if (!el) return null;
+      const b = el.getBoundingClientRect(); const x = b.left + b.width / 2, y = b.top + b.height / 2;
+      if (x < 0 || x > innerWidth || y < 0 || y > innerHeight) return { in: false, w: b.width, h: b.height };
+      const at = document.elementFromPoint(x, y);
+      return { in: true, w: b.width, h: b.height, clickable: !!at && (el === at || el.contains(at) || at.contains(el)) };
+    };
+    const body = p.querySelector('.watch-panel-body');
+    return { l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height, vw: innerWidth, vh: innerHeight,
+      position: cs.position, overflowX: document.documentElement.scrollWidth - innerWidth,
+      panelOverflowX: body ? body.scrollWidth - body.clientWidth : p.scrollWidth - p.clientWidth,
+      rows: p.querySelectorAll('[data-session-watch]').length, badButtons,
+      hitNew: hit('[data-watch-new-toggle]'), hitDetail: hit('[data-watch-detail]'), hitClose: hit('[data-watch-panel-close]'),
+      buttonMinH: Math.min(...[...p.querySelectorAll('button')].filter(visible).map((b) => b.getBoundingClientRect().height)) };
+  })()`), 5000);
+  check("UI mobile: panel is fixed and completely inside 390x844 viewport with no horizontal overflow",
+    Boolean(mobileShape) && mobileShape.position === "fixed" && mobileShape.l >= 0 && mobileShape.t >= 0 &&
+    mobileShape.r <= mobileShape.vw + 0.5 && mobileShape.b <= mobileShape.vh + 0.5 && mobileShape.w >= 300 && mobileShape.h >= 200 &&
+    Math.abs(mobileShape.overflowX) <= 1 && mobileShape.panelOverflowX <= 1 && mobileShape.badButtons.length === 0,
+    JSON.stringify(mobileShape && { box: [mobileShape.l, mobileShape.t, mobileShape.r, mobileShape.b], pos: mobileShape.position,
+      overflowX: mobileShape.overflowX, panelOverflowX: mobileShape.panelOverflowX, bad: mobileShape.badButtons }));
+  check("UI mobile: key panel buttons fit, are hit-testable and thumb-sized",
+    Boolean(mobileShape) && ["hitNew", "hitDetail", "hitClose"].every((k) => mobileShape[k]?.in && mobileShape[k]?.clickable) &&
+    mobileShape.hitNew.w >= 32 && mobileShape.hitNew.h >= 32 && mobileShape.hitDetail.w >= 32 && mobileShape.hitDetail.h >= 32 &&
+    mobileShape.hitClose.w >= 32 && mobileShape.hitClose.h >= 32,
+    JSON.stringify(mobileShape && { new: mobileShape.hitNew, detail: mobileShape.hitDetail, close: mobileShape.hitClose, minH: mobileShape.buttonMinH }));
+  await p3.shot("07-mobile-session-panel.png");
+  await click(p3, "[data-watch-new-toggle]");
+  await sleep(250);
+  const mobileForm = await p3.ev(`(() => {
+    const p = document.querySelector('[data-session-watch-panel]'); const f = p?.querySelector('[data-watch-form]'); if (!p || !f) return null;
+    const r = p.getBoundingClientRect();
+    const inputs = [...f.querySelectorAll('input,select,button')].filter((el) => { const b = el.getBoundingClientRect(); return b.width > 0 && b.height > 0; });
+    const bad = inputs.filter((el) => {
+      if (el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio')) return false;
+      const b = el.getBoundingClientRect(); return b.left < r.left - 1 || b.right > r.right + 1 || b.height < 28;
+    }).map((el) => el.getAttribute('data-watch-title') !== null ? 'title' : el.tagName);
+    const checkbox = f.querySelector('[data-watch-patrol-enabled]');
+    return { inputs: inputs.length, bad, checkboxH: checkbox ? checkbox.closest('label')?.getBoundingClientRect().height ?? 0 : 0,
+      fontSizes: [...f.querySelectorAll('input:not([type=checkbox]),select')].map((el) => parseFloat(getComputedStyle(el).fontSize)),
+      bodyOverflowX: p.querySelector('.watch-panel-body')?.scrollWidth - p.querySelector('.watch-panel-body')?.clientWidth };
+  })()`);
+  check("UI mobile: create form layouts fit panel width with readable controls",
+    Boolean(mobileForm) && mobileForm.inputs >= 4 && mobileForm.bad.length === 0 && mobileForm.bodyOverflowX <= 1 &&
+    mobileForm.checkboxH >= 32 && mobileForm.fontSizes.every((n) => n >= 12),
+    JSON.stringify(mobileForm));
+  await p3.shot("08-mobile-session-form.png");
+  await p3.close();
 
   console.log(`screenshots: ${[shotPanel0, shotPanel].join(", ")} (+ 04/05/06 in ${shots})`);
 } catch (e) {
