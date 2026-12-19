@@ -5038,3 +5038,16 @@ html:has(.call-mode)::-webkit-scrollbar { display: none; }
   .bg-watch-head { min-height: 36px; gap: 4px 6px; flex-wrap: wrap; }
   .bg-watch-open-hint { margin-left: auto; }
 }
+
+/* Unified 麦克风 / 收音 settings (issue #158) */
+.set-mic-toggles { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; }
+.set-mic-toggles .set-check { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.set-mic-toggles .set-hint { margin: 0; font-size: 11.5px; }
+.mic-meter { margin-top: 12px; padding: 10px 12px 8px; border: 1px solid var(--line); border-radius: 10px; background: color-mix(in srgb, var(--bg-elev, var(--panel)) 60%, transparent); }
+.mic-meter-track { position: relative; height: 14px; border-radius: 7px; background: linear-gradient(90deg, #2d4a3a 0%, #3c4a2d 55%, #6b3a2d 80%, #7a2d2d 100%); overflow: hidden; }
+.mic-meter-live { position: absolute; inset: 0 auto 0 0; background: color-mix(in srgb, var(--accent) 70%, #fff); opacity: 0.75; transition: width 60ms linear; }
+.mic-meter-mark { position: absolute; top: -2px; bottom: -2px; width: 2px; transform: translateX(-1px); }
+.mic-meter-mark.noise { background: #7ee2a8; }
+.mic-meter-mark.speech { background: #ffd166; }
+.mic-meter-mark.gate { background: #ff6b6b; width: 2px; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35); }
+.mic-meter-scale { display: flex; justify-content: space-between; margin-top: 4px; font-size: 10.5px; color: var(--text-dim); font-variant-numeric: tabular-nums; }

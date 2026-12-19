@@ -22,6 +22,9 @@ import { stripEmoTags } from "./tusMood";
 import { createSpeakQueue } from "./speakQueue";
 import { toSpeakable, estimateSpeechSeconds, humanDuration, SPEAKABLE_RULES_VERSION, type SpeakableNotes } from "./speakable";
 import { BRAND } from "./studioBrand";
+import { effectiveMic, MicProcessor } from "./micCalibration";
+import { getMicSettings } from "./micSettings";
+import { micRuntime, notePassiveCapture, openMicStream, processedMediaStream, requestedOf, type ProcessedStream } from "./micCapture";
 
 // ---------------------------------------------------------------- preferences
 
@@ -395,76 +398,25 @@ function audioContextCtor(): typeof AudioContext | null {
   return (window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext) ?? null;
 }
 
-/** What the microphone ACTUALLY opened with.
- *
- *  Why this is tracked: echo cancellation is the ONLY thing standing between a phone on a table
- *  and a call that interrupts itself (its loudspeaker goes straight back into its own microphone).
- *  Chromium is allowed to ignore the constraint — and `openMic` below deliberately retries with
- *  the processing OFF when a vendor WebView refuses the processed pipeline. After that fallback the
- *  capture is raw: the echo is real, and any absolute "loud enough to interrupt" threshold will be
- *  crossed by the reply itself. The call shows this line so the operator stops tuning a slider
- *  against a device that quietly turned the cancellation off.
- *
- *  `null` = unknown (the browser-voice path never opens a stream through here). */
-const MIC: { echoCancellation: boolean | null; noiseSuppression: boolean | null } = {
-  echoCancellation: null,
-  noiseSuppression: null,
-};
-
-function noteMic(stream: MediaStream, attempt: number): void {
-  const track = stream.getAudioTracks()[0];
-  const s = typeof track?.getSettings === "function" ? track.getSettings() : undefined;
-  MIC.echoCancellation = typeof s?.echoCancellation === "boolean" ? s.echoCancellation : attempt > 0 ? false : null;
-  MIC.noiseSuppression = typeof s?.noiseSuppression === "boolean" ? s.noiseSuppression : attempt > 0 ? false : null;
-  if (MIC.echoCancellation === false) {
-    console.warn("[voice] microphone opened WITHOUT echo cancellation — the call may hear itself");
-  }
-}
-
-/** Did the capture we ended up with cancel its own echo? Unknown counts as yes: the gate then
- *  behaves as it did before this existed, instead of over-correcting on platforms that are fine. */
+/** What the microphone ACTUALLY opened with (from the unified capture runtime, issue #158).
+ *  Echo cancellation is the ONLY thing standing between a phone on a table and a call that
+ *  interrupts itself. The call shows this line so the operator knows when a device ignored the
+ *  request and degraded to a raw capture. `null` = not opened yet or the device did not report. */
 export function micEchoCancelled(): boolean {
-  return MIC.echoCancellation !== false;
+  return micInfo().echoCancellation !== false;
 }
 
-export function micInfo(): { echoCancellation: boolean | null; noiseSuppression: boolean | null } {
-  return { ...MIC };
+export function micInfo(): { echoCancellation: boolean | null; noiseSuppression: boolean | null; autoGainControl: boolean | null } {
+  const a = micRuntime()?.actual;
+  return {
+    echoCancellation: a?.echoCancellation ?? null,
+    noiseSuppression: a?.noiseSuppression ?? null,
+    autoGainControl: a?.autoGainControl ?? null,
+  };
 }
 
-/** Ask for the microphone, degrading the constraints when the platform cannot honour them.
- *
- * Why this exists: on some Android vendor WebViews (seen on HyperOS 3 / Android 16) `getUserMedia`
- * with the WebRTC audio processing switched on fails to start the source —
- * `NotReadableError: Could not start audio source` — while a plain capture on the same device works.
- * The app's own native `AudioRecord` probe records fine there, so the permission and the device are
- * not the problem: it is the processed pipeline that will not open. Retrying with the processing off
- * (and finally with no constraints at all) turns that into a working microphone instead of an error
- * the operator can do nothing about. A refusal is never retried — that would just re-prompt.
- *
- * The cost of that fallback is real and is now measured instead of assumed: attempt 2 turns echo
- * cancellation OFF, and `noteMic` records it so the call can stop trusting an absolute level. */
-async function openMic(preferred: MediaStreamConstraints): Promise<MediaStream> {
-  const attempts: MediaStreamConstraints[] = [
-    preferred,
-    { audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false } },
-    { audio: true },
-  ];
-  let last: unknown = null;
-  for (let i = 0; i < attempts.length; i++) {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia(attempts[i]);
-      if (i > 0) console.warn("[voice] microphone opened only with degraded constraints", attempts[i]);
-      noteMic(stream, i);
-      return stream;
-    } catch (e) {
-      last = e;
-      const name = (e as Error)?.name ?? "";
-      if (name === "NotAllowedError" || name === "SecurityError") throw e;
-      await new Promise((r) => setTimeout(r, 250));
-    }
-  }
-  throw last instanceof Error ? last : new Error(String(last));
-}
+/** Media constraints for one capture; opening + fallbacks live in micCapture.ts so every voice
+ *  entry shares the same settings and runtime reporting. */
 
 /** Call from the click handler itself (not after an await). */
 export async function unlockAudio(): Promise<boolean> {
@@ -1596,6 +1548,10 @@ class Dictation {
   #rec: SpeechRecognitionLike | null = null;
   #media: MediaRecorder | null = null;
   #chunks: Blob[] = [];
+  #serverProc: ProcessedStream | null = null;
+  #serverRaw: MediaStream | null = null;
+  #micProc: MicProcessor | null = null;
+  #capturePath = "dictation";
   #timer: number | null = null;
   // streaming path (/ws/asr): a PCM capture graph plus the relay socket
   #ws: WebSocket | null = null;
@@ -1833,8 +1789,9 @@ class Dictation {
 
   /** Begin dictation. Returns false (with `error` set) when nothing can run it.
    *  `sessionId` is what lets the recogniser carry this conversation's hotwords. */
-  async start(prefs: VoicePrefs, sessionId?: string): Promise<boolean> {
+  async start(prefs: VoicePrefs, sessionId?: string, capturePath = "dictation"): Promise<boolean> {
     if (this.#state.status !== "idle" && this.#state.status !== "error") return false;
+    this.#capturePath = capturePath;
     // Starting to talk takes the room: playback stops at once and unread segments are dropped
     // (#66). Done HERE, not in each button's onClick — the chat page's microphone button, the
     // hold-Ctrl keyboard entry and any future recorder all come through this door, and the call
@@ -1905,6 +1862,16 @@ class Dictation {
   #startBrowser(prefs: VoicePrefs): void {
     const Ctor = recognitionCtor();
     if (!Ctor) throw new Error("speech recognition unavailable");
+    // The browser's own recogniser opens the microphone itself: our constraints/gain/gate cannot
+    // be applied to it. Say so in the runtime status instead of pretending the toggles worked.
+    const settings = getMicSettings();
+    const eff = effectiveMic(settings);
+    notePassiveCapture(
+      `${this.#capturePath}:browser-recognition`,
+      "browser-recognition",
+      ["浏览器自带语音识别由浏览器直接开麦：自定义增益、降噪 / 回声消除 / 自动增益与设备选择不生效；改用「服务端流式」才能应用这套设置"],
+      requestedOf(settings, eff.gain, eff.gateDb, eff.autoApplied),
+    );
     const rec = new Ctor();
     rec.lang = prefs.lang;
     rec.continuous = true;
@@ -2189,9 +2156,14 @@ class Dictation {
 
   /** The page's own capture: getUserMedia → graph → 16 kHz mono s16le. */
   async #startWebCapture(Ctor: typeof AudioContext, send: (frame: ArrayBuffer) => void, gen: number): Promise<void> {
-    const mic = await openMic({
-      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
-    });
+    const settings = getMicSettings();
+    const eff = effectiveMic(settings);
+    const opened = await openMicStream(
+      settings,
+      `${this.#capturePath}:stream`,
+      requestedOf(settings, eff.gain, eff.gateDb, eff.autoApplied),
+    );
+    const mic = opened.stream;
     // The operator may have hung up while the permission prompt was up. Taking the ticket check BEFORE
     // `#mic` is assigned is the whole fix for #51's leak A: once this stream is on `#mic` after a
     // cancel, no stop() will ever look for it again and the tab keeps its recording badge.
@@ -2226,13 +2198,18 @@ class Dictation {
     const mute = ctx.createGain();
     mute.gain.value = 0; // keeps the graph pulled without echoing the mic to the speakers
     this.#proc = proc;
+    // Unified capture processing (gain + gate) applied to every frame before measurement/relay:
+    // what recognition hears is what the meter/orb shows and what the settings say.
+    const processor = new MicProcessor(settings, ctx.sampleRate);
+    this.#micProc = processor;
     proc.onaudioprocess = (ev: AudioProcessingEvent) => {
       const raw = ev.inputBuffer.getChannelData(0);
+      const processed = processor.process(raw);
       // the call UI's only source of live input: measured BEFORE the relay gate, so the
       // orb still moves and barge-in still fires while we are speaking
-      this.#measure(raw);
+      this.#measure(processed);
       if (!this.#relay) return;
-      const pcm = resampleToPcm16(raw, ctx.sampleRate, 16000);
+      const pcm = resampleToPcm16(processed, ctx.sampleRate, 16000);
       if (!pcm.length) return;
       // typed arrays are generic over ArrayBufferLike in TS; a fresh Int16Array's buffer
       // is always a plain ArrayBuffer
@@ -2274,6 +2251,16 @@ class Dictation {
       return;
     }
     this.#bridge = bridge;
+    const settings = getMicSettings();
+    const eff = effectiveMic(settings);
+    const processor = new MicProcessor(settings, 16000);
+    this.#micProc = processor;
+    notePassiveCapture(
+      `${this.#capturePath}:native`,
+      "native",
+      ["手机原生录音不提供降噪 / 回声消除 / 自动增益硬件开关，也没有设备选择；增益与输入门限在页面里用软件处理"],
+      requestedOf(settings, eff.gain, eff.gateDb, eff.autoApplied),
+    );
     (window as unknown as { __asMic?: (b64: string) => void }).__asMic = (b64: string): void => {
       const bin = atob(b64);
       const n = bin.length >> 1;
@@ -2285,9 +2272,15 @@ class Dictation {
       }
       const level = new Float32Array(n);
       for (let i = 0; i < n; i++) level[i] = pcm[i] / 32768;
-      this.#measure(level);
+      const processed = processor.process(level);
+      this.#measure(processed);
       if (!this.#relay) return;
-      send(pcm.buffer as ArrayBuffer);
+      const out = new Int16Array(n);
+      for (let i = 0; i < n; i++) {
+        const v = Math.max(-1, Math.min(1, processed[i]));
+        out[i] = v < 0 ? Math.round(v * 32768) : Math.round(v * 32767);
+      }
+      send(out.buffer as ArrayBuffer);
     };
   }
 
@@ -2348,6 +2341,15 @@ class Dictation {
       this.#bridge = null;
     }
     (window as unknown as { __asMic?: unknown }).__asMic = undefined;
+    this.#micProc = null;
+    if (this.#serverProc) {
+      this.#serverProc.close();
+      this.#serverProc = null;
+    }
+    if (this.#serverRaw) {
+      for (const t of this.#serverRaw.getTracks()) t.stop();
+      this.#serverRaw = null;
+    }
     // the capture graph is gone: stale levels would leave the orb/meter pulsing at nothing
     this.#level = 0;
     this.#rms = 0;
@@ -2382,20 +2384,35 @@ class Dictation {
     // not resolve until the operator answers the permission prompt, and without this
     // the button looked dead for as long as the prompt was up (QA R53).
     this.#set({ status: "requesting", engine: "server", error: "" });
-    const stream = await openMic({ audio: true });
+    const settings = getMicSettings();
+    const eff = effectiveMic(settings);
+    const opened = await openMicStream(
+      settings,
+      `${this.#capturePath}:server`,
+      requestedOf(settings, eff.gain, eff.gateDb, eff.autoApplied),
+    );
+    const stream = opened.stream;
     // Hung up while the prompt was up (#51): give the device straight back.
     if (this.#stale(gen)) {
       for (const track of stream.getTracks()) track.stop();
       return;
     }
+    this.#serverRaw = stream;
+    // The upload path records the PROCESSED capture too (gain + software gate), so what the
+    // server transcribes is the same signal every other voice entry sends.
+    const proc = processedMediaStream(stream, new MicProcessor(settings, 48000));
+    this.#serverProc = proc;
     const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : "";
-    const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+    const rec = new MediaRecorder(proc.stream, mime ? { mimeType: mime } : undefined);
     this.#chunks = [];
     rec.ondataavailable = (ev) => {
       if (ev.data.size) this.#chunks.push(ev.data);
     };
     rec.onstop = () => {
+      proc.close();
+      if (this.#serverProc === proc) this.#serverProc = null;
       for (const track of stream.getTracks()) track.stop();
+      if (this.#serverRaw === stream) this.#serverRaw = null;
       void this.#finishServer(prefs);
     };
     this.#media = rec;
