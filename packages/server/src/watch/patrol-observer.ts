@@ -214,9 +214,10 @@ export class PatrolObserverSessions {
     let modes = sessions.modesOf(sid);
     let wanted = pick(modes);
     const waitMs = this.#deps.modeWaitMs ?? 5000;
-    // Hermes announces modes asynchronously during the handshake; the mock advertises them at
-    // once, so a missing mode there must not cost a 5-second discovery wait.
-    if (!wanted && backend !== "mock" && waitMs > 0) {
+    // Hermes announces modes asynchronously during the handshake; once any mode list is present,
+    // a missing read-only mode is a capability fact, not "still loading". Waiting 5 s there per
+    // look just pushed a real observer turn past its 15 s budget. The mock advertises at once too.
+    if (!wanted && backend !== "mock" && waitMs > 0 && !(modes?.availableModes?.length)) {
       const started = Date.now();
       while (Date.now() - started < waitMs) {
         await new Promise((r) => setTimeout(r, 200));
@@ -227,7 +228,22 @@ export class PatrolObserverSessions {
     }
     if (!wanted) {
       const cur = modes?.currentModeId ?? null;
-      return cur && READONLY_MODE.test(cur) ? cur : null;
+      if (cur && READONLY_MODE.test(cur)) return cur;
+      // No read-only/plan mode exists (Hermes advertises default/accept_edits/dont_ask). If the
+      // fork inherited an auto-approving mode, step back to the ask-before-edits mode so the
+      // observer cannot silently modify workspace files; prompt-level read-only + the readonly
+      // API token remain the other lines of defence.
+      const askFirst = (modes?.availableModes ?? []).find((m) => m.id === "default");
+      if (askFirst && cur && /^(dont_ask|accept_edits|yolo|bypass)/i.test(cur)) {
+        try {
+          await sessions.setMode(sid, askFirst.id);
+          this.#deps.log?.(`[watch-observer] ${sid} has no readonly mode; switched ${cur} -> ${askFirst.id} (ask before edits)`);
+          return askFirst.id;
+        } catch (e) {
+          this.#deps.log?.(`[watch-observer] could not switch ${sid} from ${cur} to default: ${String((e as Error)?.message ?? e)}`);
+        }
+      }
+      return null;
     }
     if (modes?.currentModeId === wanted.id) return wanted.id;
     try {
