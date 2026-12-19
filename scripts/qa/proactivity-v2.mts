@@ -299,7 +299,11 @@ try {
     Boolean(pAttnWake) && (pAttnWake?.wakeAttempts ?? []).some((a: any) => a.delivered) && (await userTexts(owner)).some((t) => t.includes("系统关注回推") && t.includes(wP.id) && t.includes("需要确认方案")),
     JSON.stringify({ attn: pAttn?.attentions, wake: pAttnWake?.wakeAttempts, runs: (await watchOf(wP.id)).runs?.slice(-4), next: (await watchOf(wP.id)).nextRunAt, observer: (await api("/api/observer-state")).body?.paused, looks: (await api("/api/observer-state")).body?.looks?.slice(0, 3) }));
   const obsState = (await api("/api/observer-state")).body;
-  check("8 patrol: observer look recorded with verdict summary budget", (obsState?.looks ?? []).some((l: any) => l.watchId === wP.id && l.verdict === "attention" && l.summary === "需要确认方案" && l.budgetUsed === 1));
+  check("8 patrol: observer look recorded with verdict summary budget",
+    (obsState?.looks ?? []).some((l: any) => l.watchId === wP.id && l.verdict === "attention" && l.summary === "需要确认方案" && l.budgetUsed === 1 && /with-read-hint/.test(String(l.reason))),
+    JSON.stringify((obsState?.looks ?? []).filter((l: any) => l.watchId === wP.id).slice(-2)));
+  const roTokenFile = path.join(data, "watch-patrol", "readonly.token");
+  check("5/8 readonly: patrol observer uses readonly token hint and token file exists", /with-read-hint/.test(String((obsState?.looks ?? []).find((l: any) => l.watchId === wP.id && l.verdict === "attention")?.reason)) && fs.existsSync(roTokenFile) && fs.readFileSync(roTokenFile, "utf8").trim().length > 10);
   const autoPaused = await waitFor(async () => { const s = (await api("/api/observer-state")).body; return s?.paused ? s : null; }, 5000);
   check("8 observer: auto-pauses after 3 raised items without feedback (anti-spam budget)",
     Boolean(autoPaused) && /连续 3/.test(String(autoPaused?.pausedReason)), JSON.stringify({ paused: autoPaused?.paused, reason: autoPaused?.pausedReason }));

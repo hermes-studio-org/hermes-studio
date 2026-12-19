@@ -635,12 +635,14 @@ const agent = () => ({
     // Pick markers from the Sensor's lastText (latest target output) so stale transcript markers
     // never override the current state; fall back to the last marker anywhere in the prompt.
     let scope = text;
+    let readHint = "";
     try {
       // The observer prompt's last line is JSON.stringify(input); input.evidence is the Sensor JSON
       // string. Parse it so verdict selection reflects the latest target evidence (not stale prompt text).
       const lineStart = text.lastIndexOf('\n{"watchId"');
       if (lineStart >= 0) {
         const input = JSON.parse(text.slice(lineStart + 1));
+        readHint = typeof input?.readApiHint === "string" ? input.readApiHint : "";
         const ev = typeof input?.evidence === "string" ? JSON.parse(input.evidence) : input?.evidence;
         const s = ev?.sessions?.[0];
         const msgs = String(s?.recentMessages ?? "");
@@ -668,7 +670,7 @@ const agent = () => ({
       const summary = m?.[2]?.trim() || (verdict === "quiet" ? "no material change" : `mock patrol ${verdict}`);
       const out = JSON.stringify({
         verdict, summary, evidence: "mock read-only patrol; sensor evidence inspected",
-        actions: [], reason: "mock patrol", heldBack: "", steps: 1,
+        actions: [], reason: readHint ? "mock patrol with-read-hint" : "mock patrol", heldBack: "", steps: 1,
       });
       await send(agent._conn, sessionId, {
         sessionUpdate: "agent_message_chunk",
