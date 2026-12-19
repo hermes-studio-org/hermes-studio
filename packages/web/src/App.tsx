@@ -11,6 +11,7 @@ import { SettingsPage } from "./SettingsPage";
 import { TopologyBoard } from "./TopologyBoard";
 import { CronPanel } from "./CronPanel";
 import { ActivityPanel } from "./ActivityPanel";
+import { SessionWatchPanel } from "./SessionWatchPanel";
 import { MemoryPanel } from "./MemoryPanel";
 import { WorkflowPanel } from "./WorkflowPanel";
 import { clockHM, messageTime, relTime, stamp } from "./time";
@@ -2153,6 +2154,17 @@ function ChatHead({ v, onMenu, panelOpen, panelTab, onOpenPane, panes, wide, cal
   speak: SessionSpeakState;
 }): JSX.Element {
   const info = v.info;
+  const snapWatch = useSyncExternalStore(cockpit.subscribe, cockpit.getSnapshot);
+  const myWatches = snapWatch.watches.filter((w) => w.ownerSessionId === info.id || w.targets.some((t) => t.id === info.id));
+  const myWatchOpenCount = myWatches.filter((w) => w.state !== "done" && w.state !== "stopped" && w.state !== "closed_no_change" && w.state !== "failed" && w.state !== "paused" && w.state !== "waiting").length;
+  const myWatchAttention = myWatches.filter((w) => w.state !== "done" && w.state !== "stopped" && w.state !== "closed_no_change" && w.state !== "failed").reduce((n, w) => n + w.attentions.length, 0);
+  const [watchPanelOpen, setWatchPanelOpen] = useState(false);
+  useEffect(() => {
+    const open = (): void => setWatchPanelOpen(true);
+    window.addEventListener("hermes-studio:open-session-watch", open);
+    return () => window.removeEventListener("hermes-studio:open-session-watch", open);
+  }, []);
+  useEffect(() => { setWatchPanelOpen(false); }, [info.id]);
   // 会话的 `workspace`/`cwd` 在「还没从服务端拿到这一条」时是空的（点击一个尚未 load 的会话、
   // 或在断线时恢复），拼字符串会抛 TypeError 把整个 App 打成白屏。兜一个空串就够：显示名回落到 id。
   const wsName = (info.workspace || info.cwd || "").split("/").filter(Boolean).pop() ?? info.cwd;
@@ -2269,6 +2281,19 @@ function ChatHead({ v, onMenu, panelOpen, panelTab, onOpenPane, panes, wide, cal
           : info.title}
       </span>
       <TurnPulse busy={busyNow(v)} lastAt={v.lastAt} />
+      <span className="watch-chip-wrap">
+        <button
+          type="button"
+          className={`chip watch-chip ${myWatchAttention ? "has-attn" : ""}`}
+          title="关注 —— 当前会话的主动关注面板（新建/暂停/继续/巡检/唤醒/结束）"
+          aria-expanded={watchPanelOpen}
+          onClick={() => setWatchPanelOpen((x) => !x)}
+          data-session-watch-toggle
+        >
+          关注 {myWatchOpenCount}{myWatchAttention ? ` · 待处理 ${myWatchAttention}` : ""}
+        </button>
+        {watchPanelOpen ? <SessionWatchPanel sessionId={info.id} onClose={() => setWatchPanelOpen(false)} /> : null}
+      </span>
       {v.perms.length > 0 ? (
         <button
           type="button"
@@ -2593,7 +2618,9 @@ const TurnLine = memo(function TurnLine({ busy, since, tps }: { busy: boolean; s
 function BackgroundRow({ v }: { v: SessionView }): JSX.Element | null {
   const tasks = v.background ?? [];
   const snap = useSyncExternalStore(cockpit.subscribe, cockpit.getSnapshot);
-  const sessionWatches = snap.watches.filter((w) => w.ownerSessionId === v.info.id && (w.state === "active" || w.state === "stale"));
+  const sessionWatches = snap.watches.filter((w) => w.ownerSessionId === v.info.id && w.state !== "done" && w.state !== "stopped" && w.state !== "closed_no_change" && w.state !== "failed");
+  const openWatches = sessionWatches.filter((w) => w.state !== "paused" && w.state !== "waiting");
+  const pausedWatches = sessionWatches.filter((w) => w.state === "paused" || w.state === "waiting");
   const pendingAttention = sessionWatches.reduce((n, w) => n + w.attentions.length, 0);
   const staleWatches = sessionWatches.filter((w) => w.state === "stale").length;
   const [open, setOpen] = useState(false);
@@ -2628,9 +2655,16 @@ function BackgroundRow({ v }: { v: SessionView }): JSX.Element | null {
           >
             <span className="bg-dot" data-state={staleWatches ? "stale" : "active"} aria-hidden="true" />
             <span className="bg-text">
-              关注事项 {sessionWatches.length} 个{sessionWatches.some((w) => w.attentions.length) ? ` · 待处理 ${pendingAttention}` : ""}{staleWatches ? ` · 失联 ${staleWatches}` : ""} → Activity
+              关注事项 {sessionWatches.length} 个{sessionWatches.some((w) => w.attentions.length) ? ` · 待处理 ${pendingAttention}` : ""}{openWatches.length ? ` · 进行中 ${openWatches.length}` : ""}{pausedWatches.length ? ` · 暂停/等待 ${pausedWatches.length}` : ""}{staleWatches ? ` · 失联 ${staleWatches}` : ""} → Activity
             </span>
           </button>
+          <button
+            type="button"
+            className="act-btn"
+            onClick={() => window.dispatchEvent(new CustomEvent("hermes-studio:open-session-watch"))}
+            data-bg-watches-panel
+            title="打开当前会话的关注面板"
+          >关注面板</button>
           <ul className="bg-watch-list">
             {sessionWatches.slice(0, 4).map((w) => (
               <li key={w.id} data-bg-watch={w.id} data-bg-watch-state={w.state}>

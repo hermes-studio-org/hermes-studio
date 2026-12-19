@@ -54,6 +54,7 @@ import { ObserverHub } from "./observer/hub.js";
 import { WatchService } from "./watch/service.js";
 import { ObserverEngine, type ObserverInput, type ObserverRunner } from "./watch/observer.js";
 import { GoalLedger } from "./watch/ledger.js";
+import { WatchRuntime, type CronSync } from "./watch/runtime.js";
 import {
   SPEAK_INTERVAL_MAX, allSessionSpeak, clearSessionSpeak, initSessionSpeak, resolveSpeak, setSessionSpeak,
 } from "./session-speak.js";
@@ -409,10 +410,14 @@ function sessionRoot(sessionId: string): { path: string; workspace: string | nul
   return { path: row.workspace || row.cwd, workspace: row.workspace ?? null };
 }
 
+/** v0.61.0 Watch Runtime (Sensors/Patrol/Wake). Declared before emit so the event stream can feed
+ *  the deterministic Sensor; assigned after the WatchService/ObserverEngine are constructed. */
+const runtimeRef: { current: WatchRuntime | null } = { current: null };
+
 function emit(evt: ServerEvent): void {
   // Older builds below get the plain fan-out. The hub reads the SAME frames the page reads, and may
   // emit a `speak` of its own — which lands back here one level deep and is then broadcast normally.
-  if (evt.t !== "speak") hub?.onEvent(evt);
+  if (evt.t !== "speak") { hub?.onEvent(evt); runtimeRef.current?.onServerEvent(evt); }
   const wire = JSON.stringify(evt);
   for (const { ws } of clients.values()) {
     if (ws.readyState === WebSocket.OPEN) ws.send(wire);
@@ -743,6 +748,11 @@ const watchService = new WatchService({
   store,
   emit,
   observerNotify: (id, _w, kind, summary) => { observerEngine?.notify(id, kind, summary); },
+  runtimeAvailable: () => process.env.HERMES_STUDIO_WATCH_RUNTIME !== "0",
+  observerAvailable: () => process.env.HERMES_STUDIO_WATCH_OBSERVER !== "0" && process.env.HERMES_STUDIO_WATCH_OBSERVER_BACKEND !== "none",
+  onAttention: (watch, attention) => { runtimeRef.current?.onAttention(watch, attention); },
+  onTerminal: (watch) => { runtimeRef.current?.onTerminal(watch); },
+  onWatchChanged: (watch, kind) => { runtimeRef.current?.onWatchChanged(watch, kind); },
   getObserverView: () => observerEngine?.stateView(),
   getProactivity: () => getSettings().proactivity,
   isSessionBusy: (sid) => { try { return Boolean(sid && mgr.isBusy(sid)); } catch { return false; } },
@@ -770,42 +780,85 @@ const watchService = new WatchService({
 watchService.start();
 
 // ---- Watch observer (issue #157 §7.3 #13-14): isolated system session, structured verdict ----
+// Patrol runs as a real read-only agent session with real read tools; the read-only API token file
+// is copied to a stable 0600 path the prompt can point at (no credential is ever put in prompt text).
+const patrolReadOnlyFile = path.join(DATA_DIR, "watch-patrol", "readonly.token");
+function ensurePatrolTokenFile(): string | null {
+  try {
+    const st = auth.status();
+    let value = "";
+    if (st.readOnlyTokenFile && fs.existsSync(st.readOnlyTokenFile)) value = fs.readFileSync(st.readOnlyTokenFile, "utf8").trim();
+    else if (process.env.HERMES_STUDIO_READONLY_TOKEN) value = process.env.HERMES_STUDIO_READONLY_TOKEN.trim();
+    if (!value) return null;
+    fs.mkdirSync(path.dirname(patrolReadOnlyFile), { recursive: true });
+    fs.writeFileSync(patrolReadOnlyFile, `${value}\n`, { mode: 0o600 });
+    try { fs.chmodSync(patrolReadOnlyFile, 0o600); } catch { /* best effort */ }
+    return patrolReadOnlyFile;
+  } catch { return null; }
+}
+function readApiHint(): string {
+  const tokenPath = ensurePatrolTokenFile();
+  const base = `http://127.0.0.1:${PORT}`;
+  return tokenPath
+    ? `read token file ${tokenPath} (0600). Read sessions/watch/cron with e.g. curl --noproxy '*' -s -H "Authorization: Bearer $(cat ${tokenPath})" ${base}/api/sessions/<id>/messages ; ${base}/api/watches ; ${base}/api/watches/<watchId> ; ${base}/api/cron ; CLI: node bin/cli.mjs --api ${base} --token-file ${tokenPath} watch show <watchId>. All writes with this token return 403.`
+    : `read-only token is configured via environment; use it against ${base}/api/watches, /api/sessions/<id>/messages, /api/cron. All writes return 403.`;
+}
 // Enabled by default OFF unless HERMES_STUDIO_WATCH_OBSERVER=1 or toggled via /api/observer.
 const observerRunner: ObserverRunner = async (input, opts) => {
   const scratch = path.join(DATA_DIR, "watch-observer", `obs-${randomUUID().slice(0, 8)}`);
   fs.mkdirSync(scratch, { recursive: true });
-  const sid = (await mgr.create("hermes", scratch, "Watch Observer", { system: true })).id;
+  const observerBackend = (process.env.HERMES_STUDIO_WATCH_OBSERVER_BACKEND || "hermes") as BackendId;
+  const sid = (await mgr.create(observerBackend, scratch, "Watch Observer", { system: true })).id;
   try {
     // Read-only mode when the runtime offers one (same second line of defence as ObserverHub).
-    const modes = await new Promise<ReturnType<typeof mgr.modesOf>>((resolve) => {
-      const started = Date.now();
-      const poll = (): void => {
-        const m = mgr.modesOf(sid);
-        if (m?.availableModes?.some((x) => /read[-_ ]?only|readonly|plan/i.test(x.id) || /只读|规划/.test(x.name))) return resolve(m);
-        if (Date.now() - started > 5000) return resolve(m);
-        setTimeout(poll, 250).unref?.();
-      };
-      poll();
-    });
-    const wanted = modes?.availableModes?.find((m) => /read[-_ ]?only|readonly|plan/i.test(m.id) || /只读|规划/.test(m.name));
+    // The mock backend advertises no read-only/plan mode, so skip the 5s discovery wait there.
+    let wanted: { id: string; name?: string } | undefined;
+    if (observerBackend !== "mock") {
+      const modes = await new Promise<ReturnType<typeof mgr.modesOf>>((resolve) => {
+        const started = Date.now();
+        const poll = (): void => {
+          const m = mgr.modesOf(sid);
+          if (m?.availableModes?.some((x) => /read[-_ ]?only|readonly|plan/i.test(x.id) || /只读|规划/.test(x.name))) return resolve(m);
+          if (Date.now() - started > 5000) return resolve(m);
+          setTimeout(poll, 250).unref?.();
+        };
+        poll();
+      });
+      wanted = modes?.availableModes?.find((m) => /read[-_ ]?only|readonly|plan/i.test(m.id) || /只读|规划/.test(m.name));
+    }
     if (wanted) await mgr.setMode(sid, wanted.id).catch(() => undefined);
     await mgr.awaitReady(sid, Math.min(opts.timeoutMs, 5000));
     const before = store.messagesAfter(sid, 0, 500).reduce((m, r) => Math.max(m, r.seq), 0);
-    const prompt = [
-      "You are a READ-ONLY watch observer. You cannot message the target session, write files, or run actions.",
-      "Emit ONLY one JSON object: {\"verdict\":\"quiet|progress|attention|terminal\",\"summary\":string,\"actions\":string[],\"reason\":string,\"heldBack\":string,\"steps\":number}.",
-      "Use quiet unless the delta needs the operator. Do not wrap in prose.",
-      JSON.stringify(input),
-    ].join("\n");
+    const apiHint = readApiHint();
+    const prompt = input.mode === "patrol"
+      ? [
+          "You are a READ-ONLY Patrol observer running inside Hermes Studio.",
+          "You are NOT a heartbeat checker: decide whether there is REAL progress or REAL completion by inspecting evidence and, when needed, using your real read-only tools.",
+          "Allowed: read files, logs, git history/status, search the workspace; read target sessions / watch state / cron state through Studio with the read-only token (any write call is rejected with 403). Do NOT write files, message the target session, or run mutating commands.",
+          "Evidence from the deterministic Sensor (recent conversation deltas, tool calls, last output, approvals, background tasks) is below. Verify it with tools when the JSON looks ambiguous; a bare liveness heartbeat is NOT progress.",
+          "Verdicts: quiet = no material change (do NOT wake owner), progress = meaningful progress but no owner action needed now, attention = owner action needed, terminal = goal confirmed complete.",
+          "Emit ONLY one JSON object: {\"verdict\":\"quiet|progress|attention|terminal\",\"summary\":string,\"evidence\":string,\"actions\":string[],\"reason\":string,\"heldBack\":string,\"steps\":number}. Keep steps <= 3. No prose.",
+          `Studio read-only API access: ${apiHint}`,
+          JSON.stringify(input),
+        ].join("\n")
+      : [
+          "You are a READ-ONLY watch observer. You cannot message the target session, write files, or run actions.",
+          "Emit ONLY one JSON object: {\"verdict\":\"quiet|progress|attention|terminal\",\"summary\":string,\"actions\":string[],\"reason\":string,\"heldBack\":string,\"steps\":number}.",
+          "Use quiet unless the delta needs the operator. Do not wrap in prose.",
+          JSON.stringify(input),
+        ].join("\n");
     await mgr.prompt(sid, prompt, []);
     const deadline = Date.now() + opts.timeoutMs;
     while (Date.now() < deadline && !opts.signal.aborted) {
       const rows = store.messagesAfter(sid, before, 200).filter((r) => r.kind === "agent");
       const last = rows.at(-1);
       if (last) {
-        const txt = typeof (last.payload as { text?: unknown }).text === "string" ? String((last.payload as { text?: unknown }).text) : "";
+        const payload = last.payload as { text?: unknown; content?: { text?: unknown } };
+        const txt = typeof payload.text === "string"
+          ? payload.text
+          : typeof payload.content?.text === "string" ? payload.content.text : "";
         const m = txt.match(/\{[\s\S]*\}/);
-        if (m) return txt;
+        if (m) return m[0];
       }
       await new Promise((r) => setTimeout(r, 200));
     }
@@ -822,6 +875,7 @@ observerEngine = new ObserverEngine({
   store,
   runner: observerRunner,
   enabled: observerEnabled,
+  patrolEnabled: () => process.env.HERMES_STUDIO_WATCH_OBSERVER !== "0" && process.env.HERMES_STUDIO_WATCH_OBSERVER_BACKEND !== "none",
   log: (line) => console.log(line),
   onVerdict: (watchId, verdict) => {
     if (verdict.verdict === "quiet") return;
@@ -834,6 +888,41 @@ observerEngine = new ObserverEngine({
   },
 });
 const goalLedger = new GoalLedger({ store });
+
+// ---- Watch Runtime v2: deterministic Sensor + scheduled Patrol + durable WakeDispatcher --------
+// WatchService still owns routing/outbox/quiet hours; this owns timing/execution and never bypasses
+// the service's single voice.
+runtimeRef.current = new WatchRuntime({
+  store,
+  service: watchService,
+  observer: observerEngine,
+  sessions: {
+    list: () => mgr.list(),
+    isBusy: (id) => { try { return mgr.isBusy(id); } catch { return false; } },
+    resume: (id, opts) => mgr.resume(id, opts as never) as Promise<unknown>,
+    awaitReady: (id, ms) => mgr.awaitReady(id, ms) as Promise<unknown>,
+    prompt: (id, text, attachments, opts) => mgr.prompt(id, text, attachments as never, opts as never) as Promise<unknown>,
+    pendingPermissions: () => mgr.pendingPermissions(),
+    backgroundSnapshots: () => mgr.backgroundSnapshots(),
+  },
+  observerAvailable: () => process.env.HERMES_STUDIO_WATCH_OBSERVER !== "0" && process.env.HERMES_STUDIO_WATCH_OBSERVER_BACKEND !== "none",
+  runtimeEnabled: () => process.env.HERMES_STUDIO_WATCH_RUNTIME !== "0",
+  readApiHint,
+  pollCron: (): CronSync | null => {
+    const t = cronTargetOf(new URL("/api/cron", `http://127.0.0.1:${PORT}`));
+    if (!t) return null;
+    try {
+      const runs = readRuns(t, null, 100);
+      const inc = readIncidents(t, null);
+      return {
+        runs: runs.runs.map((r) => ({ jobId: r.jobId, runId: r.id, status: r.status, output: r.deliveryOutcome ?? null, error: r.error ?? null })),
+        incidents: inc.incidents.map((i) => ({ jobId: i.jobId, id: i.id, state: i.state, summary: `${i.failureType ?? "incident"}: ${i.error ?? ""}`, at: Date.parse(i.lastSeenAt ?? "") || Date.now() })),
+      };
+    } catch { return null; }
+  },
+  log: (line) => console.log(line),
+});
+runtimeRef.current.start();
 
 // One row per interaction. A notification button carries an opaque actionId plus the ref the
 // publisher attached; the cockpit is the only place that knows what it means. Adding a new
@@ -1288,6 +1377,87 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         plan: store.getPlan(s.id),
         permissions: mgr.pendingFor(s.id).length,
       });
+      // ---- v0.61.0 owner-session watch tools (cockpit data plane) ----
+      // Agents talk to /api/cockpit/* with their per-session cockpit token; operator mode uses
+      // auth.token. Watches created by an agent default their owner to that agent session and an
+      // agent may only see/mutate watches it owns (operator sees all).
+      if (url.pathname === "/api/cockpit/watches" && req.method === "GET") {
+        const mine = watchService.list().filter((w) => isOperator || !caller || w.ownerSessionId === caller);
+        return send(res, 200, { watches: mine, runtime: watchService.runtimeView(), serverNow: Date.now() });
+      }
+      if (url.pathname === "/api/cockpit/watches" && req.method === "POST") {
+        try {
+          const body = (await readJson(req)) as Record<string, unknown>;
+          const owner = caller ? caller : (typeof body.ownerSessionId === "string" && body.ownerSessionId ? body.ownerSessionId : null);
+          if (caller && typeof body.ownerSessionId === "string" && body.ownerSessionId && body.ownerSessionId !== caller) {
+            return send(res, 403, { error: "an agent may only create watches owned by itself" });
+          }
+          const out = watchService.create({ ...body, ownerSessionId: owner });
+          return send(res, out.created ? 201 : 200, out);
+        } catch (e) {
+          const field = (e as { field?: unknown })?.field;
+          return send(res, 400, { error: String((e as Error)?.message ?? e), ...(typeof field === "string" ? { field } : {}) });
+        }
+      }
+      {
+        const wm = url.pathname.match(/^\/api\/cockpit\/watches\/([^/]+)(?:\/([a-z-]+))?$/);
+        if (wm) {
+          const id = decodeURIComponent(wm[1]);
+          const action = wm[2] ?? "";
+          const cur = store.getWatch(id);
+          if (!cur) return send(res, 404, { error: "watch not found" });
+          if (caller && cur.ownerSessionId !== caller) return send(res, 403, { error: "watch belongs to another session" });
+          try {
+            if (!action && req.method === "GET") return send(res, 200, watchService.detail(id));
+            if (!action && (req.method === "PATCH" || req.method === "POST")) {
+              const body = (await readJson(req)) as Record<string, unknown>;
+              const w = watchService.patch(id, body);
+              return w ? send(res, 200, w) : send(res, 404, { error: "watch not found" });
+            }
+            if (action === "pause" && req.method === "POST") {
+              const w = watchService.pause(id);
+              return send(res, 200, w ?? { error: "watch not found" });
+            }
+            if (action === "resume" && req.method === "POST") {
+              const w = watchService.resume(id);
+              return send(res, 200, w ?? { error: "watch not found" });
+            }
+            if (action === "patrol" && req.method === "POST") {
+              const body = (await readJson(req).catch(() => ({}))) as Record<string, unknown>;
+              if (typeof body.at === "number") watchService.runtimeUpdate(id, { nextRunAt: body.at });
+              else watchService.patrolNow(id);
+              watchService.broadcastSnapshot();
+              return send(res, 200, { ok: true, watchId: id, nextRunAt: watchService.detail(id)?.nextRunAt ?? Date.now() });
+            }
+            if (action === "finish" && req.method === "POST") {
+              const body = (await readJson(req)) as { outcome?: string; summary?: string; evidence?: string };
+              const w = watchService.finish(id, body);
+              return w ? send(res, 200, w) : send(res, 404, { error: "watch not found" });
+            }
+            if (action === "stop" && req.method === "POST") {
+              const w = watchService.stop(id);
+              return send(res, 200, w ?? { error: "watch not found" });
+            }
+            if (action === "events" && req.method === "POST") {
+              const out = watchService.emitEvent(id, await readJson(req));
+              return out ? send(res, 200, out) : send(res, 404, { error: "watch not found" });
+            }
+            if (action === "resolve" && req.method === "POST") {
+              const body = (await readJson(req)) as { fingerprint?: string };
+              const w = watchService.resolveAttention(id, typeof body.fingerprint === "string" ? body.fingerprint : null);
+              return send(res, 200, w ?? { error: "watch not found" });
+            }
+            if (action === "wake-now" && req.method === "POST") {
+              const body = (await readJson(req).catch(() => ({}))) as { reason?: string; summary?: string };
+              const out = runtimeRef.current?.wakeNow(id, body) ?? { ok: false, error: "runtime unavailable" };
+              return send(res, out.ok ? 200 : 400, out);
+            }
+          } catch (e) {
+            const field = (e as { field?: unknown })?.field;
+            return send(res, 400, { error: String((e as Error)?.message ?? e), ...(typeof field === "string" ? { field } : {}) });
+          }
+        }
+      }
       // #128: both cockpit readers must ask for the NEWEST bounded window. `messagesAfter(-1, N)`
       // walks forward from seq 0 and is correct only for replay; here it made every long session
       // look like its first 2000 rows. mgr.messages() is that replay helper — do not use it for reads.
@@ -2697,6 +2867,7 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
         cursor: store.watchCursor(),
         morningBrief: store.listMorningBrief(20),
         observer: observerEngine?.stateView(),
+        runtime: watchService.runtimeView(),
       };
       if (sinceRaw !== null) {
         const since = Number(sinceRaw);
@@ -2740,6 +2911,39 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
             return w ? send(res, 200, w) : send(res, 404, { error: "watch not found" });
           }
           if (action === "stop" && req.method === "POST") {
+            const w = watchService.stop(id);
+            return w ? send(res, 200, w) : send(res, 404, { error: "watch not found" });
+          }
+          if (action === "pause" && req.method === "POST") {
+            const w = watchService.pause(id);
+            return w ? send(res, 200, w) : send(res, 404, { error: "watch not found" });
+          }
+          if (action === "resume" && req.method === "POST") {
+            const w = watchService.resume(id);
+            return w ? send(res, 200, w) : send(res, 404, { error: "watch not found" });
+          }
+          if (action === "patrol" && req.method === "POST") {
+            const body = (await readJson(req).catch(() => ({}))) as Record<string, unknown>;
+            const w = watchService.detail(id);
+            if (!w) return send(res, 404, { error: "watch not found" });
+            if (w.state !== "active" && w.state !== "stale") return send(res, 409, { error: `watch is ${w.state}`, code: "not_active" });
+            if (w.mode === "scheduled") return send(res, 400, { error: "scheduled watches wake on their schedule, not patrol", code: "not_patrollable" });
+            if (typeof body.at === "number") watchService.patch(id, { nextRunAt: body.at });
+            else watchService.patrolNow(id);
+            watchService.broadcastSnapshot();
+            return send(res, 200, { ok: true, watchId: id, nextRunAt: watchService.detail(id)?.nextRunAt ?? Date.now() });
+          }
+          if (action === "wake-now" && req.method === "POST") {
+            const body = await readJson(req).catch(() => ({}));
+            const out = runtimeRef.current?.wakeNow(id, body) ?? { ok: false, error: "runtime unavailable" };
+            return send(res, out.ok ? 200 : 400, out);
+          }
+          if (action === "finish" && req.method === "POST") {
+            const body = (await readJson(req)) as { outcome?: string; summary?: string; evidence?: string };
+            const w = watchService.finish(id, body);
+            return w ? send(res, 200, w) : send(res, 404, { error: "watch not found" });
+          }
+          if (action === "cancel" && req.method === "POST") {
             const w = watchService.stop(id);
             return w ? send(res, 200, w) : send(res, 404, { error: "watch not found" });
           }
@@ -4723,6 +4927,7 @@ ttsWss.on("connection", (ws: WebSocket, _req: IncomingMessage) => {
 for (const sig of ["SIGINT", "SIGTERM"] as const) {
   process.on(sig, async () => {
     console.log(`[hermes-studio] ${sig}: shutting down sessions`);
+    runtimeRef.current?.close?.();
     watchService.close();
     await mgr.shutdown();
     const shells = terms.killAll();

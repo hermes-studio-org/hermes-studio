@@ -7,8 +7,9 @@
  *
  * 面板只在 hermes home 有 cron 目录时出现；`available:false` 是正常降级（不是错误页）。
  */
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { CronIncident, CronJob, CronRun, CronView } from "../../shared/src/index.js";
+import { cockpit } from "./state";
 import { IconClose, IconPlay, IconRefresh, IconTrash } from "./Icons";
 
 const shortAgo = (iso?: string | null): string => {
@@ -54,6 +55,7 @@ const BACKEND = (() => {
 const withBackend = (path: string): string => (BACKEND ? `${path}${path.includes("?") ? "&" : "?"}backend=${encodeURIComponent(BACKEND)}` : path);
 
 export function CronPanel({ onClose }: { onClose: () => void }): JSX.Element {
+  const watchSnap = useSyncExternalStore(cockpit.subscribe, cockpit.getSnapshot);
   const [view, setView] = useState<CronView | null>(null);
   const [runs, setRuns] = useState<CronRun[]>([]);
   const [incidents, setIncidents] = useState<CronIncident[]>([]);
@@ -163,6 +165,21 @@ export function CronPanel({ onClose }: { onClose: () => void }): JSX.Element {
                           {j.name}
                         </button>
                         <span className="cron-id">{j.id}</span>
+                        {(() => {
+                          const bound = watchSnap.watches.filter((w) => w.targets.some((x) => x.kind === "cron" && x.id === j.id));
+                          if (!bound.length) return null;
+                          return (
+                            <span data-cron-watches={j.id} title="绑定到 Hermes cron 关注（失败/incident 自动进入关注）">
+                              {bound.map((w) => (
+                                <button key={w.id} type="button" className="act-tag" style={{ cursor: "pointer" }}
+                                  onClick={() => window.dispatchEvent(new CustomEvent("hermes-studio:open-activity"))}
+                                  data-cron-watch={w.id}>
+                                  关注：{w.title}{w.state !== "active" ? `（${w.state}）` : ""}
+                                </button>
+                              ))}
+                            </span>
+                          );
+                        })()}
                       </td>
                       <td title={j.scheduleKind ?? undefined}>
                         <code>{j.scheduleDisplay || j.schedule || "—"}</code>

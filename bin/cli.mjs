@@ -176,6 +176,11 @@ another one
                                        concurrent settings-page edit); --dry-run never writes.
 
   hermes-studio capabilities                the contract: commands, fields, truncation, scope, send state
+  hermes-studio watch <list|show|create|update|pause|resume|patrol|finish|stop|wake-now> …
+                                       Proactive watches owned by THIS session (v0.61.0): create/list/
+                                       update/pause/resume/patrol/finish. 'watch create --title … --mode
+                                       supervise --session <id>' or '--json <body>'; 'watch finish <id>
+                                       --outcome done|closed_no_change|failed --summary …'.
   hermes-studio workflow <template|instance|node> <verb>   Agent工作流: templates, instances, DAG nodes,
                                        human gates (approve/reject), continue/cancel, status & watch.
                                        Run \`workflow\` with no group for the full command list.
@@ -702,9 +707,132 @@ needAuth();
 const q = (s) => encodeURIComponent(s);
 const meta = (data) => ({ schema_version: data?.schema_version ?? 1, ...(data?.meta ?? {}) });
 
+async function watchJson(method, pathname, body) {
+  let res;
+  try {
+    res = await fetch(`${EP}${pathname}`, {
+      method,
+      headers: body === undefined ? headers() : headers(true),
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+  } catch (e) { fail("unreachable", `the cockpit did not answer: ${e?.message ?? e}`); }
+  const outBody = await res.json().catch(() => null);
+  if (!res.ok) fail(String(outBody?.error ?? outBody?.message ?? `http_${res.status}`), String(outBody?.message ?? outBody?.error ?? `the cockpit answered HTTP ${res.status}`));
+  return outBody;
+}
+
 if (cmd === "capabilities") {
   const data = await call("/api/cockpit/capabilities");
   out({ success: true, data, meta: meta(data) });
+} else if (cmd === "watch") {
+  const [verb, ...wargs] = rest;
+  const W = `/api/cockpit/watches`;
+  const parseFlags = (arr, valueFlags, boolFlags) => {
+    const flags = {}; const pos = [];
+    for (let i = 0; i < arr.length; i++) {
+      const a = arr[i];
+      if (a.startsWith("--")) {
+        const k = a.slice(2);
+        if (boolFlags.has(k)) { flags[k] = true; continue; }
+        if (!valueFlags.has(k)) fail("bad_request", `unknown flag ${a} (watch ${verb})`);
+        const v = arr[++i];
+        if (v === undefined) fail("bad_request", `${a} needs a value`);
+        flags[k] = v;
+      } else pos.push(a);
+    }
+    return { flags, pos };
+  };
+  if (!verb || verb === "list") {
+    const data = await watchJson("GET", W);
+    out({ success: true, data, meta: { schema_version: 1, count: data?.watches?.length ?? 0 } });
+  } else if (verb === "show") {
+    const id = wargs[0];
+    if (!id) fail("bad_request", "usage: hermes-studio watch show <id>");
+    const data = await watchJson("GET", `${W}/${q(id)}`);
+    out({ success: true, data, meta: { schema_version: 1 } });
+  } else if (verb === "create") {
+    const { flags } = parseFlags(wargs, new Set(["title", "goal", "instruction", "mode", "session", "session-id", "owner", "level", "every", "at", "cron", "timezone", "patrol-interval-ms", "patrol-idle-backoff-ms", "patrol-max-checks", "no-change-after", "wake-mode", "cooldown-ms", "merge-ms", "max-per-hour", "max-per-day", "depends-on", "deadline", "until", "key", "json"]), new Set(["no-patrol", "continue-on-failure"]));
+    let body = {};
+    if (flags.json) { try { body = JSON.parse(flags.json); } catch { fail("bad_request", "--json must be valid JSON"); } }
+    if (flags.title) body.title = flags.title;
+    if (flags.goal) body.goal = flags.goal;
+    if (flags.instruction) body.instruction = flags.instruction;
+    if (flags.mode) body.mode = flags.mode;
+    if (flags.owner) body.ownerSessionId = flags.owner;
+    if (flags.level) body.level = flags.level;
+    if (flags.key) body.key = flags.key;
+    if (flags.session || flags["session-id"]) body.sessionId = flags.session || flags["session-id"];
+    if (flags.until) body.until = flags.until;
+    if (flags.deadline) body.deadline = Number(flags.deadline);
+    if (flags["depends-on"]) body.dependsOn = String(flags["depends-on"]).split(",").map((s) => s.trim()).filter(Boolean);
+    if (flags["continue-on-failure"]) body.continueOnFailure = true;
+    if (flags.every || flags.at || flags.cron) {
+      body.schedule = {};
+      if (flags.every) body.schedule.intervalMs = Number(flags.every);
+      if (flags.at) { const n = Number(flags.at); body.schedule.onceAt = Number.isFinite(n) ? n : flags.at; }
+      if (flags.cron) body.schedule.cron = flags.cron;
+      if (flags.timezone) body.schedule.timezone = flags.timezone;
+    }
+    if (flags["no-patrol"]) body.patrol = { enabled: false };
+    else if (flags["patrol-interval-ms"] || flags["patrol-idle-backoff-ms"] || flags["patrol-max-checks"] || flags["no-change-after"]) {
+      body.patrol = {
+        enabled: true,
+        ...(flags["patrol-interval-ms"] ? { intervalMs: Number(flags["patrol-interval-ms"]) } : {}),
+        ...(flags["patrol-idle-backoff-ms"] ? { idleBackoffMs: Number(flags["patrol-idle-backoff-ms"]) } : {}),
+        ...(flags["patrol-max-checks"] ? { maxChecks: Number(flags["patrol-max-checks"]) } : {}),
+        ...(flags["no-change-after"] ? { noChangeAfterChecks: Number(flags["no-change-after"]) } : {}),
+      };
+    }
+    if (flags["wake-mode"] || flags["cooldown-ms"] || flags["merge-ms"] || flags["max-per-hour"] || flags["max-per-day"]) {
+      body.wakePolicy = {
+        mode: flags["wake-mode"] || "both",
+        ...(flags["cooldown-ms"] ? { cooldownMs: Number(flags["cooldown-ms"]) } : {}),
+        ...(flags["merge-ms"] ? { mergeWindowMs: Number(flags["merge-ms"]) } : {}),
+        ...(flags["max-per-hour"] ? { maxPerHour: Number(flags["max-per-hour"]) } : {}),
+        ...(flags["max-per-day"] ? { maxPerDay: Number(flags["max-per-day"]) } : {}),
+      };
+    }
+    const data = await watchJson("POST", W, body);
+    out({ success: true, data, meta: { schema_version: 1, created: data?.created !== false, watchId: data?.watch?.id } });
+  } else if (verb === "update") {
+    const id = wargs[0];
+    if (!id) fail("bad_request", "usage: hermes-studio watch update <id> --json <body> | --title … --instruction …");
+    const { flags } = parseFlags(wargs.slice(1), new Set(["title", "goal", "instruction", "wake-mode", "json", "next-run-at"]), new Set([]));
+    let body = {};
+    if (flags.json) { try { body = JSON.parse(flags.json); } catch { fail("bad_request", "--json must be valid JSON"); } }
+    if (flags.title) body.title = flags.title;
+    if (flags.goal) body.goal = flags.goal;
+    if (flags.instruction) body.instruction = flags.instruction;
+    if (flags["wake-mode"]) body.wakePolicy = { mode: flags["wake-mode"] };
+    if (flags["next-run-at"]) body.nextRunAt = Number(flags["next-run-at"]);
+    const data = await watchJson("PATCH", `${W}/${q(id)}`, body);
+    out({ success: true, data, meta: { schema_version: 1 } });
+  } else if (verb === "pause" || verb === "resume" || verb === "stop") {
+    const id = wargs[0];
+    if (!id) fail("bad_request", `usage: hermes-studio watch ${verb} <id>`);
+    const data = await watchJson("POST", `${W}/${q(id)}/${verb}`, {});
+    out({ success: true, data, meta: { schema_version: 1 } });
+  } else if (verb === "patrol") {
+    const id = wargs[0];
+    if (!id) fail("bad_request", "usage: hermes-studio watch patrol <id> [--at <epochMs>]");
+    const { flags } = parseFlags(wargs.slice(1), new Set(["at"]), new Set([]));
+    const data = await watchJson("POST", `${W}/${q(id)}/patrol`, flags.at ? { at: Number(flags.at) } : {});
+    out({ success: true, data, meta: { schema_version: 1 } });
+  } else if (verb === "finish") {
+    const id = wargs[0];
+    if (!id) fail("bad_request", "usage: hermes-studio watch finish <id> --outcome done|closed_no_change|failed --summary …");
+    const { flags } = parseFlags(wargs.slice(1), new Set(["outcome", "summary", "evidence"]), new Set([]));
+    const data = await watchJson("POST", `${W}/${q(id)}/finish`, { outcome: flags.outcome || "done", summary: flags.summary || "", evidence: flags.evidence || "" });
+    out({ success: true, data, meta: { schema_version: 1 } });
+  } else if (verb === "wake-now") {
+    const id = wargs[0];
+    if (!id) fail("bad_request", "usage: hermes-studio watch wake-now <id> [--summary …]");
+    const { flags } = parseFlags(wargs.slice(1), new Set(["summary", "reason"]), new Set([]));
+    const data = await watchJson("POST", `${W}/${q(id)}/wake-now`, { summary: flags.summary, reason: flags.reason });
+    out({ success: true, data, meta: { schema_version: 1 } });
+  } else {
+    fail("bad_request", `unknown watch verb: ${verb} (want list|show|create|update|pause|resume|patrol|finish|stop|wake-now)`);
+  }
 } else if (cmd === "main-bot") {
   const [verb, ...args] = rest;
   if (verb !== "preset") fail("bad_request", "usage: hermes-studio main-bot preset [--diff]");

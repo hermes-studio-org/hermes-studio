@@ -45,6 +45,7 @@ the cockpit issues them to the agents it spawns.
 | `session list` / `show` / `messages` / `plan` / `model` / `context-window`, filters, paging, output, errors, scope | `references/session-cli.md` |
 | `session send` / `create` / `wake` / `stop` / `rename` / `replies`, cross-session handoff | `references/dispatch.md` |
 | `workflow template|instance|node`, DAG nodes, human gates | `references/workflow.md` |
+| `watch create|list|show|update|pause|resume|patrol|finish|stop|wake-now` (proactive watches owned by this session) | `references/watches.md` |
 | `voice-hotwords list|add|remove|set` (ASR corrections) | `references/voice-hotwords.md` |
 | Create, initialize, or manage a workspace: layout, templates, code worktrees, stale worktree cleanup | `references/workspace.md` |
 | Where a Studio setting lives: approval mode, default for new sessions, gateway restart, backend permissions | `references/studio-ui.md` |
@@ -81,6 +82,8 @@ Two small read-only commands live at the top level:
 - “What else is the operator working on?” → `session list` in `references/session-cli.md`.
 - “Hand this job to another session / wait for it” → `references/dispatch.md`.
 - “Run or inspect a workflow” → `references/workflow.md`.
+- “Keep supervising something after I stop typing / remind me at 03:00 / check a cron job” →
+  `watch create …` in `references/watches.md` (owner wakes your session; finish with `watch finish`).
 - “The recogniser keeps hearing this word wrong” → `references/voice-hotwords.md`.
 - “Create / organize a workspace, or clean up old worktrees” → `references/workspace.md`.
 - “Which setting controls approval / where is gateway restart?” → `references/studio-ui.md`.

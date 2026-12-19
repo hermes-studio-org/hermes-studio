@@ -427,6 +427,8 @@ export interface StoreSnapshot {
   watchesCursor: number;
   morningBrief: MorningBriefItem[];
   observer: ObserverStateView | null;
+  /** v0.61.0 runtime capability (enabled/observerAvailable/scheduled). */
+  runtime: { enabled: boolean; observerAvailable: boolean; scheduled: boolean } | null;
   version: number;
 }
 
@@ -587,6 +589,7 @@ export class Cockpit {
   #watchCursor = 0;
   #morningBrief: MorningBriefItem[] = [];
   #observer: ObserverStateView | null = null;
+  #runtime: { enabled: boolean; observerAvailable: boolean; scheduled: boolean } | null = null;
   #watchPollTimer: ReturnType<typeof setInterval> | null = null;
 
   /** Remember which slot the operator was in, so a reload (or a phone waking up)
@@ -769,6 +772,7 @@ export class Cockpit {
         watches?: WatchView[]; reminders?: WatchReminderView[]; cursor?: number;
         changes?: Array<{ seq: number; kind: string; watch: WatchView | null }>;
         morningBrief?: MorningBriefItem[]; observer?: ObserverStateView;
+        runtime?: { enabled: boolean; observerAvailable: boolean; scheduled: boolean };
       };
       if (Array.isArray(body.changes) && body.changes.length) {
         const map = new Map(this.#watches.map((w) => [w.id, w]));
@@ -784,6 +788,7 @@ export class Cockpit {
       if (typeof body.cursor === "number") this.#watchCursor = Math.max(this.#watchCursor, body.cursor);
       if (Array.isArray(body.morningBrief)) this.#morningBrief = body.morningBrief;
       if (body.observer) this.#observer = body.observer;
+      if (body.runtime) this.#runtime = body.runtime;
       this.bump();
     } catch { /* keep the last snapshot */ }
   }
@@ -961,6 +966,7 @@ export class Cockpit {
       watchesCursor: this.#watchCursor,
       morningBrief: this.#morningBrief,
       observer: this.#observer,
+      runtime: this.#runtime,
       version: this.#version,
     };
   }
@@ -2806,6 +2812,7 @@ export class Cockpit {
         if (typeof e.cursor === "number") this.#watchCursor = Math.max(this.#watchCursor, e.cursor);
         if (Array.isArray(e.morningBrief)) this.#morningBrief = e.morningBrief;
         if (e.observer) this.#observer = e.observer;
+        if (e.runtime) this.#runtime = e.runtime;
         this.#stopWatchPolling();
         break;
       }

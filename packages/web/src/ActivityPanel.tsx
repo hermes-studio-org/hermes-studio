@@ -96,10 +96,13 @@ export function ActivityPanel({ onClose, focusSessionId }: { onClose: () => void
     void act("proactivity", "/api/settings", { proactivity: next }, "PUT");
   };
 
-  const needs = watches.filter((w) => (w.state === "active" || w.state === "stale") && w.attentions.length > 0);
+  const isTerminal = (s: string): boolean => s === "done" || s === "closed_no_change" || s === "failed" || s === "stopped";
+  const needs = watches.filter((w) => !isTerminal(w.state) && w.attentions.length > 0);
   const stale = watches.filter((w) => w.state === "stale");
-  const active = watches.filter((w) => w.state === "active");
-  const recent = watches.filter((w) => w.state === "done" || w.state === "stopped");
+  const active = watches.filter((w) => w.state === "active" || w.state === "stale");
+  const paused = watches.filter((w) => w.state === "paused" || w.state === "waiting");
+  const recent = watches.filter((w) => isTerminal(w.state));
+  const runtime = snap.runtime;
   const pendingReminders = reminders.filter((r) => r.deliveredAt == null);
 
   const addReminder = async (): Promise<void> => {
@@ -127,6 +130,9 @@ export function ActivityPanel({ onClose, focusSessionId }: { onClose: () => void
           <span className={`act-dot ${w.state}`} aria-hidden />
           {w.title}
           {w.level ? <span className="act-tag" title="此 watch 单独覆盖的档位">{w.level}</span> : null}
+          {w.mode && w.mode !== "external" ? <span className="act-tag" data-act-mode={w.mode}>{w.mode}</span> : null}
+          {w.runtimeNote ? <span className="act-tag danger" data-act-runtime-note>{w.runtimeNote}</span> : null}
+          {w.sensorBound ? <span className="act-tag" title="确定性 Sensor 已绑定到目标会话">Sensor</span> : null}
           {w.chatDigest ? <span className="act-tag" title="进度摘要会折进聊天（服务端 note，不进模型回合）">进度摘要</span> : null}
           {w.snoozeUntil && w.snoozeUntil > Date.now() ? <span className="act-tag" title={`暂停到 ${when(w.snoozeUntil)}`}>已暂停</span> : null}
         </div>
@@ -138,6 +144,8 @@ export function ActivityPanel({ onClose, focusSessionId }: { onClose: () => void
           {` · 更新 ${ago(w.updatedAt)}`}
           {w.lastEventAt ? ` · 最后事件 ${ago(w.lastEventAt)}` : ""}
           {w.lastTickAt ? ` · 心跳 ${ago(w.lastTickAt)}` : ""}
+          {w.lastLookAt ? ` · 上次巡检 ${ago(w.lastLookAt)}` : ""}
+          {w.nextRunAt ? ` · 下次 ${when(w.nextRunAt)}` : ""}
           {` · r${w.revision}`}
         </div>
         {w.targets.length ? (
@@ -165,6 +173,17 @@ export function ActivityPanel({ onClose, focusSessionId }: { onClose: () => void
         {w.state === "active" || w.state === "stale" ? (
           <>
             <button
+              type="button" className="act-btn" disabled={readOnly || busy === `patrol:${w.id}`}
+              title="立即让只读观察者巡检一次"
+              onClick={() => void act(`patrol:${w.id}`, `/api/watches/${encodeURIComponent(w.id)}/patrol`, {})}
+              data-act-patrol-now
+            >立即巡检</button>
+            <button
+              type="button" className="act-btn" disabled={readOnly || busy === `pause:${w.id}`}
+              onClick={() => void act(`pause:${w.id}`, `/api/watches/${encodeURIComponent(w.id)}/pause`, {})}
+              data-act-pause
+            >暂停</button>
+            <button
               type="button" className="act-btn" disabled={readOnly || busy === `snooze:${w.id}`}
               onClick={() => void act(`snooze:${w.id}`, `/api/watches/${encodeURIComponent(w.id)}/snooze`, { minutes: 60 })}
             >暂停 1h</button>
@@ -173,6 +192,21 @@ export function ActivityPanel({ onClose, focusSessionId }: { onClose: () => void
               onClick={() => void act(`stop:${w.id}`, `/api/watches/${encodeURIComponent(w.id)}/stop`, {})}
             >停止</button>
           </>
+        ) : null}
+        {w.state === "paused" || w.state === "waiting" ? (
+          <button
+            type="button" className="act-btn" disabled={readOnly || busy === `resume:${w.id}`}
+            onClick={() => void act(`resume:${w.id}`, `/api/watches/${encodeURIComponent(w.id)}/resume`, {})}
+            data-act-resume
+          >继续</button>
+        ) : null}
+        {!isTerminal(w.state) && w.ownerSessionId ? (
+          <button
+            type="button" className="act-btn" disabled={readOnly || busy === `wake:${w.id}`}
+            title="立即让 owner 会话处理这个关注（忙碌时会排队，不打断）"
+            onClick={() => void act(`wake:${w.id}`, `/api/watches/${encodeURIComponent(w.id)}/wake-now`, {})}
+            data-act-wake-now
+          >唤醒会话</button>
         ) : null}
       </div>
     </div>
@@ -212,6 +246,13 @@ export function ActivityPanel({ onClose, focusSessionId }: { onClose: () => void
         </p>
       ) : null}
       {err ? <p className="cron-error" role="alert">{err}</p> : null}
+      {runtime && (!runtime.enabled || !runtime.observerAvailable) ? (
+        <p className="set-hint" data-act-runtime-status={runtime.enabled ? "degraded" : "unavailable"}>
+          {!runtime.enabled
+            ? "Watch Runtime 不可用：主动关注/巡检/唤醒已停用，只保留旧事件账本。"
+            : "LLM 巡检暂时不可用：确定性 Sensor 继续工作，巡检会标记降级（不会假装有进展）。"}
+        </p>
+      ) : null}
 
       <div className="cron-body act-body">
         <section className="act-block" data-act-overview>
@@ -272,6 +313,11 @@ export function ActivityPanel({ onClose, focusSessionId }: { onClose: () => void
           {active.length ? active.map(row) : <p className="cron-empty">没有正在监督的对象。</p>}
         </section>
 
+        <section className="act-block" data-act-paused>
+          <h4>暂停 / 等待依赖 <span className="cron-sub">· {paused.length}</span></h4>
+          {paused.length ? paused.map(row) : <p className="cron-empty">没有暂停或等待依赖的关注。</p>}
+        </section>
+
         {detail ? (
           <section className="act-block act-detail" data-act-detail-drawer data-act-detail-id={detail.id}>
             <h4>详情 · {detail.title} <span className="cron-sub">· r{detail.revision}</span>
@@ -281,7 +327,23 @@ export function ActivityPanel({ onClose, focusSessionId }: { onClose: () => void
                 结果（{detail.result.final ? "final" : "progress"}{detail.result.quiet ? " · quiet" : ""}）：{detail.result.body}
               </p>
             ) : null}
-            <p className="act-meta">归属会话：{detail.ownerSessionId ?? "无"} · 最近心跳：{when(detail.lastTickAt)} · 门限：escalate {detail.escalateAfterMs ?? "默认"}/stale {detail.staleAfterMs ?? "默认"}</p>
+            <p className="act-meta">归属会话：{detail.ownerSessionId ?? "无"} · 最近心跳：{when(detail.lastTickAt)} · 模式：{detail.mode ?? "external"} · 下次：{when(detail.nextRunAt)} · 巡检次数：{detail.patrolChecks ?? 0} · 门限：escalate {detail.escalateAfterMs ?? "默认"}/stale {detail.staleAfterMs ?? "默认"}</p>
+            {(detail.runs ?? []).length ? (
+              <ul className="act-timeline" data-act-runs>
+                {(detail.runs ?? []).slice().reverse().slice(0, 30).map((r) => (
+                  <li key={r.id} data-act-run-kind={r.kind}>
+                    <span className="act-tag">{r.kind}</span>
+                    {r.verdict ? <span className="act-tag">{r.verdict}</span> : null}
+                    <span className="act-dim"> {when(r.at)}{r.durationMs != null ? ` · ${r.durationMs}ms` : ""}</span>
+                    <span> {r.summary ?? r.decision ?? ""}</span>
+                    {r.error ? <span className="act-tag danger">{r.error}</span> : null}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {(detail.wakeAttempts ?? []).length ? (
+              <p className="act-meta" data-act-wake-attempts>唤醒记录：{(detail.wakeAttempts ?? []).slice(-5).map((a) => `${when(a.at)} ${a.channel} ${a.delivered ? "已送达" : "失败"}${a.error ? `(${a.error})` : ""}`).join("；")}</p>
+            ) : null}
             <ul className="act-timeline">
               {(detail.events ?? []).slice().reverse().map((e) => (
                 <li key={e.id} data-act-event-kind={e.kind}>

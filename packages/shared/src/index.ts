@@ -458,15 +458,99 @@ export interface CronIncidentsView {
 // Quiet-by-default supervision objects. A watch receives events (`liveness`, `progress`,
 // `attention`, `terminal`) from a watcher script / cron job; it owns no scheduler itself.
 export type ProactivityLevel = "off" | "low" | "default" | "high";
-export type WatchState = "active" | "stale" | "done" | "stopped";
+/** v2 keeps the legacy states and adds the runtime states: waiting (dependency), paused (operator),
+ *  closed_no_change (nothing happened) and failed (unobservable/deadline). */
+export type WatchState =
+  | "active" | "stale" | "waiting" | "paused"
+  | "done" | "closed_no_change" | "failed" | "stopped";
 export type WatchEventKind = "liveness" | "progress" | "attention" | "terminal";
+export type WatchMode = "external" | "supervise" | "scheduled" | "patrol";
 
 export interface WatchTargetView {
   id: string;
+  kind?: "session" | "repo" | "url" | "cron" | "custom" | null;
   label?: string | null;
   state?: string | null;
   summary?: string | null;
   updatedAt?: number;
+}
+
+export interface WatchSchedule {
+  onceAt?: number | null;
+  cron?: string | null;
+  intervalMs?: number | null;
+  timezone?: string | null;
+  /** What to do when a due time passed while the server was down (default: run once). */
+  missedPolicy?: "run_once" | "skip";
+}
+
+export interface WatchPatrol {
+  enabled: boolean;
+  intervalMs: number;
+  idleBackoffMs: number;
+  maxChecks: number;
+  /** Number of consecutive quiet checks before auto-closing as closed_no_change (0 = never). */
+  noChangeAfterChecks: number;
+}
+
+export interface WatchWakePolicy {
+  /** Which routed signals may wake the owner session. Scheduled watches always wake at due. */
+  mode: "never" | "attention" | "terminal" | "both";
+  cooldownMs: number;
+  mergeWindowMs: number;
+  maxPerHour: number;
+  maxPerDay: number;
+}
+
+export interface WatchSensorPolicy {
+  approvalAfterMs?: number;
+  stuckAfterMs?: number;
+  settleMs?: number;
+  /** How a successful bound Hermes cron run is routed: progress (default) or terminal. */
+  cronOnSuccess?: "progress" | "terminal";
+}
+
+export interface WatchRunView {
+  id: number;
+  watchId: string;
+  kind: "sensor" | "patrol" | "schedule" | "wake";
+  at: number;
+  verdict?: string | null;
+  decision?: string | null;
+  summary?: string | null;
+  error?: string | null;
+  durationMs?: number | null;
+  runKey?: string | null;
+  evidence?: string | null;
+}
+
+export interface WatchWakeAttemptView {
+  id: number;
+  jobId: string;
+  watchId?: string | null;
+  ownerSessionId?: string | null;
+  at: number;
+  channel: string;
+  woken: boolean;
+  delivered: boolean;
+  error?: string | null;
+  reason?: string | null;
+}
+
+export interface WatchWakeJobView {
+  id: string;
+  watchId?: string | null;
+  ownerSessionId?: string | null;
+  reason: string;
+  summary?: string | null;
+  prompt?: string | null;
+  status: "pending" | "claimed" | "done" | "failed" | "cancelled";
+  attempts: number;
+  availableAt: number;
+  deliveredAt?: number | null;
+  lastError?: string | null;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface WatchAttentionView {
@@ -504,6 +588,34 @@ export interface WatchView {
   /** Caller-chosen idempotency key for `POST /api/watches` (watcher scripts re-create safely). */
   key?: string | null;
   title: string;
+  /** What drives this watch. Legacy watches without one are `external` (fed by API only). */
+  mode?: WatchMode;
+  goal?: string | null;
+  /** Instruction handed to the owner session when a schedule fires / attention wakes it. */
+  instruction?: string | null;
+  schedule?: WatchSchedule | null;
+  patrol?: WatchPatrol | null;
+  wakePolicy?: WatchWakePolicy | null;
+  sensor?: WatchSensorPolicy | null;
+  /** Next scheduled wake or next patrol check, epoch ms. */
+  nextRunAt?: number | null;
+  lastLookAt?: number | null;
+  dependsOn?: string[];
+  continueOnFailure?: boolean;
+  groupId?: string | null;
+  deadline?: number | null;
+  until?: string | null;
+  patrolChecks?: number;
+  noChangeChecks?: number;
+  wakeNoInteraction?: number;
+  wakePaused?: boolean;
+  /** Runtime capability/degradation marker (e.g. observer disabled/budget, unavailable backend). */
+  runtimeNote?: string | null;
+  /** True when a session sensor row exists for this watch (machine-checkable anti-shell). */
+  sensorBound?: boolean;
+  runs?: WatchRunView[];
+  wakeAttempts?: WatchWakeAttemptView[];
+  wakeJobs?: WatchWakeJobView[];
   /** Session the server-side notes (digest / terminal / reminder) are written into. */
   ownerSessionId?: string | null;
   state: WatchState;
@@ -570,6 +682,8 @@ export interface WatchSnapshot {
   /** Global monotonic cursor for watch changes (incremental reconnect via ?since=). */
   cursor: number;
   morningBrief: MorningBriefItem[];
+  /** v2 runtime capability: the panel must never show a create form that cannot run. */
+  runtime?: { enabled: boolean; observerAvailable: boolean; scheduled: boolean };
 }
 
 export interface MorningBriefItem {
@@ -578,7 +692,7 @@ export interface MorningBriefItem {
   title: string;
   body: string;
   at: number;
-  kind: "watch_digest" | "watch_attention" | "observer" | "other";
+  kind: "watch_digest" | "watch_attention" | "watch_terminal" | "observer" | "other";
 }
 
 // ---- Intent / evaluation ledger (issue #157 §7.3 #11) ----------------------------------------
@@ -926,7 +1040,7 @@ export type ServerEvent =
   | { t: "workflow-started"; instanceId: string }
   /** Activity surface snapshot (issue #157): watches + reminders as STATE, sent on every connect
    *  (and after reminder changes) so a reloaded page is current without a REST sweep. */
-  | { t: "watch-snapshot"; watches: WatchView[]; reminders: WatchReminderView[]; cursor?: number; morningBrief?: MorningBriefItem[]; observer?: ObserverStateView }
+  | { t: "watch-snapshot"; watches: WatchView[]; reminders: WatchReminderView[]; cursor?: number; morningBrief?: MorningBriefItem[]; observer?: ObserverStateView; runtime?: { enabled: boolean; observerAvailable: boolean; scheduled: boolean } }
   /** One watch changed (event routed / action applied). Page upserts by id. */
   | { t: "watch"; watch: WatchView; cursor?: number }
   | { t: "error"; error: string };

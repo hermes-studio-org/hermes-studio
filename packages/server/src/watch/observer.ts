@@ -47,6 +47,25 @@ export interface ObserverInput {
   brief: { title: string; state: string; summary?: string | null; progress?: string | null; targets: unknown };
   delta: { kind: string; summary: string; count: number };
   rules: Array<{ id: string; text: string }>;
+  /** v2 patrol context: goal/instruction, evidence the Sensor gathered, and the run id. */
+  goal?: string | null;
+  instruction?: string | null;
+  mode?: string;
+  evidence?: string;
+  runId?: string;
+  readApiHint?: string;
+}
+
+export interface PatrolResult {
+  verdict: ObserverVerdictKind;
+  decision: string;
+  summary: string;
+  reason?: string | null;
+  evidence?: string | null;
+  error?: string | null;
+  durationMs: number;
+  budgetUsed: number;
+  fallback?: boolean;
 }
 
 export type ObserverRunner = (input: ObserverInput, opts: { timeoutMs: number; signal: AbortSignal }) => Promise<unknown>;
@@ -57,6 +76,8 @@ export interface ObserverDeps {
   onVerdict?: (watchId: string, verdict: ObserverOutput) => void;
   runner?: ObserverRunner;
   enabled?: () => boolean;
+  /** Patrol runs by default; kept separate from the legacy reactive observer switch. */
+  patrolEnabled?: () => boolean;
   now?: () => number;
   budget?: Partial<ObserverBudget>;
   mergeMs?: number;
@@ -144,6 +165,132 @@ export class ObserverEngine {
 
   #enabled(): boolean {
     return this.#deps.enabled ? this.#deps.enabled() : true;
+  }
+
+  /** v2 Patroller: a scheduled read-only agent look for one watch, with the same budget/steps/
+   *  forbidden-action guardrails as the reactive observer. The caller routes the verdict through
+   *  WatchService so there is still exactly ONE voice. It NEVER wakes or notifies by itself. */
+  async patrol(
+    watch: WatchView,
+    evidence: string,
+    opts: { runId?: string; readApiHint?: string; deterministicSignal?: string | null } = {},
+  ): Promise<PatrolResult> {
+    const started = this.#now();
+    const base: PatrolResult = {
+      verdict: "quiet", decision: "quiet", summary: "quiet", evidence, error: null,
+      durationMs: 0, budgetUsed: 0, fallback: false,
+    };
+    if (!(this.#deps.patrolEnabled ? this.#deps.patrolEnabled() : this.#enabled()) || !this.#deps.runner) {
+      return { ...base, decision: "observer_disabled", error: "observer_error: observer disabled or no runner", fallback: true,
+        reason: "deterministic fallback", durationMs: 0 };
+    }
+    const st = this.#deps.store.getObserverState();
+    if (st.paused) {
+      const err = `observer_error: observer paused (${st.pausedReason ?? "paused"})`;
+      this.#recordLook({
+        id: `look_${randomUUID().slice(0, 10)}`, watchId: watch.id, at: started,
+        verdict: "quiet", decision: "quiet", summary: "", heldBack: "observer paused",
+        error: err, durationMs: 0, budgetUsed: 0,
+      });
+      return { ...base, decision: "observer_paused", error: err, fallback: true, reason: "deterministic fallback" };
+    }
+    const within = this.#withinBudget(started);
+    if (!within.ok) {
+      const err = `observer_error: ${within.why}`;
+      this.#recordLook({
+        id: `look_${randomUUID().slice(0, 10)}`, watchId: watch.id, at: started,
+        verdict: "quiet", decision: "quiet", summary: "", heldBack: evidence.slice(0, 500),
+        error: err, durationMs: 0, budgetUsed: 0,
+      });
+      return { ...base, decision: "budget_exhausted", error: err, fallback: true, reason: "deterministic fallback" };
+    }
+    const rules = this.#deps.store.listRules().filter((r) => r.enabled).map((r) => ({ id: r.id, text: r.text }));
+    const input: ObserverInput = {
+      watchId: watch.id,
+      mode: "patrol",
+      goal: watch.goal ?? null,
+      instruction: watch.instruction ?? null,
+      evidence,
+      runId: opts.runId,
+      readApiHint: opts.readApiHint,
+      brief: {
+        title: watch.title, state: watch.state, summary: watch.summary,
+        progress: watch.progress, targets: watch.targets,
+      },
+      delta: { kind: "patrol", summary: evidence.slice(0, 800), count: 1 },
+      rules,
+    };
+    const controller = new AbortController();
+    let raw: unknown;
+    let error: string | null = null;
+    this.#inFlight += 1;
+    try {
+      raw = await Promise.race([
+        this.#deps.runner(input, { timeoutMs: this.#budget.timeoutMs, signal: controller.signal }),
+        new Promise((_, reject) => {
+          const t = setTimeout(() => {
+            controller.abort();
+            reject(new Error("observer timeout"));
+          }, this.#budget.timeoutMs);
+          t.unref?.();
+        }),
+      ]);
+    } catch (e) {
+      error = `observer_error: ${String((e as Error)?.message ?? e)}`;
+    } finally {
+      this.#inFlight -= 1;
+    }
+    const durationMs = this.#now() - started;
+    let verdict = error ? null : validateObserverOutput(raw);
+    if (!error && raw) {
+      const bad = hasForbiddenAction(raw);
+      if (bad) { error = `observer_error: disallowed action blocked: ${bad}`; verdict = null; }
+    }
+    const rawSteps = Number((raw as { steps?: unknown } | null)?.steps ?? 0);
+    if (!error && verdict && rawSteps > this.#budget.maxStepsPerLook) {
+      error = `observer_error: step budget exceeded (${rawSteps} > ${this.#budget.maxStepsPerLook})`;
+      verdict = null;
+    }
+    if (!verdict) {
+      error = error ?? "observer_error: invalid output";
+      const det = opts.deterministicSignal === "attention" || opts.deterministicSignal === "terminal"
+        ? opts.deterministicSignal
+        : "quiet";
+      verdict = {
+        verdict: det === "quiet" ? "quiet" : "attention",
+        summary: det === "quiet" ? "" : (watch.summary || evidence.slice(0, 200) || "deterministic sensor signal"),
+        reason: "deterministic fallback",
+      };
+    }
+    const steps = Number.isFinite(rawSteps) && rawSteps > 0 ? rawSteps : 1;
+    const capped = Math.max(0, Math.min(steps, this.#budget.maxStepsPerLook));
+    // Record the look and apply the auto-pause counter, but do NOT route the verdict here: the
+    // runtime sends it through WatchService (single voice, no direct notify/send path).
+    const look: ObserverLookView = {
+      id: `look_${randomUUID().slice(0, 10)}`, watchId: watch.id, at: this.#now(),
+      verdict: error && raw ? "fallback" : verdict.verdict,
+      decision: verdict.verdict, summary: verdict.summary ?? "",
+      reason: verdict.reason ?? null, heldBack: verdict.heldBack ?? null,
+      error, durationMs, budgetUsed: capped,
+    };
+    this.#recordLook(look);
+    if (verdict.verdict === "attention" || verdict.verdict === "terminal") {
+      const raised = st.raisedWithoutInteraction + 1;
+      if (raised >= 3) {
+        this.#deps.store.saveObserverState({
+          paused: true, pausedReason: "连续 3 条主动提醒没有收到反馈，已自动暂停", pausedAt: this.#now(),
+          raisedWithoutInteraction: raised,
+        });
+        this.#deps.log?.("[watch] observer auto-paused after 3 raised items without feedback");
+      } else {
+        this.#deps.store.saveObserverState({ raisedWithoutInteraction: raised });
+      }
+    }
+    return {
+      verdict: verdict.verdict, decision: error ? "fallback" : verdict.verdict,
+      summary: verdict.summary ?? "", reason: verdict.reason ?? null,
+      evidence, error, durationMs, budgetUsed: capped, fallback: Boolean(error),
+    };
   }
 
   #withinBudget(now: number): { ok: boolean; why?: string } {

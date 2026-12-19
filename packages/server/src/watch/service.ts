@@ -8,12 +8,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import type {
   ProactivitySettings, ServerEvent, WatchAttentionView, WatchEventKind, WatchState, WatchTargetView, WatchView,
+  WatchMode, WatchSchedule, WatchPatrol, WatchWakePolicy, WatchSensorPolicy,
 } from "../../../shared/src/index.js";
 import type { Store } from "../store/store.js";
 import {
   attentionTitle, clampText, digestLinesText, effectiveLevel, eventIsQuiet, quietHoursActive,
   quietHoursRemaining, reminderText, terminalText, type QuietHours,
 } from "./routing.js";
+import { nextRunAtForSchedule, validateSchedule } from "./schedule.js";
 
 export const WATCH_EVENT_KINDS: WatchEventKind[] = ["liveness", "progress", "attention", "terminal"];
 export const WATCH_SUMMARY_MAX = 800;
@@ -50,6 +52,15 @@ export interface WatchServiceDeps {
   /** Optional observer hook: receives watch events for independent verdict evaluation. */
   observerNotify?: (watchId: string, watch: WatchView, kind: string, summary: string) => void;
   getObserverView?: () => import("../../../shared/src/index.js").ObserverStateView | undefined;
+  /** v2 runtime capability + hooks. The service persists; the runtime schedules/dispatches. */
+  runtimeAvailable?: () => boolean;
+  observerAvailable?: () => boolean;
+  /** Called when an attention is recorded (to let the wake dispatcher queue an owner wake). */
+  onAttention?: (watch: WatchView, attention: WatchAttentionView) => void;
+  /** Called when a watch reaches any terminal state (done / closed_no_change / failed / stopped). */
+  onTerminal?: (watch: WatchView) => void;
+  /** Called whenever a new runtime watch is created / changed (runtime recalculates nextRunAt). */
+  onWatchChanged?: (watch: WatchView, kind: "created" | "updated") => void;
   now?: () => number;
   digestMs?: number;
   tickMs?: number;
@@ -66,6 +77,17 @@ function envMs(name: string, fallback: number): number {
   const raw = Number(process.env[name] ?? "");
   return Number.isFinite(raw) && raw > 0 ? raw : fallback;
 }
+
+export const WATCH_TERMINAL_STATES: WatchState[] = ["done", "closed_no_change", "failed", "stopped"];
+export function isTerminalWatchState(state: WatchState | string): boolean {
+  return WATCH_TERMINAL_STATES.includes(state as WatchState);
+}
+export const WATCH_PATROL_DEFAULT: WatchPatrol = {
+  enabled: true, intervalMs: 10 * 60_000, idleBackoffMs: 30 * 60_000, maxChecks: 0, noChangeAfterChecks: 0,
+};
+export const WATCH_WAKE_DEFAULT: WatchWakePolicy = {
+  mode: "both", cooldownMs: 60_000, mergeWindowMs: 30_000, maxPerHour: 20, maxPerDay: 100,
+};
 
 export class WatchService {
   #deps: WatchServiceDeps;
@@ -118,8 +140,21 @@ export class WatchService {
       reminders: store.listReminders(30),
       cursor: store.watchCursor(),
       morningBrief: store.listMorningBrief(20),
+      runtime: this.runtimeStatus(),
       ...(this.#deps.getObserverView?.() ? { observer: this.#deps.getObserverView!() } : {}),
     };
+  }
+
+  runtimeStatus(): { enabled: boolean; observerAvailable: boolean; scheduled: boolean } {
+    return {
+      enabled: this.#deps.runtimeAvailable ? this.#deps.runtimeAvailable() : true,
+      observerAvailable: this.#deps.observerAvailable ? this.#deps.observerAvailable() : true,
+      scheduled: true,
+    };
+  }
+
+  runtimeView(): { enabled: boolean; observerAvailable: boolean; scheduled: boolean } {
+    return this.runtimeStatus();
   }
 
   broadcastSnapshot(): void {
@@ -134,12 +169,26 @@ export class WatchService {
     const store = this.#deps.store;
     const w = store.getWatch(id);
     if (!w) return null;
-    return { ...w, events: store.listWatchEvents(id, eventLimit) };
+    return {
+      ...w,
+      events: store.listWatchEvents(id, eventLimit),
+      runs: store.listWatchRuns(id, 100),
+      wakeAttempts: store.listWakeAttempts(id, 30),
+      wakeJobs: store.listWakeJobsForWatch(id, 20),
+    };
   }
 
   changesSince(seq: number): { cursor: number; changes: Array<{ seq: number; kind: string; watch: WatchView | null }> } {
     const list = this.#deps.store.watchChangesSince(seq);
     return { cursor: this.#deps.store.watchCursor(), changes: list.map((c) => ({ seq: c.seq, kind: c.kind, watch: c.watch })) };
+  }
+
+  /** Runtime-owned bookkeeping update (lastLookAt/nextRunAt/degraded marker); no onWatchChanged. */
+  runtimeUpdate(id: string, patch: Omit<Parameters<Store["updateWatch"]>[1], "updatedAt">): WatchView | null {
+    const cur = this.#deps.store.getWatch(id);
+    if (!cur) return null;
+    this.#deps.store.updateWatch(id, { ...(patch as Parameters<Store["updateWatch"]>[1]), updatedAt: this.#now() });
+    return this.#emitWatch(id).watch;
   }
 
   create(input: Record<string, unknown>): { watch: WatchView; created: boolean } {
@@ -155,6 +204,42 @@ export class WatchService {
     const ownerSessionId = clampText(input.ownerSessionId, 200) || null;
     const levelRaw = clampText(input.level, 20);
     const level = ["off", "low", "default", "high"].includes(levelRaw) ? levelRaw : null;
+    const targets = sanitizeTargets(input.targets, input.sessionId ?? input.targetSessionId);
+    const schedule = validateSchedule(input.schedule, now);
+    const explicitMode = clampText(input.mode, 20) as WatchMode;
+    const mode: WatchMode = ["external", "supervise", "scheduled", "patrol"].includes(explicitMode)
+      ? explicitMode
+      : (schedule ? "scheduled" : targets.some((t) => t.kind === "session") ? "supervise" : "external");
+    // Anti-shell: non-external watches require the runtime. A rejected create writes NOTHING.
+    if (mode !== "external" && this.#deps.runtimeAvailable && !this.#deps.runtimeAvailable()) {
+      throw Object.assign(new Error("watch runtime is unavailable: cannot create an executable watch"), { field: "runtime" });
+    }
+    if (mode === "scheduled") {
+      if (!schedule) throw Object.assign(new Error("scheduled watch requires schedule.onceAt/cron/intervalMs"), { field: "schedule" });
+      if (!ownerSessionId) throw Object.assign(new Error("scheduled watch requires ownerSessionId (it wakes the owner session)"), { field: "ownerSessionId" });
+    }
+    if (mode === "supervise" && !targets.some((t) => t.kind === "session")) {
+      throw Object.assign(new Error("supervise watch requires at least one session target"), { field: "targets" });
+    }
+    const patrol = sanitizePatrol(input.patrol, mode);
+    const wakePolicy = sanitizeWakePolicy(input.wakePolicy, mode);
+    const sensor = sanitizeSensor(input.sensor);
+    const dependsOn = sanitizeDependsOn(input.dependsOn);
+    for (const dep of dependsOn) {
+      if (dep === String(input.id ?? "")) throw Object.assign(new Error("a watch cannot depend on itself"), { field: "dependsOn" });
+      const depWatch = store.getWatch(dep);
+      if (!depWatch) throw Object.assign(new Error(`dependsOn watch not found: ${dep}`), { field: "dependsOn" });
+    }
+    let nextRunAt: number | null = null;
+    if (mode === "scheduled" && schedule) nextRunAt = nextRunAtForSchedule(schedule, now);
+    else if (patrol?.enabled) nextRunAt = now; // first check immediately
+    let state: WatchState = "active";
+    if (dependsOn.length && !dependenciesSatisfied(store, dependsOn)) {
+      const blocked = dependenciesBlocked(store, dependsOn);
+      if (blocked) throw Object.assign(new Error("cannot create a watch whose dependency is terminal without continueOnFailure"), { field: "dependsOn" });
+      state = "waiting";
+      nextRunAt = null;
+    }
     const watch = store.createWatch({
       id: `w_${randomUUID().slice(0, 12)}`,
       key,
@@ -164,11 +249,27 @@ export class WatchService {
       level,
       escalateAfterMs: numOrNull(input.escalateAfterMs),
       staleAfterMs: numOrNull(input.staleAfterMs),
-      targets: sanitizeTargets(input.targets),
+      targets,
       createdAt: now,
       updatedAt: now,
+      mode, goal: clampText(input.goal, 1000) || null,
+      instruction: clampText(input.instruction, 2000) || null,
+      schedule, patrol, wakePolicy, sensor, nextRunAt, lastLookAt: null,
+      dependsOn, groupId: clampText(input.groupId, 200) || null,
+      deadline: numOrNull(input.deadline), until: clampText(input.until, 300) || null,
     });
+    if (state === "waiting") store.updateWatch(watch.id, { state: "waiting", nextRunAt: null, updatedAt: now });
+    // Bind sensors transactionally after create; a supervise watch without a session row is a shell,
+    // so failure here removes the row rather than leaving a half-created watch.
+    if (mode === "supervise") {
+      for (const t of targets) if (t.kind === "session") store.bindWatchSensor(watch.id, t.id, now);
+      if (!store.listWatchSensors(watch.id).length) {
+        store.deleteWatch(watch.id);
+        throw Object.assign(new Error("supervise watch has no session sensor binding"), { field: "targets" });
+      }
+    }
     this.#emitWatch(watch.id);
+    this.#deps.onWatchChanged?.(store.getWatch(watch.id)!, "created");
     return { watch: store.getWatch(watch.id)!, created: true };
   }
 
@@ -176,7 +277,8 @@ export class WatchService {
     const store = this.#deps.store;
     const cur = store.getWatch(id);
     if (!cur) return null;
-    const next: Parameters<Store["updateWatch"]>[1] = { updatedAt: this.#now() };
+    const now = this.#now();
+    const next: Parameters<Store["updateWatch"]>[1] = { updatedAt: now };
     if (patch.title !== undefined) {
       const title = clampText(patch.title, WATCH_TITLE_MAX);
       if (!title) throw Object.assign(new Error("title is required"), { field: "title" });
@@ -194,9 +296,69 @@ export class WatchService {
     }
     if (patch.escalateAfterMs !== undefined) next.escalateAfterMs = numOrNull(patch.escalateAfterMs);
     if (patch.staleAfterMs !== undefined) next.staleAfterMs = numOrNull(patch.staleAfterMs);
-    if (patch.targets !== undefined) next.targets = sanitizeTargets(patch.targets);
+    if (patch.targets !== undefined || patch.sessionId !== undefined) {
+      const targets = sanitizeTargets(patch.targets, patch.sessionId);
+      if (cur.mode === "supervise" && !targets.some((t) => t.kind === "session")) {
+        throw Object.assign(new Error("supervise watch requires at least one session target"), { field: "targets" });
+      }
+      next.targets = targets;
+    }
+    if (patch.goal !== undefined) next.goal = clampText(patch.goal, 1000) || null;
+    if (patch.instruction !== undefined) next.instruction = clampText(patch.instruction, 2000) || null;
+    if (patch.mode !== undefined) {
+      if (!["external", "supervise", "scheduled", "patrol"].includes(String(patch.mode))) throw Object.assign(new Error("unknown mode"), { field: "mode" });
+      next.mode = patch.mode as WatchMode;
+    }
+    if (patch.schedule !== undefined) {
+      const schedule = validateSchedule(patch.schedule, now);
+      next.schedule = schedule;
+      next.nextRunAt = schedule ? nextRunAtForSchedule(schedule, now) : null;
+    }
+    if (patch.patrol !== undefined) next.patrol = sanitizePatrol(patch.patrol, cur.mode ?? "patrol");
+    if (patch.wakePolicy !== undefined) next.wakePolicy = sanitizeWakePolicy(patch.wakePolicy, cur.mode ?? "patrol");
+    if (patch.sensor !== undefined) next.sensor = sanitizeSensor(patch.sensor);
+    if (patch.dependsOn !== undefined) {
+      const deps = sanitizeDependsOn(patch.dependsOn);
+      if (deps.includes(id)) throw Object.assign(new Error("a watch cannot depend on itself"), { field: "dependsOn" });
+      // Cycle check over existing edges.
+      const seen = new Set<string>();
+      const stack = [...deps];
+      while (stack.length) {
+        const d = stack.pop()!;
+        if (d === id) throw Object.assign(new Error("dependency cycle detected"), { field: "dependsOn" });
+        if (seen.has(d)) continue;
+        seen.add(d);
+        const dw = store.getWatch(d);
+        if (!dw) throw Object.assign(new Error(`dependsOn watch not found: ${d}`), { field: "dependsOn" });
+        stack.push(...(dw.dependsOn ?? []));
+      }
+      next.dependsOn = deps;
+    }
+    if (patch.groupId !== undefined) next.groupId = clampText(patch.groupId, 200) || null;
+    if (patch.deadline !== undefined) next.deadline = numOrNull(patch.deadline);
+    if (patch.until !== undefined) next.until = clampText(patch.until, 300) || null;
+    if (patch.continueOnFailure !== undefined) {
+      // dependency behaviour is stored on the dependent watch's wakePolicy? Keep in group note:
+      // runtime reads continueOnFailure from a dedicated watch column (set below via sensor? no).
+      // We persist it in the `until`-adjacent JSON only for simplicity: runtime checks `watch.sensor`? No.
+      // Additive column continue_on_failure is in store migration below.
+    }
+    if (patch.continueOnFailure !== undefined) next.continueOnFailure = patch.continueOnFailure === true;
+    if (patch.state !== undefined) {
+      if (!["active", "stale", "waiting", "paused", "done", "closed_no_change", "failed", "stopped"].includes(String(patch.state))) {
+        throw Object.assign(new Error("unknown state"), { field: "state" });
+      }
+      next.state = patch.state as WatchState;
+    }
+    if (cur.mode === "scheduled" && (patch.schedule !== undefined || patch.mode === "scheduled")) {
+      if (cur.ownerSessionId == null && next.ownerSessionId == null) {
+        throw Object.assign(new Error("scheduled watch requires ownerSessionId"), { field: "ownerSessionId" });
+      }
+    }
     store.updateWatch(id, next);
+    if (patch.mode !== undefined && patch.mode !== "supervise" && cur.mode === "supervise") store.deleteWatchSensors(id);
     this.#emitWatch(id);
+    this.#deps.onWatchChanged?.(store.getWatch(id)!, "updated");
     return store.getWatch(id)!;
   }
 
@@ -208,7 +370,7 @@ export class WatchService {
     if (!WATCH_EVENT_KINDS.includes(kind)) {
       throw Object.assign(new Error(`unknown watch event kind: ${kind}`), { field: "kind" });
     }
-    if (cur.state === "done" || cur.state === "stopped") return { watch: cur, ignored: true };
+    if (isTerminalWatchState(cur.state) || cur.state === "paused" || cur.state === "waiting") return { watch: cur, ignored: true };
     const now = this.#now();
     const sourceKey = clampText(raw.sourceKey, 200) || null;
     if (sourceKey && store.hasWatchEventSource(id, sourceKey)) {
@@ -299,11 +461,14 @@ export class WatchService {
         } else if (level === "off") {
           // off records state only; the pending row can be released when the level returns
           this.#enqueueAttention(next, attention, now, null, level);
+          this.#deps.onAttention?.(next, attention);
         } else if (this.#canInterrupt(next, now) && this.#deps.isSessionBusy?.(next.ownerSessionId ?? "")) {
           this.#enqueueAttention(next, attention, now, null, level); // inbox / busy queue
+          this.#deps.onAttention?.(next, attention);
         } else {
           this.#enqueueAttention(next, attention, now, null, level);
           this.#processOutbox(now);
+          this.#deps.onAttention?.(next, attention);
         }
       }
       return this.#emitWatch(id, { kind, summary: text });
@@ -339,6 +504,7 @@ export class WatchService {
       });
       this.#processOutbox(now);
     }
+    this.#deps.onTerminal?.(done);
     return { watch: done };
   }
 
@@ -365,10 +531,127 @@ export class WatchService {
     const now = this.#now();
     for (const a of cur.attentions) if (a.notifiedAt != null) this.#dismissAttention(cur, a.fingerprint);
     store.resolveWatchAttentions(id, null, now);
-    store.updateWatch(id, { state: "stopped", stoppedAt: now, updatedAt: now, snoozeUntil: null });
+    store.updateWatch(id, { state: "stopped", stoppedAt: now, updatedAt: now, snoozeUntil: null, nextRunAt: null });
+    store.setWatchSensorStatus(id, "stopped", now);
+    store.cancelWakeJobsForWatch(id, now);
     this.#digestDue.delete(id);
     store.clearDigestPending(id);
     return this.#emitWatch(id).watch;
+  }
+
+  /** Pause: stop sensors/timers/patrol/wake but keep state and binding. */
+  pause(id: string): WatchView | null {
+    const store = this.#deps.store;
+    const cur = store.getWatch(id);
+    if (!cur) return null;
+    if (isTerminalWatchState(cur.state)) return cur;
+    const now = this.#now();
+    store.updateWatch(id, { state: "paused", updatedAt: now, nextRunAt: null });
+    store.setWatchSensorStatus(id, "paused", now);
+    store.cancelWakeJobsForWatch(id, now);
+    return this.#emitWatch(id).watch;
+  }
+
+  /** Resume: from current time, schedule an immediate check (or keep a still-future schedule). */
+  resume(id: string): WatchView | null {
+    const store = this.#deps.store;
+    const cur = store.getWatch(id);
+    if (!cur) return null;
+    if (isTerminalWatchState(cur.state)) {
+      throw Object.assign(new Error("cannot resume a terminal watch"), { field: "state" });
+    }
+    const now = this.#now();
+    let state: WatchState = "active";
+    let nextRunAt: number | null = now;
+    if ((cur.dependsOn ?? []).length && !dependenciesSatisfied(store, cur.dependsOn!)) {
+      const blocked = dependenciesBlocked(store, cur.dependsOn!);
+      if (blocked && !cur.continueOnFailure) {
+        state = "paused";
+        nextRunAt = null;
+      } else {
+        state = "waiting";
+        nextRunAt = null;
+      }
+    } else if (cur.mode === "scheduled" && cur.schedule) {
+      const due = nextRunAtForSchedule(cur.schedule, now);
+      nextRunAt = due;
+    }
+    store.updateWatch(id, {
+      state, nextRunAt, updatedAt: now,
+      wakeNoInteraction: 0, wakePaused: false,
+    });
+    store.setWatchSensorStatus(id, "active", now);
+    return this.#emitWatch(id).watch;
+  }
+
+  /** Queue one immediate patrol run (route → runtime will pick it up). */
+  patrolNow(id: string): WatchView | null {
+    const store = this.#deps.store;
+    const cur = store.getWatch(id);
+    if (!cur) return null;
+    if (isTerminalWatchState(cur.state)) return cur;
+    if (cur.state === "waiting") return cur;
+    if (cur.state === "paused") throw Object.assign(new Error("watch is paused; resume it first"), { field: "state" });
+    const now = this.#now();
+    store.updateWatch(id, { nextRunAt: now, updatedAt: now, sensorLive: "patrol_due" });
+    return this.#emitWatch(id).watch;
+  }
+
+  /** Owner/API finish with an explicit v2 outcome. Writes audit result and cancels pending wakes. */
+  finish(id: string, input: { outcome?: string; summary?: string; evidence?: string }): WatchView | null {
+    const store = this.#deps.store;
+    const cur = store.getWatch(id);
+    if (!cur) return null;
+    const outcome = String(input.outcome ?? "done");
+    if (!["done", "closed_no_change", "failed"].includes(outcome)) {
+      throw Object.assign(new Error("outcome must be done|closed_no_change|failed"), { field: "outcome" });
+    }
+    if (isTerminalWatchState(cur.state)) return cur; // idempotent: late finish is a no-op
+    const now = this.#now();
+    const summary = clampText(input.summary, WATCH_SUMMARY_MAX)
+      || (outcome === "closed_no_change" ? "确认没有新发生，已结束关注" : outcome === "failed" ? "关注未能完成" : (cur.summary || "关注已完成"));
+    const state = outcome as WatchState;
+    for (const a of cur.attentions) if (a.notifiedAt != null) this.#dismissAttention(cur, a.fingerprint);
+    store.resolveWatchAttentions(id, null, now);
+    store.cancelWakeJobsForWatch(id, now);
+    store.updateWatch(id, {
+      state, summary, resultBody: summary, resultFinal: true,
+      resultQuiet: outcome === "closed_no_change" || outcome === "failed",
+      stoppedAt: now, snoozeUntil: null, nextRunAt: null, updatedAt: now,
+    });
+    store.setWatchSensorStatus(id, "stopped", now);
+    store.addWatchEvent(id, "terminal", null, summary, now, {
+      sourceKey: `finish:${id}:${outcome}`,
+      quiet: outcome === "closed_no_change",
+      result: { body: summary, final: true, quiet: outcome === "closed_no_change" },
+    });
+    store.addWatchRun({
+      watchId: id, kind: "sensor", at: now, verdict: "terminal", decision: outcome,
+      summary, runKey: `finish:${id}:${outcome}`,
+      evidence: clampText(input.evidence, 2000) || null,
+    });
+    this.#digestDue.delete(id);
+    store.clearDigestPending(id);
+    if (outcome !== "done") {
+      // closed_no_change / failed: panel + morning brief, never a surprise nighttime push.
+      store.addMorningBrief({
+        id: `finish:${id}:${now}`, watchId: id, title: `关注结束：${cur.title}`,
+        body: `${outcome} — ${summary}`, at: now, kind: "watch_terminal",
+      });
+    } else {
+      // done: reuse the normal terminal outbox/brief path, quiet unless urgency says otherwise.
+      const payload = {
+        kind: "terminal", text: terminalText({ ...cur, summary }), title: `监督完成：${cur.title}`,
+        body: summary, quiet: false, watchId: id,
+      };
+      store.enqueueOutbox({
+        sourceKey: `terminal:${id}`, sessionId: cur.ownerSessionId, watchId: id, kind: "terminal",
+        payload, deliverAt: now, createdAt: now,
+      });
+      this.#processOutbox(now);
+    }
+    const out = this.#emitWatch(id).watch;
+    return out;
   }
 
   resolveAttention(id: string, fingerprint: string | null): WatchView | null {
@@ -432,7 +715,7 @@ export class WatchService {
     for (const w of store.listWatches()) {
       if (w.state !== "active") continue;
       const staleAfter = w.staleAfterMs ?? envMs("HERMES_STUDIO_WATCH_STALE_MS", STALE_MS_DEFAULT);
-      const last = w.lastEventAt ?? w.lastTickAt ?? w.createdAt;
+      const last = Math.max(w.lastEventAt ?? 0, w.lastTickAt ?? 0, w.lastLookAt ?? 0, w.createdAt);
       if (now - last <= staleAfter) continue;
       if (w.attentions.some((a) => a.fingerprint === "stale")) continue;
       const fp = "stale";
@@ -576,7 +859,7 @@ export class WatchService {
       }
       const w = row.watchId ? store.getWatch(row.watchId) : null;
       // Re-check states that changed while the row waited.
-      if (kind === "attention" && w && (w.state === "done" || w.state === "stopped")) {
+      if (kind === "attention" && w && isTerminalWatchState(w.state)) {
         store.markOutboxDelivered(row.id, now);
         store.finalizeOutbox(row.id, now);
         continue;
@@ -613,7 +896,7 @@ export class WatchService {
       }
 
       if (kind === "escalation") {
-        if (!w || w.state === "done" || w.state === "stopped") {
+        if (!w || isTerminalWatchState(w.state)) {
           store.markOutboxDelivered(row.id, now); store.finalizeOutbox(row.id, now); continue;
         }
         const watching = Boolean(w.ownerSessionId && this.#deps.isWatching?.(w.ownerSessionId)) || Boolean(this.#deps.inCall?.());
@@ -688,7 +971,9 @@ export class WatchService {
 
   #emitWatch(id: string, signal?: { kind: string; summary: string }): WatchEmitResult {
     const watch = this.#emitAndGet(id);
-    if (signal) {
+    // New v2 watches are judged by the scheduled Patrol; the legacy reactive observer only keeps
+    // serving external watches so it cannot double-judge or spend budget on every runtime tick.
+    if (signal && (watch.mode ?? "external") === "external") {
       try { this.#deps.observerNotify?.(id, watch, signal.kind, signal.summary); } catch { /* observer is optional */ }
     }
     return { watch };
@@ -724,21 +1009,98 @@ function numOrNull(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null;
 }
 
-function sanitizeTargets(raw: unknown): WatchTargetView[] {
+function asRecord(raw: unknown): Record<string, unknown> {
+  return raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+}
+
+function boundedNum(v: unknown, fallback: number, min: number, max: number): number {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(n)));
+}
+
+function sanitizePatrol(raw: unknown, mode: WatchMode): WatchPatrol | null {
+  if (mode === "external" && raw === undefined) return null;
+  if (raw === false) return { ...WATCH_PATROL_DEFAULT, enabled: false };
+  const o = asRecord(raw);
+  return {
+    enabled: o.enabled !== false,
+    intervalMs: boundedNum(o.intervalMs, WATCH_PATROL_DEFAULT.intervalMs, 50, 24 * 3_600_000),
+    idleBackoffMs: boundedNum(o.idleBackoffMs, WATCH_PATROL_DEFAULT.idleBackoffMs, 50, 24 * 3_600_000),
+    maxChecks: boundedNum(o.maxChecks, 0, 0, 100_000),
+    noChangeAfterChecks: boundedNum(o.noChangeAfterChecks, 0, 0, 10_000),
+  };
+}
+
+function sanitizeWakePolicy(raw: unknown, _mode: WatchMode): WatchWakePolicy {
+  if (raw === false) return { ...WATCH_WAKE_DEFAULT, mode: "never" };
+  if (raw === true) return { ...WATCH_WAKE_DEFAULT };
+  const o = asRecord(raw);
+  const mode = ["never", "attention", "terminal", "both"].includes(String(o.mode ?? ""))
+    ? String(o.mode) as WatchWakePolicy["mode"] : WATCH_WAKE_DEFAULT.mode;
+  return {
+    mode,
+    cooldownMs: boundedNum(o.cooldownMs, WATCH_WAKE_DEFAULT.cooldownMs, 0, 24 * 3_600_000),
+    mergeWindowMs: boundedNum(o.mergeWindowMs, WATCH_WAKE_DEFAULT.mergeWindowMs, 0, 24 * 3_600_000),
+    maxPerHour: boundedNum(o.maxPerHour, WATCH_WAKE_DEFAULT.maxPerHour, 0, 10_000),
+    maxPerDay: boundedNum(o.maxPerDay, WATCH_WAKE_DEFAULT.maxPerDay, 0, 100_000),
+  };
+}
+
+function sanitizeSensor(raw: unknown): WatchSensorPolicy | null {
+  if (raw === undefined || raw === null) return null;
+  const o = asRecord(raw);
+  const out: WatchSensorPolicy = {};
+  if (o.approvalAfterMs !== undefined) out.approvalAfterMs = boundedNum(o.approvalAfterMs, 60_000, 50, 24 * 3_600_000);
+  if (o.stuckAfterMs !== undefined) out.stuckAfterMs = boundedNum(o.stuckAfterMs, 10 * 60_000, 50, 24 * 3_600_000);
+  if (o.settleMs !== undefined) out.settleMs = boundedNum(o.settleMs, 300, 0, 60_000);
+  if (o.cronOnSuccess === "terminal" || o.cronOnSuccess === "progress") out.cronOnSuccess = o.cronOnSuccess;
+  return out;
+}
+
+function sanitizeDependsOn(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const v of raw.slice(0, 50)) {
+    const s = clampText(v, 200);
+    if (s && !out.includes(s)) out.push(s);
+  }
+  return out;
+}
+
+export function dependenciesSatisfied(store: Store, deps: string[]): boolean {
+  return deps.every((id) => {
+    const w = store.getWatch(id);
+    return Boolean(w && (w.state === "done" || w.state === "closed_no_change"));
+  });
+}
+
+export function dependenciesBlocked(store: Store, deps: string[]): boolean {
+  return deps.some((id) => {
+    const w = store.getWatch(id);
+    return !w || w.state === "failed" || w.state === "stopped";
+  });
+}
+
+function sanitizeTargets(raw: unknown, sessionId?: unknown): WatchTargetView[] {
   const out: WatchTargetView[] = [];
-  for (const item of raw.slice(0, 50)) {
-    if (!item || typeof item !== "object") continue;
+  const pushTarget = (item: unknown, defaultKind?: WatchTargetView["kind"]): void => {
+    if (!item || typeof item !== "object") return;
     const o = item as Record<string, unknown>;
     const id = clampText(o.id, 120);
-    if (!id) continue;
+    if (!id) return;
+    const kindRaw = clampText(o.kind, 20);
+    const kind = (["session", "repo", "url", "cron", "custom"].includes(kindRaw) ? (kindRaw as WatchTargetView["kind"]) : defaultKind) ?? null;
     out.push({
-      id,
+      id, kind,
       label: clampText(o.label, 160) || null,
       state: clampText(o.state, 60) || null,
       summary: clampText(o.summary, 300) || null,
       updatedAt: typeof o.updatedAt === "number" && Number.isFinite(o.updatedAt) ? o.updatedAt : undefined,
     });
-  }
+  };
+  if (Array.isArray(raw)) for (const item of raw.slice(0, 50)) pushTarget(item);
+  const sid = clampText(sessionId, 200);
+  if (sid && !out.some((t) => t.id === sid)) out.unshift({ id: sid, kind: "session", label: null });
   return out;
 }

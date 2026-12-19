@@ -629,6 +629,24 @@ const agent = () => ({
       text = arg;
     }
 
+    // v0.61.0 Watch Patrol mock: a real read-only observer session receives the Sensor evidence JSON
+    // (recent conversation/tool/output deltas) and returns a structured verdict. QA drives verdicts
+    // with a marker carried inside target-session output: [[patrol:progress:...]] etc.
+    if (/"mode"\s*:\s*"patrol"/.test(text)) {
+      const m = /\[\[patrol:(quiet|progress|attention|terminal)(?::([^\]]+))?\]\]/.exec(text);
+      const verdict = m?.[1] || "quiet";
+      const summary = m?.[2]?.trim() || (verdict === "quiet" ? "no material change" : `mock patrol ${verdict}`);
+      const out = JSON.stringify({
+        verdict, summary, evidence: "mock read-only patrol; sensor evidence inspected",
+        actions: [], reason: "mock patrol", heldBack: "", steps: 1,
+      });
+      await send(agent._conn, sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: out },
+      });
+      return { stopReason: "end_turn" };
+    }
+
     // QA: report the SHAPE of what arrived, not just its text. A client may attach STRUCTURED
     // blocks — the cockpit hands a resumed agent the session's plan as an ACP `resource` — and the
     // difference between "the operator typed this" and "the client attached this" is exactly what a

@@ -4825,3 +4825,36 @@ html:has(.call-mode)::-webkit-scrollbar { display: none; }
 .act-result { border-left: 3px solid var(--accent-dim); padding: 4px 8px; margin: 6px 0; }
 .act-tag.danger, .act-observer-head .danger { color: #e5534b; border-color: #e5534b; }
 .act-meta.act-dim, .act-dim { opacity: 0.7; }
+
+/* Session watch panel (v0.61.0): per-session proactive watches, created/driven in the chat head */
+.watch-chip-wrap { position: relative; display: inline-flex; }
+.watch-chip { white-space: nowrap; }
+.watch-chip.has-attn { border-color: #e5534b; color: #e5534b; }
+.watch-panel {
+  position: absolute; top: calc(100% + 6px); left: 0; z-index: 60;
+  width: min(520px, calc(100vw - 24px)); max-height: min(70vh, 640px); overflow: auto;
+  background: var(--bg-panel); border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(0,0,0,.28); padding: 10px; display: flex; flex-direction: column; gap: 8px;
+  font-size: 12.5px;
+}
+.watch-panel-head { display: flex; align-items: center; gap: 6px; }
+.watch-panel-head strong { font-size: 13px; }
+.watch-panel-sub { color: var(--text-dim, #888); font-size: 11.5px; }
+.watch-panel-spacer { flex: 1 1 auto; }
+.watch-form, .watch-form-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.watch-form { flex-direction: column; align-items: stretch; border: 1px solid var(--line); border-radius: 8px; padding: 8px; background: var(--bg, transparent); }
+.watch-form .act-input { min-width: 0; }
+.watch-form-row > .act-input { flex: 1 1 150px; }
+.watch-num { max-width: 80px; }
+.watch-panel-list { display: flex; flex-direction: column; gap: 8px; }
+.watch-item { border: 1px solid var(--line); border-radius: 8px; padding: 8px; display: flex; flex-direction: column; gap: 5px; }
+.watch-item-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.watch-item-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60%; }
+.watch-attn-list { list-style: none; margin: 2px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.watch-attn-list li { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; }
+.watch-attn-text { flex: 1 1 160px; }
+.watch-item-acts { display: flex; flex-wrap: wrap; gap: 5px; }
+.watch-detail { border-top: 1px solid var(--line); padding-top: 8px; display: flex; flex-direction: column; gap: 5px; }
+@media (max-width: 720px) {
+  .watch-panel { left: auto; right: -42px; width: calc(100vw - 16px); }
+}
