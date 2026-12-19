@@ -955,8 +955,8 @@ if (cmd === "capabilities") {
           body?.steered
             ? "the target was BUSY: your message was steered INTO its running turn (Hermes steer — nothing was cancelled, no new turn was started); the answer will include it."
             : null,
-          body?.reply_on_done
-            ? "reply-on-done: this call returned as soon as the target's turn STARTED. The cockpit now posts a 【完成回推】 only when the WHOLE dispatch chain goes idle (not merely when one turn ends) — a delegation that spawns subagents reports when they finish, not the 29-second 'i dispatched them' turn. The notice carries the target id and wall-clock duration, NOT the answer body; read that with `session messages <target>`. Track/regret it with `session replies list` / `session replies cancel <id>`."
+          wantReply && body?.reply_on_done
+            ? "reply-on-done: this call returned as soon as the target's turn STARTED. The cockpit now posts a 【完成回推】 only when the WHOLE dispatch chain goes idle (not merely when one turn ends) — a delegation that spawns subagents reports when they finish, not the 29-second 'i dispatched them' turn. The notice carries the target id and wall-clock duration, NOT the answer body; read that with `session messages <target>`. Track/regret it with `session replies list` / `session replies cancel <id>`. Do NOT poll or repeatedly check the target session: the completion notice is posted back into THIS session automatically and wakes you, so end your turn right after sending."
             : "delivered means the target agent received it and started a turn — it does NOT mean it read or agreed. Only the operator sees the reply.",
         ].filter(Boolean).join(" "),
       },
