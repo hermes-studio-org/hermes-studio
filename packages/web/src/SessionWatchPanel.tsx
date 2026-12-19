@@ -213,7 +213,7 @@ export function SessionWatchPanel({ sessionId, onClose }: { sessionId: string; o
       ) : null}
       <div className="watch-panel-list" data-watch-list>
         {sorted.length ? sorted.map((w) => (
-          <div key={w.id} className="watch-item" data-session-watch={w.id} data-watch-state={w.state} data-watch-mode={w.mode ?? "external"}>
+          <div key={w.id} className="watch-item" data-session-watch={w.id} data-watch-state={w.state} data-watch-phase={w.state} data-watch-mode={w.mode ?? "external"}>
             <div className="watch-item-head">
               <span className={`act-dot ${w.state}`} aria-hidden />
               <strong className="watch-item-title">{w.title}</strong>
@@ -225,10 +225,10 @@ export function SessionWatchPanel({ sessionId, onClose }: { sessionId: string; o
             </div>
             <div className="act-meta" data-watch-summary>{w.progress || w.summary || w.goal || "（暂无进展）"}</div>
             <div className="act-meta act-dim">
-              {w.mode === "scheduled" && w.nextRunAt ? `下次到点 ${when(w.nextRunAt)}` : ""}
-              {w.mode !== "scheduled" && w.patrol?.enabled ? ` · 巡检 ${Math.round(w.patrol.intervalMs / 60_000)} 分钟/次 · 下次 ${when(w.nextRunAt)}` : ""}
+              {w.mode === "scheduled" && w.nextRunAt ? <span data-watch-next-run={w.nextRunAt} data-watch-next-kind="wake">下次唤醒 {when(w.nextRunAt)}</span> : ""}
+              {w.mode !== "scheduled" && w.patrol?.enabled ? <span data-watch-next-run={w.nextRunAt ?? ""} data-watch-next-kind="patrol"> · 巡检 {Math.round(w.patrol.intervalMs / 60_000)} 分钟/次 · 下次巡检 {when(w.nextRunAt)}</span> : ""}
               {w.lastLookAt ? ` · 上次巡检 ${ago(w.lastLookAt)}` : ""}
-              {w.wakePolicy ? ` · 唤醒=${w.wakePolicy.mode}` : ""}
+              {w.wakePolicy ? <span data-watch-wake-policy={w.wakePolicy.mode}> · 唤醒={w.wakePolicy.mode} · 预算 {w.wakePolicy.maxPerHour}/时 {w.wakePolicy.maxPerDay}/日</span> : ""}
               {w.wakePaused ? " · 主动唤醒已暂停（连续无互动）" : ""}
               {` · 更新 ${ago(w.updatedAt)}`}
             </div>
@@ -310,7 +310,8 @@ export function SessionWatchPanel({ sessionId, onClose }: { sessionId: string; o
           </div>
           <div className="act-meta act-dim">
             {detail.goal ? `目标：${detail.goal} · ` : ""}
-            owner {detail.ownerSessionId ?? "无"} · 下次 {when(detail.nextRunAt)} · 唤醒计数 {detail.wakeNoInteraction ?? 0}
+            owner {detail.ownerSessionId ?? "无"} · phase {detail.state} · 下次 {when(detail.nextRunAt)} · 唤醒计数 {detail.wakeNoInteraction ?? 0}
+            {detail.wakePolicy ? ` · 唤醒策略=${detail.wakePolicy.mode} · 冷却 ${Math.round(detail.wakePolicy.cooldownMs / 1000)}s · 合并 ${Math.round(detail.wakePolicy.mergeWindowMs / 1000)}s · 预算 ${detail.wakePolicy.maxPerHour}/时 ${detail.wakePolicy.maxPerDay}/日` : ""}
           </div>
           <ul className="act-timeline" data-watch-runs>
             {(detail.runs ?? []).slice().reverse().slice(0, 30).map((r) => (
@@ -326,7 +327,7 @@ export function SessionWatchPanel({ sessionId, onClose }: { sessionId: string; o
             {(detail.runs ?? []).length === 0 ? <li className="cron-empty">还没有巡检/唤醒记录。</li> : null}
           </ul>
           {(detail.wakeAttempts ?? []).length ? (
-            <ul className="act-looks" data-watch-wake-attempts>
+            <ul className="act-looks" data-watch-wake-attempts data-watch-wake-receipts>
               {(detail.wakeAttempts ?? []).slice().reverse().slice(0, 10).map((a) => (
                 <li key={a.id}>
                   <span className={`act-tag ${a.delivered ? "" : "danger"}`}>{a.delivered ? "已唤醒" : "唤醒失败"}</span>

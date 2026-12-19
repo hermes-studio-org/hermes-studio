@@ -124,7 +124,7 @@ export function ActivityPanel({ onClose, focusSessionId }: { onClose: () => void
   };
 
   const row = (w: WatchView): JSX.Element => (
-    <div key={w.id} className="act-row" data-act-watch={w.id} data-act-state={w.state}>
+    <div key={w.id} className="act-row" data-act-watch={w.id} data-act-state={w.state} data-act-phase={w.state}>
       <div className="act-row-main">
         <div className="act-title">
           <span className={`act-dot ${w.state}`} aria-hidden />
@@ -145,7 +145,11 @@ export function ActivityPanel({ onClose, focusSessionId }: { onClose: () => void
           {w.lastEventAt ? ` · 最后事件 ${ago(w.lastEventAt)}` : ""}
           {w.lastTickAt ? ` · 心跳 ${ago(w.lastTickAt)}` : ""}
           {w.lastLookAt ? ` · 上次巡检 ${ago(w.lastLookAt)}` : ""}
-          {w.nextRunAt ? ` · 下次 ${when(w.nextRunAt)}` : ""}
+          {w.mode === "scheduled"
+            ? (w.nextRunAt ? <span data-act-next-run={w.nextRunAt} data-act-next-kind="wake"> · 下次唤醒 {when(w.nextRunAt)}</span> : null)
+            : (w.patrol?.enabled && w.nextRunAt ? <span data-act-next-run={w.nextRunAt} data-act-next-kind="patrol"> · 下次巡检 {when(w.nextRunAt)}</span> : null)}
+          {w.nextRunAt == null ? "" : null}
+          {w.wakePolicy ? <span data-act-wake-policy={w.wakePolicy.mode}> · 唤醒={w.wakePolicy.mode} · 预算 {w.wakePolicy.maxPerHour}/时 {w.wakePolicy.maxPerDay}/日</span> : null}
           {` · r${w.revision}`}
         </div>
         {w.targets.length ? (
@@ -327,7 +331,7 @@ export function ActivityPanel({ onClose, focusSessionId }: { onClose: () => void
                 结果（{detail.result.final ? "final" : "progress"}{detail.result.quiet ? " · quiet" : ""}）：{detail.result.body}
               </p>
             ) : null}
-            <p className="act-meta">归属会话：{detail.ownerSessionId ?? "无"} · 最近心跳：{when(detail.lastTickAt)} · 模式：{detail.mode ?? "external"} · 下次：{when(detail.nextRunAt)} · 巡检次数：{detail.patrolChecks ?? 0} · 门限：escalate {detail.escalateAfterMs ?? "默认"}/stale {detail.staleAfterMs ?? "默认"}</p>
+            <p className="act-meta" data-act-detail-meta>归属会话：{detail.ownerSessionId ?? "无"} · 最近心跳：{when(detail.lastTickAt)} · 模式：{detail.mode ?? "external"} · phase：{detail.state} · 下次：{when(detail.nextRunAt)} · 巡检次数：{detail.patrolChecks ?? 0}{detail.wakePolicy ? ` · 唤醒策略=${detail.wakePolicy.mode} · 冷却 ${Math.round(detail.wakePolicy.cooldownMs / 1000)}s · 合并 ${Math.round(detail.wakePolicy.mergeWindowMs / 1000)}s · 预算 ${detail.wakePolicy.maxPerHour}/时 ${detail.wakePolicy.maxPerDay}/日` : ""} · 门限：escalate {detail.escalateAfterMs ?? "默认"}/stale {detail.staleAfterMs ?? "默认"}</p>
             {(detail.runs ?? []).length ? (
               <ul className="act-timeline" data-act-runs>
                 {(detail.runs ?? []).slice().reverse().slice(0, 30).map((r) => (
@@ -342,7 +346,7 @@ export function ActivityPanel({ onClose, focusSessionId }: { onClose: () => void
               </ul>
             ) : null}
             {(detail.wakeAttempts ?? []).length ? (
-              <p className="act-meta" data-act-wake-attempts>唤醒记录：{(detail.wakeAttempts ?? []).slice(-5).map((a) => `${when(a.at)} ${a.channel} ${a.delivered ? "已送达" : "失败"}${a.error ? `(${a.error})` : ""}`).join("；")}</p>
+              <p className="act-meta" data-act-wake-attempts data-act-wake-receipts>唤醒回执：{(detail.wakeAttempts ?? []).slice(-5).map((a) => `${when(a.at)} ${a.channel} ${a.delivered ? "已送达" : "失败"}${a.error ? `(${a.error})` : ""}`).join("；")}</p>
             ) : null}
             <ul className="act-timeline">
               {(detail.events ?? []).slice().reverse().map((e) => (
