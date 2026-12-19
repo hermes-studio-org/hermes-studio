@@ -29,7 +29,7 @@ export function validateSchedule(raw: unknown, now: number): WatchSchedule | nul
   }
   if (o.intervalMs !== undefined && o.intervalMs !== null) {
     const v = Number(o.intervalMs);
-    if (!Number.isFinite(v) || v < 1000) throw Object.assign(new Error("schedule.intervalMs must be >= 1000"), { field: "schedule" });
+    if (!Number.isFinite(v) || v < 60_000) throw Object.assign(new Error("schedule.intervalMs must be >= 60000 (one minute)"), { field: "schedule" });
     out.intervalMs = Math.floor(v);
   }
   if (o.timezone !== undefined && o.timezone !== null) {

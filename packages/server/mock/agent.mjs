@@ -632,8 +632,38 @@ const agent = () => ({
     // v0.61.0 Watch Patrol mock: a real read-only observer session receives the Sensor evidence JSON
     // (recent conversation/tool/output deltas) and returns a structured verdict. QA drives verdicts
     // with a marker carried inside target-session output: [[patrol:progress:...]] etc.
+    // Pick markers from the Sensor's lastText (latest target output) so stale transcript markers
+    // never override the current state; fall back to the last marker anywhere in the prompt.
+    let scope = text;
+    try {
+      // The observer prompt's last line is JSON.stringify(input); input.evidence is the Sensor JSON
+      // string. Parse it so verdict selection reflects the latest target evidence (not stale prompt text).
+      const lineStart = text.lastIndexOf('\n{"watchId"');
+      if (lineStart >= 0) {
+        const input = JSON.parse(text.slice(lineStart + 1));
+        const ev = typeof input?.evidence === "string" ? JSON.parse(input.evidence) : input?.evidence;
+        const s = ev?.sessions?.[0];
+        const msgs = String(s?.recentMessages ?? "");
+        const all = [...msgs.matchAll(/\[\[patrol:[^\]]*\]\]/g)];
+        if (all.length) scope = all[all.length - 1][0];
+        else if (/\[\[patrol:/.test(String(s?.lastText ?? ""))) scope = String(s.lastText);
+      }
+    } catch { scope = text; }
+    if (!/\[\[patrol:/.test(scope)) {
+      const all = [...text.matchAll(/\[\[patrol:[^\]]*\]\]/g)];
+      if (all.length) scope = all[all.length - 1][0];
+    }
     if (/"mode"\s*:\s*"patrol"/.test(text)) {
-      const m = /\[\[patrol:(quiet|progress|attention|terminal)(?::([^\]]+))?\]\]/.exec(text);
+      if (/\[\[patrol:invalid-json\]\]/.test(scope)) {
+        await send(agent._conn, sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "this is not json" } });
+        return { stopReason: "end_turn" };
+      }
+      if (/\[\[patrol:forbidden\]\]/.test(scope)) {
+        const out = JSON.stringify({ verdict: "attention", summary: "越权动作测试", evidence: "forbidden", actions: ["send_message:owner"], reason: "mock forbidden", steps: 1 });
+        await send(agent._conn, sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: out } });
+        return { stopReason: "end_turn" };
+      }
+      const m = /\[\[patrol:(quiet|progress|attention|terminal)(?::([^\]]+))?\]\]/.exec(scope);
       const verdict = m?.[1] || "quiet";
       const summary = m?.[2]?.trim() || (verdict === "quiet" ? "no material change" : `mock patrol ${verdict}`);
       const out = JSON.stringify({

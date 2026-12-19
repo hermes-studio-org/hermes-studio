@@ -115,6 +115,7 @@ export class WatchRuntime {
 
   /** Hook: an attention was recorded by WatchService. Respects wakePolicy/cooldown/merge/budget. */
   onAttention(watch: WatchView, attention: WatchAttentionView): void {
+    if ((watch.mode ?? "external") === "external") return; // legacy external watches keep 0.60 routing
     if (attention.urgency === "later") return; // later → panel/morning brief only
     this.#enqueueWake(watch, "attention", attention.summary, {
       itemKey: `attn:${watch.id}:${attention.fingerprint}`,
@@ -125,6 +126,7 @@ export class WatchRuntime {
 
   /** Hook: a watch reached `done` via a terminal event. Wake the owner only when its policy asks. */
   onTerminal(watch: WatchView): void {
+    if ((watch.mode ?? "external") === "external") return; // legacy external watches never wake owner
     if (watch.state !== "done") return;
     if (!["terminal", "both"].includes(watch.wakePolicy?.mode ?? "both")) return;
     const summary = watch.result?.body || watch.summary || "关注完成";
@@ -154,7 +156,9 @@ export class WatchRuntime {
       const msg = e.message as { sessionId?: string; kind?: string; payload?: Record<string, unknown> } | undefined;
       if (!msg?.sessionId) return;
       const payload = msg.payload ?? {};
-      const text = typeof payload.text === "string" ? payload.text : "";
+      const content = payload.content as { text?: unknown } | undefined;
+      const text = typeof payload.text === "string" && payload.text ? payload.text
+        : typeof content?.text === "string" ? content.text : "";
       const tool = typeof payload.tool === "string" ? payload.tool : "";
       this.#touchActivity(msg.sessionId, now, undefined, text ? text.slice(0, 500) : tool ? `tool:${tool}`.slice(0, 500) : undefined);
       return;
@@ -225,19 +229,27 @@ export class WatchRuntime {
   }
 
   #evidenceFor(sid: string, limit = 8): string {
-    let msgs: unknown[] = [];
     try {
-      const max = this.#deps.store.maxSeq(sid);
-      msgs = this.#deps.store.messagesAfter(sid, Math.max(0, max - 40), limit + 10)
-        .filter((m) => ["user", "agent", "tool", "error", "approval", "note"].includes(m.kind))
-        .slice(-limit);
-    } catch { /* ignore */ }
-    return msgs.map((m) => {
-      const msg = m as { kind?: string; payload?: Record<string, unknown> };
-      const p = msg.payload ?? {};
-      const txt = typeof p.text === "string" ? p.text : typeof p.output === "string" ? p.output : "";
-      return `[${msg.kind}] ${String(txt).replace(/\s+/g, " ").slice(0, 180)}`;
-    }).join("\n");
+      // Streaming agents persist one row per chunk; read the conversation tail, collapse
+      // consecutive same-kind rows so the latest user prompt and the in-progress agent turn
+      // both survive the `limit` window.
+      const rows = this.#deps.store.messagesTail(sid, 1200).messages
+        .filter((m) => ["user", "agent", "tool", "error", "approval", "note"].includes(m.kind));
+      const merged: Array<{ kind: string; text: string }> = [];
+      for (const m of rows) {
+        const msg = m as { kind?: string; payload?: Record<string, unknown> };
+        const p = msg.payload ?? {};
+        const content = p.content as { text?: unknown } | undefined;
+        const txt = typeof p.text === "string" && p.text ? p.text
+          : typeof content?.text === "string" ? content.text
+          : typeof p.output === "string" ? p.output : "";
+        const kind = String(msg.kind);
+        const last = merged.at(-1);
+        if (last && last.kind === kind) last.text += ` ${txt}`;
+        else merged.push({ kind, text: txt });
+      }
+      return merged.slice(-limit).map((e) => `[${e.kind}] ${e.text.replace(/\s+/g, " ").slice(0, 180)}`).join("\n");
+    } catch { return ""; }
   }
 
   #gatherEvidence(w: WatchView): string {
@@ -257,8 +269,8 @@ export class WatchRuntime {
         busy: this.#deps.sessions.isBusy(id),
         lastError: row?.lastError ?? null,
         lastActivityAt: this.#lastActivity.get(id)?.at ?? null,
-        lastText: this.#lastActivity.get(id)?.lastText ?? null,
-        recentMessages: this.#evidenceFor(id, 6),
+        lastText: (this.#lastActivity.get(id)?.lastText ?? "").slice(0, 800) || null,
+        recentMessages: this.#evidenceFor(id, 6).slice(-1500),
         pendingPermissions: pend.map((p) => ({ requestId: p.requestId, kind: p.kind, title: p.toolCallTitle })),
         background: tasks.map((t) => ({ id: (t as { id?: string }).id, status: t.status, command: String(t.command ?? "").slice(0, 120), exitCode: (t as { exitCode?: number }).exitCode })),
         recentRuns: last,
@@ -269,7 +281,7 @@ export class WatchRuntime {
       until: w.until, state: w.state, lastLookAt: w.lastLookAt, lastSummary: w.summary,
       attentions: w.attentions.map((a) => ({ fingerprint: a.fingerprint, summary: a.summary })),
       sessions,
-    }).slice(0, 6000);
+    }).slice(0, 16000);
   }
 
   #forWatchesTargeting(sid: string, mode?: string): WatchView[] {
@@ -340,6 +352,7 @@ export class WatchRuntime {
   #checkDeadlinesAndDependencies(now: number): void {
     for (const w of this.#deps.store.listWatches()) {
       if (isTerminalWatchState(w.state) || w.state === "paused") continue;
+      if ((w.mode ?? "external") === "external") continue; // legacy external watches are not runtime-driven
       if (w.deadline != null && w.deadline <= now) {
         this.#deps.service.finish(w.id, { outcome: "failed", summary: `已到截止时间（${new Date(w.deadline).toISOString()}），关注结束`, evidence: `deadline=${w.deadline}` });
         continue;
@@ -499,7 +512,7 @@ export class WatchRuntime {
     this.#recordRun(w.id, {
       kind: "patrol", at, verdict: result.verdict, decision: result.decision,
       summary: result.summary, error: result.error ?? null, durationMs: result.durationMs,
-      runKey: runId, evidence: (result.evidence ?? evidence).slice(0, 1500),
+      runKey: runId, evidence: (result.evidence ?? evidence).slice(0, 4000),
     });
     const budgetError = Boolean(result.error && /budget|paused|disabled/i.test(result.error));
     if (budgetError) {
@@ -698,6 +711,14 @@ export class WatchRuntime {
       if (!this.#deps.store.getSession(owner)) {
         this.#deps.store.finishWakeJob(job.id, "failed", now, "owner session not found");
         this.#deps.store.addWakeAttempt({ jobId: job.id, watchId: job.watchId, ownerSessionId: owner, at: now, channel: "none", woken: false, delivered: false, error: "owner session not found", reason: job.reason });
+        if (job.watchId) {
+          this.#recordRun(job.watchId, { kind: "wake", at: now, verdict: "failed", decision: "wake_failed", summary: "无法唤醒 owner：owner session not found", error: "owner session not found" });
+          const w = this.#deps.store.getWatch(job.watchId);
+          if (w) {
+            this.#brief(w, "无法自动唤醒 owner 会话：owner session not found。事件仍在面板，请手动打开会话处理。");
+            this.#deps.service.runtimeUpdate(w.id, { sensorLive: "wake_failed" });
+          }
+        }
         continue;
       }
       // If every watch behind this job reached a terminal state, cancel instead of waking.

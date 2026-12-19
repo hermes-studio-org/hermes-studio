@@ -759,6 +759,7 @@ if (cmd === "capabilities") {
     if (flags.instruction) body.instruction = flags.instruction;
     if (flags.mode) body.mode = flags.mode;
     if (flags.owner) body.ownerSessionId = flags.owner;
+    if (!body.ownerSessionId && (flags.session || flags["session-id"])) body.ownerSessionId = flags.session || flags["session-id"];
     if (flags.level) body.level = flags.level;
     if (flags.key) body.key = flags.key;
     if (flags.session || flags["session-id"]) body.sessionId = flags.session || flags["session-id"];

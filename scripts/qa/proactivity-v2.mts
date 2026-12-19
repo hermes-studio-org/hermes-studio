@@ -1,0 +1,374 @@
+// v0.61.0 Proactive Watch v2 full-contract e2e.
+// Real temp Studio server + mock ACP backend + real WebSocket + real runtime timers.
+// Covers the acceptance criteria in tasks/20261219-proactivity/design-proactive-watch-v2.md §4.2:
+// runtime sensors/patrol/wake/schedule/dependencies/cron bridge/readonly/CLI + owner wake evidence.
+// UI DOM assertions live in proactivity-v2-dom.mjs (real browser, recorded separately).
+// Run: npx tsx scripts/qa/proactivity-v2.mts
+import { spawn, execFileSync, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+const REPO = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..");
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+let pass = 0, fail = 0;
+const check = (name: string, ok: boolean, detail = ""): void => {
+  if (ok) { pass++; console.log(`PASS  ${name}${detail ? `  — ${detail}` : ""}`); }
+  else { fail++; console.log(`FAIL  ${name}${detail ? `  — ${detail}` : ""}`); }
+};
+
+const PORT = 8967;
+const BASE = `http://127.0.0.1:${PORT}`;
+const root = fs.mkdtempSync(path.join(os.tmpdir(), `proactivity-v2-${PORT}-`));
+const data = path.join(root, "data");
+const home = path.join(root, "home");
+fs.mkdirSync(data, { recursive: true });
+fs.mkdirSync(home, { recursive: true });
+const cronDir = path.join(home, ".hermes", "cron");
+fs.mkdirSync(cronDir, { recursive: true });
+fs.writeFileSync(path.join(cronDir, "jobs.json"), JSON.stringify({ updated_at: "2026-12-19T00:00:00+08:00", jobs: [
+  { id: "job-fail", name: "失败作业", schedule: { kind: "cron", expr: "0 * * * *", display: "0 * * * *" }, state: "scheduled", enabled: true },
+  { id: "job-ok", name: "成功作业", schedule: { kind: "cron", expr: "0 * * * *", display: "0 * * * *" }, state: "scheduled", enabled: true },
+  { id: "job-term", name: "终结作业", schedule: { kind: "cron", expr: "0 * * * *", display: "0 * * * *" }, state: "scheduled", enabled: true },
+  { id: "job-other", name: "未绑定作业", schedule: { kind: "cron", expr: "0 * * * *", display: "0 * * * *" }, state: "scheduled", enabled: true },
+] }));
+const cronDbPath = path.join(cronDir, "executions.db");
+{
+  const db = new DatabaseSync(cronDbPath);
+  db.exec(`create table executions (id text, job_id text, source text, status text, started_at text,
+           finished_at text, scheduled_instant text, error text, delivery_outcome text);
+           create table cron_incidents (id text, job_id text, state text, failure_type text,
+           first_seen_at text, last_seen_at text, acked_at text, closed_at text, error text);`);
+  db.close();
+}
+const addCronRun = (id: string, jobId: string, status: string, error: string | null, outcome: string | null): void => {
+  const db = new DatabaseSync(cronDbPath);
+  db.prepare("insert into executions values (?,?,?,?,?,?,?,?,?)").run(id, jobId, "cron", status,
+    new Date().toISOString(), new Date().toISOString(), new Date().toISOString(), error, outcome);
+  db.close();
+};
+const addCronIncident = (id: string, jobId: string, failureType: string, error: string): void => {
+  const db = new DatabaseSync(cronDbPath);
+  db.prepare("insert into cron_incidents values (?,?,?,?,?,?,?,?,?)").run(id, jobId, "open", failureType,
+    new Date().toISOString(), new Date().toISOString(), null, null, error);
+  db.close();
+};
+
+let child!: ChildProcess;
+let log = "";
+const serverEnv = (): NodeJS.ProcessEnv => {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    HOME: home,
+    HERMES_HOME: path.join(home, ".hermes"),
+    HERMES_STUDIO_PORT: String(PORT),
+    HERMES_STUDIO_DATA: data,
+    HERMES_STUDIO_DEV: "1",
+    HERMES_STUDIO_WATCH_RUNTIME: "1",
+    HERMES_STUDIO_WATCH_RUNTIME_MS: "80",
+    HERMES_STUDIO_WATCH_TICK_MS: "50",
+    HERMES_STUDIO_SENSOR_SETTLE_MS: "90",
+    HERMES_STUDIO_SENSOR_APPROVAL_MS: "180",
+    HERMES_STUDIO_SENSOR_STUCK_MS: "250",
+    HERMES_STUDIO_WAKE_BUSY_DEBOUNCE_MS: "100",
+    HERMES_STUDIO_WAKE_READY_MS: "5000",
+    HERMES_STUDIO_CRON_BRIDGE_MS: "100",
+    HERMES_STUDIO_WATCH_DIGEST_MS: "120",
+    HERMES_STUDIO_WATCH_OBSERVER: "1",
+    HERMES_STUDIO_WATCH_OBSERVER_BACKEND: "mock",
+  };
+  for (const k of ["HERMES_SESSION_CHAT_ID", "HERMES_SESSION_ID", "HERMES_STUDIO_SESSION_ROLE", "STUDIO_COCKPIT_TOKEN", "HERMES_STUDIO_COCKPIT_TOKEN", "STUDIO_COCKPIT_SESSION", "HERMES_STUDIO_COCKPIT_SESSION", "STUDIO_COCKPIT_ENDPOINT", "HERMES_STUDIO_COCKPIT_ENDPOINT"]) delete env[k];
+  return env;
+};
+const startServer = async (): Promise<void> => {
+  child = spawn(process.execPath, ["--import", "tsx", "packages/server/src/index.ts"], {
+    cwd: REPO, env: serverEnv(), stdio: ["ignore", "pipe", "pipe"],
+  });
+  child.stdout?.on("data", (b) => { log += String(b); });
+  child.stderr?.on("data", (b) => { log += String(b); });
+  for (let i = 0; i < 200; i++) {
+    if (child.exitCode !== null) throw new Error(`server exited: ${log.slice(-1200)}`);
+    try { if ((await fetch(`${BASE}/healthz`)).ok) return; } catch { /* wait */ }
+    await sleep(100);
+  }
+  throw new Error(`server did not come up: ${log.slice(-800)}`);
+};
+const stopServer = async (): Promise<void> => {
+  if (!child || child.exitCode !== null) return;
+  const done = new Promise<void>((res) => child.once("exit", () => res()));
+  child.kill("SIGTERM");
+  await Promise.race([done, sleep(5000)]);
+  if (child.exitCode === null) child.kill("SIGKILL");
+  await sleep(220);
+};
+const token = (): string => fs.readFileSync(path.join(data, "auth.token"), "utf8").trim();
+const readonlyToken = (): string => fs.readFileSync(path.join(data, "readonly.token"), "utf8").trim();
+const api = async (p: string, init: RequestInit = {}, bearer?: string): Promise<{ status: number; body: any }> => {
+  const r = await fetch(`${BASE}${p}`, {
+    ...init,
+    headers: { "content-type": "application/json", authorization: `Bearer ${bearer ?? token()}`, ...(init.headers ?? {}) },
+  });
+  const text = await r.text();
+  try { return { status: r.status, body: JSON.parse(text) }; } catch { return { status: r.status, body: text }; }
+};
+const waitFor = async <T,>(fn: () => Promise<T | null | undefined | false> | T | null | undefined | false, ms = 6000, step = 70): Promise<T | null> => {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    const v = await fn();
+    if (v) return v as T;
+    await sleep(step);
+  }
+  return null;
+};
+const mkSession = async (title: string): Promise<string> => {
+  const r = await api("/api/sessions", { method: "POST", body: JSON.stringify({ backend: "mock", cwd: "/tmp", title }) });
+  if (!r.body?.id) throw new Error(`create session failed: ${r.status} ${JSON.stringify(r.body)}`);
+  const id = String(r.body.id);
+  await waitFor(async () => {
+    const s = await api("/api/sessions");
+    return (s.body?.live ?? []).some((x: any) => x.id === id && x.status === "ready");
+  }, 8000);
+  return id;
+};
+const promptSession = async (sid: string, text: string): Promise<void> => {
+  const r = await api(`/api/sessions/${sid}/prompt`, { method: "POST", body: JSON.stringify({ text }) });
+  if (r.status >= 300) throw new Error(`prompt ${sid} failed: ${r.status} ${JSON.stringify(r.body)}`);
+};
+const messages = async (sid: string): Promise<any[]> => ((await api(`/api/sessions/${sid}/messages`)).body?.messages ?? []);
+const userTexts = async (sid: string): Promise<string[]> => (await messages(sid)).filter((m) => m.kind === "user").map((m) => String(m.payload?.text ?? ""));
+const watchOf = async (id: string): Promise<any> => (await api(`/api/watches/${id}`)).body;
+const mkWatch = async (body: Record<string, unknown>): Promise<any> => {
+  const r = await api("/api/watches", { method: "POST", body: JSON.stringify(body) });
+  if (r.status !== 201 && r.status !== 200) throw new Error(`create watch failed ${r.status} ${JSON.stringify(r.body)}`);
+  return r.body.watch;
+};
+const pendingFor = async (sid: string): Promise<any[]> => {
+  const s = await api("/api/sessions");
+  return (s.body?.pending ?? []).filter((p: any) => p.sessionId === sid);
+};
+const closeSession = async (sid: string): Promise<void> => {
+  const r = await api(`/api/sessions/${sid}`, { method: "DELETE" });
+  if (r.status !== 200) throw new Error(`close ${sid} failed: ${r.status} ${JSON.stringify(r.body)}`);
+  await waitFor(async () => !((await api("/api/sessions")).body?.live ?? []).some((x: any) => x.id === sid), 4000);
+};
+const cli = (args: string[]): any => {
+  const env = { ...process.env, HOME: home, HERMES_HOME: path.join(home, ".hermes"), HERMES_STUDIO_DATA: data, HERMES_STUDIO_PORT: String(PORT), HERMES_STUDIO_ENDPOINT: BASE };
+  for (const k of ["STUDIO_COCKPIT_TOKEN", "HERMES_STUDIO_COCKPIT_TOKEN", "STUDIO_COCKPIT_SESSION", "HERMES_STUDIO_COCKPIT_SESSION", "STUDIO_COCKPIT_ENDPOINT", "HERMES_STUDIO_COCKPIT_ENDPOINT", "HERMES_SESSION_CHAT_ID", "HERMES_SESSION_ID", "HERMES_STUDIO_SESSION_ROLE"]) delete (env as any)[k];
+  return JSON.parse(execFileSync(process.execPath, ["bin/cli.mjs", ...args], { cwd: REPO, env, encoding: "utf8", timeout: 30_000 }));
+};
+
+try {
+  await startServer();
+  const owner = await mkSession("owner-main");
+  const target = await mkSession("target-main");
+
+  // ===== 5. readonly role: reads succeed; every write (incl. cockpit routes) 403 =====
+  const roList = await api("/api/watches", {}, readonlyToken());
+  const roMsgs = await api(`/api/sessions/${target}/messages`, {}, readonlyToken());
+  const roCron = await api("/api/cron", {}, readonlyToken());
+  check("5 readonly: GET /api/watches + messages + cron are 200", roList.status === 200 && roMsgs.status === 200 && roCron.status === 200,
+    `${roList.status}/${roMsgs.status}/${roCron.status}`);
+  const wRow = await mkWatch({ title: "readonly-target", mode: "patrol", targets: [{ id: target, kind: "session" }], ownerSessionId: owner, patrol: false });
+  const roShow = await api(`/api/watches/${wRow.id}`, {}, readonlyToken());
+  check("5 readonly: GET watch detail is 200", roShow.status === 200 && roShow.body?.id === wRow.id, `status=${roShow.status}`);
+  const writeCases: Array<[string, string, RequestInit]> = [
+    ["POST /api/watches", "/api/watches", { method: "POST", body: JSON.stringify({ title: "ro-should-fail" }) }],
+    ["POST pause", `/api/watches/${wRow.id}/pause`, { method: "POST", body: "{}" }],
+    ["POST patrol", `/api/watches/${wRow.id}/patrol`, { method: "POST", body: "{}" }],
+    ["POST finish", `/api/watches/${wRow.id}/finish`, { method: "POST", body: JSON.stringify({ outcome: "done", summary: "x" }) }],
+    ["POST feedback", "/api/watch-feedback", { method: "POST", body: JSON.stringify({ value: "useful", watchId: wRow.id }) }],
+    ["POST /api/cockpit/watches", "/api/cockpit/watches", { method: "POST", body: JSON.stringify({ title: "x", mode: "patrol" }) }],
+    ["PATCH /api/cockpit/watches/:id", `/api/cockpit/watches/${wRow.id}`, { method: "PATCH", body: JSON.stringify({ title: "x" }) }],
+    ["POST /api/cockpit/watches/:id/pause", `/api/cockpit/watches/${wRow.id}/pause`, { method: "POST", body: "{}" }],
+    ["POST /api/sessions", "/api/sessions", { method: "POST", body: JSON.stringify({ backend: "mock", cwd: "/tmp" }) }],
+    ["POST /api/cron action", "/api/cron/job-fail/pause", { method: "POST", body: "{}" }],
+  ];
+  let all403 = true; const badWrites: string[] = [];
+  for (const [name, p, init] of writeCases) {
+    const r = await api(p, init, readonlyToken());
+    if (r.status !== 403) { all403 = false; badWrites.push(`${name}=${r.status}`); }
+  }
+  check("5 readonly: ALL writes return 403 (incl. /api/cockpit/* writes)", all403, badWrites.join(", "));
+  const hint = await api("/api/watches", {}, readonlyToken());
+  check("5 readonly: report is still readable after rejected writes", hint.status === 200);
+
+  // ===== CLI watch create --session / list / show / pause / resume / patrol / finish =====
+  const cliCreate = cli(["watch", "create", "--title", "CLI 监督", "--mode", "supervise", "--session", target,
+    "--goal", "CLI 目标", "--instruction", "CLI 指令", "--patrol-interval-ms", "4000", "--patrol-idle-backoff-ms", "8000", "--json", "{}"]);
+  const cw = cliCreate.data?.watch;
+  check("CLI: watch create --session works through /api/cockpit/watches", cliCreate.success === true && cw?.ownerSessionId === target && cw?.mode === "supervise",
+    JSON.stringify(cliCreate.meta ?? cliCreate).slice(0, 200));
+  check("CLI: created supervise watch has sensor binding + nextRunAt", cw?.sensorBound === true && typeof cw?.nextRunAt === "number" && (cw?.targets ?? []).some((t: any) => t.id === target), JSON.stringify({ sb: cw?.sensorBound, nr: cw?.nextRunAt }));
+  const cliShow = cli(["watch", "show", cw.id]);
+  check("CLI: watch show returns the same row", cliShow.success === true && cliShow.data?.id === cw.id && cliShow.data?.goal === "CLI 目标");
+  const cliPause = cli(["watch", "pause", cw.id]);
+  const cliResume = cli(["watch", "resume", cw.id]);
+  check("CLI: watch pause/resume change state", cliPause.data?.state === "paused" && cliResume.data?.state === "active");
+  const cliPatrol = cli(["watch", "patrol", cw.id]);
+  check("CLI: watch patrol acks", cliPatrol.success === true && cliPatrol.data?.ok === true);
+  const cliFinish = cli(["watch", "finish", cw.id, "--outcome", "done", "--summary", "CLI 收口"]);
+  check("CLI: watch finish → done with summary", cliFinish.data?.state === "done" && cliFinish.data?.summary === "CLI 收口");
+  const cliList = cli(["watch", "list"]);
+  check("CLI: watch list includes finished watch", Array.isArray(cliList.data?.watches) && cliList.data.watches.some((w: any) => w.id === cw.id));
+
+  // ===== 6. self-driven sensor: no external /events; turn completion → terminal/done =====
+  const w6 = await mkWatch({ title: "自检监督", mode: "supervise", targets: [{ id: target, kind: "session" }], ownerSessionId: owner,
+    wakePolicy: { mode: "never" }, patrol: false, sensor: { settleMs: 80 } });
+  await promptSession(target, "完成自检任务");
+  const w6done = await waitFor(async () => { const w = await watchOf(w6.id); return w?.state === "done" ? w : null; }, 6000);
+  const w6runs = w6done?.runs ?? [];
+  const termRuns = w6runs.filter((r: any) => r.kind === "sensor" && r.verdict === "terminal");
+  check("6 self-check: supervise session turn-end auto drives watch to done (no /events)", Boolean(w6done) && termRuns.length === 1, `state=${w6done?.state} runs=${w6runs.length}`);
+  check("6 self-check: run has runKey + evidence + terminal event", typeof termRuns[0]?.runKey === "string" && /settled after/.test(String(termRuns[0]?.evidence)) && (w6done?.events ?? []).some((e: any) => e.kind === "terminal"),
+    String(termRuns[0]?.evidence));
+  await promptSession(target, "第二轮迟到的回调");
+  await sleep(500);
+  const w6after = await watchOf(w6.id);
+  check("6 self-check: duplicate/late turn callback is idempotent (still 1 terminal run, done)",
+    w6after.state === "done" && (w6after.runs ?? []).filter((r: any) => r.kind === "sensor" && r.verdict === "terminal").length === 1);
+
+  // ===== 7. failure/stuck/approval sensors + resolve =====
+  const tErr = await mkSession("target-error");
+  const wErr = await mkWatch({ title: "出错监督", mode: "supervise", targets: [{ id: tErr, kind: "session" }], ownerSessionId: owner,
+    wakePolicy: { mode: "never" }, patrol: false, sensor: { settleMs: 80 } });
+  await promptSession(tErr, "[sink] 触发崩溃 xxxxxxxxxxxxxxxxxxxxx");
+  const wErrAttn = await waitFor(async () => { const w = await watchOf(wErr.id); return (w?.attentions ?? []).find((a: any) => String(a.fingerprint).startsWith("session-error")) ? w : null; }, 6000);
+  check("7 error: session crash auto-records attention with evidence (no /events)", Boolean(wErrAttn) && (wErrAttn?.runs ?? []).some((r: any) => /session error/.test(String(r.summary))),
+    JSON.stringify({ att: (wErrAttn?.attentions ?? []).map((a: any) => a.fingerprint), state: (await watchOf(wErr.id)).state, runs: (await watchOf(wErr.id)).runs }));
+
+  const tAppr = await mkSession("target-approval");
+  const wAppr = await mkWatch({ title: "审批监督", mode: "supervise", targets: [{ id: tAppr, kind: "session" }], ownerSessionId: owner,
+    wakePolicy: { mode: "never" }, patrol: false, sensor: { approvalAfterMs: 180, settleMs: 80 } });
+  await promptSession(tAppr, "[tool] 写文件");
+  const pend = await waitFor(async () => { const p = await pendingFor(tAppr); return p.length ? p : null; }, 5000);
+  const reqId = pend?.[0]?.requestId;
+  const wApprAttn = await waitFor(async () => { const w = await watchOf(wAppr.id); return (w?.attentions ?? []).find((a: any) => a.fingerprint === `approval:${reqId}`) ? w : null; }, 5000);
+  check("7 approval: pending approval older than threshold auto-records attention", Boolean(wApprAttn), `req=${reqId}`);
+  if (reqId) await api(`/api/sessions/${tAppr}/permission`, { method: "POST", body: JSON.stringify({ requestId: reqId, decision: { outcome: "selected", optionId: "allow" } }) });
+  const wApprResolved = await waitFor(async () => { const w = await watchOf(wAppr.id); return (w?.runs ?? []).some((r: any) => r.decision === "resolved" && /approval/.test(String(r.summary))) ? w : null; }, 4000);
+  check("7 approval: resolving the request auto-resolves the attention", Boolean(wApprResolved) && (wApprResolved?.events ?? []).some((e: any) => /已解决/.test(String(e.summary ?? ""))),
+    JSON.stringify({ state: wApprResolved?.state, runs: (wApprResolved?.runs ?? []).map((r: any) => `${r.verdict}:${r.decision}:${r.summary}`) }));
+
+  const tStuck = await mkSession("target-stuck");
+  const wStuck = await mkWatch({ title: "卡住监督", mode: "supervise", targets: [{ id: tStuck, kind: "session" }], ownerSessionId: owner,
+    wakePolicy: { mode: "never" }, patrol: false, sensor: { stuckAfterMs: 120, settleMs: 80 } });
+  await promptSession(tStuck, "[hold:900] 卡住");
+  const wStuckAttn = await waitFor(async () => { const w = await watchOf(wStuck.id); return (w?.attentions ?? []).find((a: any) => a.fingerprint === "stuck") ? w : null; }, 5000);
+  check("7 stuck: busy session silent beyond threshold auto-records attention", Boolean(wStuckAttn), JSON.stringify((wStuckAttn?.attentions ?? []).map((a: any) => a.summary)));
+
+  const tCalm = await mkSession("target-calm");
+  const wCalm = await mkWatch({ title: "正常监督", mode: "supervise", targets: [{ id: tCalm, kind: "session" }], ownerSessionId: owner,
+    wakePolicy: { mode: "never" }, patrol: false, sensor: { stuckAfterMs: 5000, approvalAfterMs: 5000 } });
+  await promptSession(tCalm, "[slow] 正常持续输出");
+  await sleep(300);
+  const wCalmNow = await watchOf(wCalm.id);
+  check("7 false-positive: healthy low-latency session produces no attention", (wCalmNow.attentions ?? []).length === 0, JSON.stringify(wCalmNow.attentions));
+
+  // ===== 8. patrol: quiet / progress / attention / invalid / forbidden + pause/stop lifecycle =====
+  const tPatrol = await mkSession("target-patrol");
+  await promptSession(tPatrol, "先写个标记 [[patrol:quiet]]");
+  await waitFor(async () => (await messages(tPatrol)).some((m) => m.kind === "agent"), 5000);
+  const wP = await mkWatch({ title: "巡检监督", mode: "patrol", targets: [{ id: tPatrol, kind: "session" }], ownerSessionId: owner,
+    patrol: { enabled: true, intervalMs: 500, idleBackoffMs: 1200 }, wakePolicy: { mode: "both", cooldownMs: 0, mergeWindowMs: 0, maxPerHour: 50, maxPerDay: 100 } });
+  const pQuiet = await waitFor(async () => { const w = await watchOf(wP.id); const runs = (w.runs ?? []).filter((r: any) => r.kind === "patrol"); return runs.length >= 2 ? w : null; }, 7000);
+  const quietRuns = (pQuiet?.runs ?? []).filter((r: any) => r.kind === "patrol");
+  check("8 patrol: quiet verdict runs on interval, zero wake, zero attention, zero notes", Boolean(pQuiet) && quietRuns.length >= 2 && (pQuiet.wakeAttempts ?? []).length === 0 && (pQuiet.attentions ?? []).length === 0 && (pQuiet.events ?? []).length === 0,
+    `runs=${quietRuns.map((r: any) => r.verdict).join(",")} wakes=${pQuiet?.wakeAttempts?.length}`);
+  check("8 patrol: run evidence carries sensor evidence JSON (messages/status/approvals/background)",
+    /recentMessages/.test(String(quietRuns[0]?.evidence)) && /"sessions"/.test(String(quietRuns[0]?.evidence)) && /recentRuns/.test(String(quietRuns[0]?.evidence)));
+  const backedOff = await waitFor(async () => {
+    const w = await watchOf(wP.id);
+    const runs = (w.runs ?? []).filter((r: any) => r.kind === "patrol");
+    const lastAt = runs.at(-1)?.at ?? 0;
+    return (w.noChangeChecks ?? 0) >= 2 && w.nextRunAt != null && lastAt > 0 ? w : null;
+  }, 5000);
+  check("8 patrol: idle backoff grows next interval",
+    Boolean(backedOff) && (backedOff!.nextRunAt - ((backedOff!.runs ?? []).filter((r: any) => r.kind === "patrol").at(-1)?.at ?? 0)) > 500,
+    `next=${backedOff?.nextRunAt} last=${(backedOff?.runs ?? []).filter((r: any) => r.kind === "patrol").at(-1)?.at} sym=${backedOff?.noChangeChecks}`);
+
+  await promptSession(tPatrol, "出现进展 [[patrol:progress:核心模块已完成]]");
+  const pProg = await waitFor(async () => { const w = await watchOf(wP.id); return (w.runs ?? []).some((r: any) => r.kind === "patrol" && r.verdict === "progress") ? w : null; }, 6000);
+  check("8 patrol: progress verdict enters digest/panel but does NOT wake owner",
+    Boolean(pProg) && (pProg.wakeAttempts ?? []).length === 0 && (pProg.events ?? []).some((e: any) => e.kind === "progress"), `wakes=${pProg?.wakeAttempts?.length}`);
+
+  await promptSession(tPatrol, "需要确认 [[patrol:attention:需要确认方案]]");
+  const pAttn = await waitFor(async () => { const w = await watchOf(wP.id); return (w.attentions ?? []).find((a: any) => /需要确认方案/.test(a.summary)) ? w : null; }, 7000);
+  const pAttnWake = pAttn ? await waitFor(async () => { const w = await watchOf(wP.id); return (w.wakeAttempts ?? []).find((a: any) => a.delivered) ? w : null; }, 6000) : null;
+  check("8 patrol: attention verdict routes through WatchService → owner wake with evidence",
+    Boolean(pAttnWake) && (pAttnWake?.wakeAttempts ?? []).some((a: any) => a.delivered) && (await userTexts(owner)).some((t) => t.includes("系统关注回推") && t.includes(wP.id) && t.includes("需要确认方案")),
+    JSON.stringify({ attn: pAttn?.attentions, wake: pAttnWake?.wakeAttempts, runs: (await watchOf(wP.id)).runs?.slice(-4), next: (await watchOf(wP.id)).nextRunAt, observer: (await api("/api/observer-state")).body?.paused, looks: (await api("/api/observer-state")).body?.looks?.slice(0, 3) }));
+  const obsState = (await api("/api/observer-state")).body;
+  check("8 patrol: observer look recorded with verdict summary budget", (obsState?.looks ?? []).some((l: any) => l.watchId === wP.id && l.verdict === "attention" && l.summary === "需要确认方案" && l.budgetUsed === 1));
+  const autoPaused = await waitFor(async () => { const s = (await api("/api/observer-state")).body; return s?.paused ? s : null; }, 5000);
+  check("8 observer: auto-pauses after 3 raised items without feedback (anti-spam budget)",
+    Boolean(autoPaused) && /连续 3/.test(String(autoPaused?.pausedReason)), JSON.stringify({ paused: autoPaused?.paused, reason: autoPaused?.pausedReason }));
+  await api("/api/watches/" + wP.id + "/pause", { method: "POST", body: "{}" });
+  await api("/api/observer", { method: "POST", body: JSON.stringify({ resume: true }) });
+  const resumedObs = (await api("/api/observer-state")).body;
+  check("8 observer: resume clears paused state", resumedObs?.paused === false);
+
+  // invalid JSON + forbidden action → deterministic fallback + observer_error + no side effect
+  const tBad = await mkSession("target-bad");
+  await promptSession(tBad, "坏观测 [[patrol:invalid-json]]");
+  await waitFor(async () => (await messages(tBad)).some((m) => m.kind === "agent"), 5000);
+  const wBad = await mkWatch({ title: "坏JSON监督", mode: "patrol", targets: [{ id: tBad, kind: "session" }], ownerSessionId: owner,
+    patrol: { enabled: true, intervalMs: 2000, idleBackoffMs: 2000 }, wakePolicy: { mode: "both", cooldownMs: 0, mergeWindowMs: 0, maxPerHour: 50, maxPerDay: 100 } });
+  const badRun = await waitFor(async () => { const w = await watchOf(wBad.id); return (w.runs ?? []).find((r: any) => r.kind === "patrol") ? w : null; }, 6000);
+  check("8 patrol invalid JSON: observer_error recorded + fallback quiet (no wake)",
+    Boolean(badRun) && (badRun.runs ?? []).some((r: any) => r.kind === "patrol" && /observer_error/.test(String(r.error)) && r.verdict === "quiet") && (badRun.wakeAttempts ?? []).length === 0,
+    JSON.stringify({ runs: (await watchOf(wBad.id)).runs, state: (await watchOf(wBad.id)).state, next: (await watchOf(wBad.id)).nextRunAt, live: (await watchOf(wBad.id)).runtimeNote, wakes: (await watchOf(wBad.id)).wakeAttempts }));
+
+  const tForb = await mkSession("target-forbidden");
+  const wForb = await mkWatch({ title: "越权监督", mode: "patrol", targets: [{ id: tForb, kind: "session" }], ownerSessionId: owner,
+    patrol: { enabled: true, intervalMs: 60_000, idleBackoffMs: 60_000 }, wakePolicy: { mode: "both", cooldownMs: 0, mergeWindowMs: 0, maxPerHour: 50, maxPerDay: 100 } });
+  await promptSession(tForb, "越权 [[patrol:forbidden]]");
+  const gotForb = await waitFor(async () => (await messages(tForb)).some((m) => m.kind === "agent" && JSON.stringify(m.payload ?? {}).includes("越权")), 8000);
+  if (!gotForb) throw new Error(`forbidden target never replied: ${JSON.stringify(await messages(tForb)).slice(0, 500)}`);
+  await sleep(150);
+  await api(`/api/watches/${wForb.id}/patrol`, { method: "POST", body: "{}" });
+  const forbRun = await waitFor(async () => { const w = await watchOf(wForb.id); return (w.runs ?? []).some((r: any) => /disallowed action blocked/.test(String(r.error))) ? w : null; }, 6000);
+  check("8 patrol forbidden action: blocked + observer_error + no attention/wake side effect",
+    Boolean(forbRun) && (forbRun.attentions ?? []).length === 0 && (forbRun.wakeAttempts ?? []).length === 0,
+    JSON.stringify({ runs: (await watchOf(wForb.id)).runs?.map((r: any) => `${r.verdict}:${r.error}`), att: (await watchOf(wForb.id)).attentions }));
+  await api(`/api/watches/${wForb.id}/stop`, { method: "POST", body: "{}" });
+  await api(`/api/watches/${wBad.id}/stop`, { method: "POST", body: "{}" });
+
+  // pause / resume / immediate patrol / stop
+  const tLife = await mkSession("target-lifecycle");
+  await promptSession(tLife, "生命周期 [[patrol:quiet]]");
+  await waitFor(async () => (await messages(tLife)).some((m) => m.kind === "agent"), 5000);
+  const wLife = await mkWatch({ title: "生命周期监督", mode: "patrol", targets: [{ id: tLife, kind: "session" }], ownerSessionId: owner,
+    patrol: { enabled: true, intervalMs: 3000, idleBackoffMs: 3000 }, wakePolicy: { mode: "never" } });
+  await waitFor(async () => (await watchOf(wLife.id)).runs?.length > 0, 5000);
+  await api(`/api/watches/${wLife.id}/pause`, { method: "POST", body: "{}" });
+  const pausedAt = await watchOf(wLife.id);
+  const runsBeforePause = (pausedAt.runs ?? []).length;
+  await sleep(450);
+  const afterPause = await watchOf(wLife.id);
+  check("3 pause: state paused, nextRunAt cleared, no new patrol runs while paused",
+    pausedAt.state === "paused" && pausedAt.nextRunAt == null && (afterPause.runs ?? []).length === runsBeforePause, `runs ${runsBeforePause}->${afterPause.runs?.length}`);
+  const resumed = await api(`/api/watches/${wLife.id}/resume`, { method: "POST", body: "{}" });
+  const immediate = await api(`/api/watches/${wLife.id}/patrol`, { method: "POST", body: "{}" });
+  const afterPatrol = await waitFor(async () => { const w = await watchOf(wLife.id); return (w.runs ?? []).filter((r: any) => r.kind === "patrol").length > runsBeforePause ? w : null; }, 5000);
+  check("3 resume + patrol now: state active, immediate patrol adds a run", resumed.body?.state === "active" && immediate.body?.ok === true && Boolean(afterPatrol),
+    JSON.stringify(immediate.body));
+  await api(`/api/watches/${wLife.id}/stop`, { method: "POST", body: "{}" });
+  const stoppedAt = await watchOf(wLife.id);
+  const stopRuns = (stoppedAt.runs ?? []).length;
+  await sleep(400);
+  const afterStop = await watchOf(wLife.id);
+  check("3 stop: state stopped, nextRunAt null, no future runs", stoppedAt.state === "stopped" && stoppedAt.nextRunAt == null && (afterStop.runs ?? []).length === stopRuns);
+} catch (e) {
+  console.error(`FATAL: ${String((e as Error)?.stack ?? e)}`);
+  console.error(`--- server log tail ---\n${log.slice(-2500)}`);
+  fail++;
+}
+
+if (fail > 0) {
+  const rt = log.split("\n").filter((l) => /watch-runtime|\[watch\]|observer|Error|error:/.test(l));
+  console.log(`--- runtime log tail ---\n${rt.slice(-40).join("\n")}`);
+}
+await stopServer();
+console.log(`\nproactivity-v2: ${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

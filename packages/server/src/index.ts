@@ -800,8 +800,8 @@ function readApiHint(): string {
   const tokenPath = ensurePatrolTokenFile();
   const base = `http://127.0.0.1:${PORT}`;
   return tokenPath
-    ? `read token file ${tokenPath} (0600). Read sessions/watch/cron with e.g. curl --noproxy '*' -s -H "Authorization: Bearer $(cat ${tokenPath})" ${base}/api/sessions/<id>/messages ; ${base}/api/watches ; ${base}/api/watches/<watchId> ; ${base}/api/cron ; CLI: node bin/cli.mjs --api ${base} --token-file ${tokenPath} watch show <watchId>. All writes with this token return 403.`
-    : `read-only token is configured via environment; use it against ${base}/api/watches, /api/sessions/<id>/messages, /api/cron. All writes return 403.`;
+    ? `read token file ${tokenPath} (0600, 只读). Read-only API examples (all mutations with this token return 403): TOK=$(cat ${tokenPath}); curl --noproxy '*' -s -H "Authorization: Bearer $TOK" ${base}/api/watches ; ${base}/api/watches/<watchId> ; ${base}/api/sessions/<id>/messages ; ${base}/api/cron . Use these real read tools (files/logs/git + the read-only API) to judge whether there is genuine progress vs a bare heartbeat.`
+    : `read-only token is configured via environment; use it with Authorization: Bearer against ${base}/api/watches, /api/sessions/<id>/messages, /api/cron. All writes with it return 403.`;
 }
 // Enabled by default OFF unless HERMES_STUDIO_WATCH_OBSERVER=1 or toggled via /api/observer.
 const observerRunner: ObserverRunner = async (input, opts) => {
@@ -859,6 +859,9 @@ const observerRunner: ObserverRunner = async (input, opts) => {
           : typeof payload.content?.text === "string" ? payload.content.text : "";
         const m = txt.match(/\{[\s\S]*\}/);
         if (m) return m[0];
+        // A non-JSON reply is a real (invalid) observer answer, not a timeout: hand it back so
+        // ObserverEngine records observer_error immediately instead of waiting the whole budget.
+        if (!mgr.isBusy(sid)) return txt;
       }
       await new Promise((r) => setTimeout(r, 200));
     }
