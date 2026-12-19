@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { BackendId, EdgeKind, PlanSnapshot, SessionStage, SessionStatus, StatusNoteItem, StoredMessage, WatchAttentionView, WatchEventKind, WatchEventView, WatchReminderView, WatchState, WatchTargetView, WatchView, WatchMode, WatchSchedule, WatchPatrol, WatchWakePolicy, WatchSensorPolicy, WatchRunView, WatchWakeAttemptView, WatchWakeJobView, GoalView, GoalStepView, PlanProposalView, EvaluationView, LearnedRuleView, WatchFeedbackView, ObserverLookView, MorningBriefItem } from "../../../shared/src/index.js";
+import type { BackendId, EdgeKind, PlanSnapshot, SessionStage, SessionStatus, StatusNoteItem, StoredMessage, WatchAttentionView, WatchEventKind, WatchEventView, WatchObserverView, WatchReminderView, WatchState, WatchTargetView, WatchView, WatchMode, WatchSchedule, WatchPatrol, WatchWakePolicy, WatchSensorPolicy, WatchRunView, WatchWakeAttemptView, WatchWakeJobView, GoalView, GoalStepView, PlanProposalView, EvaluationView, LearnedRuleView, WatchFeedbackView, ObserverLookView, MorningBriefItem } from "../../../shared/src/index.js";
 import type { BackendHandshake, BackendHealth, BackendKind, BackendRow } from "../acp/registry.js";
 import { normalizeItems } from "../plan/plan.js";
 import { DEFAULT_NATIVE_PLAN_SOURCE } from "../acp/backends.js";
@@ -847,6 +847,22 @@ export class Store {
         watch_id text not null, session_id text not null, status text not null default 'active',
         last_seen_at integer, last_seq integer, created_at integer not null,
         primary key (watch_id, session_id)
+      );
+      -- v0.62.0 Fork Patrol: one warm read-only observer fork per watch + incremental evidence cursor +
+      -- the observer's own judgment notes. All additive; survives restarts.
+      create table if not exists watch_observers (
+        watch_id text primary key, observer_session_id text not null, forked_from text not null,
+        source_seq integer not null default 0, source_at integer,
+        created_at integer not null, updated_at integer not null, last_used_at integer,
+        mode text, backend text, last_error text
+      );
+      create index if not exists idx_watch_observers_session on watch_observers (observer_session_id);
+      create table if not exists watch_patrol_cursors (
+        watch_id text not null, target_id text not null, last_seq integer not null default 0,
+        updated_at integer not null, primary key (watch_id, target_id)
+      );
+      create table if not exists watch_observer_notes (
+        watch_id text primary key, notes text not null, updated_at integer not null
       );
       create table if not exists watch_runs (
         id integer primary key autoincrement, watch_id text not null, kind text not null,
@@ -3010,6 +3026,9 @@ export class Store {
     this.#db.prepare("delete from watch_attentions where watch_id = ?").run(id);
     this.#db.prepare("delete from watch_events where watch_id = ?").run(id);
     this.#db.prepare("delete from watch_runs where watch_id = ?").run(id);
+    this.#db.prepare("delete from watch_observers where watch_id = ?").run(id);
+    this.#db.prepare("delete from watch_patrol_cursors where watch_id = ?").run(id);
+    this.#db.prepare("delete from watch_observer_notes where watch_id = ?").run(id);
     this.#db.prepare("delete from watches where id = ?").run(id);
   }
 
@@ -3140,6 +3159,104 @@ export class Store {
       watchId: String(r.watch_id), sessionId: String(r.session_id), status: String(r.status),
       lastSeenAt: r.last_seen_at == null ? null : Number(r.last_seen_at), createdAt: Number(r.created_at),
     }));
+  }
+
+  // ---- v0.62.0 Fork Patrol: observer mappings, evidence cursors, observer notes ----
+  #observerRow(r: Record<string, unknown>): WatchObserverView {
+    return {
+      watchId: String(r.watch_id),
+      observerSessionId: String(r.observer_session_id),
+      forkedFrom: String(r.forked_from),
+      sourceSeq: Number(r.source_seq ?? 0),
+      sourceAt: r.source_at == null ? null : Number(r.source_at),
+      createdAt: Number(r.created_at ?? 0),
+      updatedAt: Number(r.updated_at ?? 0),
+      lastUsedAt: r.last_used_at == null ? null : Number(r.last_used_at),
+      mode: (r.mode as string | null) ?? null,
+      backend: (r.backend as string | null) ?? null,
+      lastError: (r.last_error as string | null) ?? null,
+    };
+  }
+
+  getWatchObserver(watchId: string): WatchObserverView | null {
+    const r = this.#db.prepare("select * from watch_observers where watch_id = ?").get(watchId) as Record<string, unknown> | undefined;
+    return r ? this.#observerRow(r) : null;
+  }
+
+  getWatchObserverBySession(sessionId: string): WatchObserverView | null {
+    const r = this.#db.prepare("select * from watch_observers where observer_session_id = ?").get(sessionId) as Record<string, unknown> | undefined;
+    return r ? this.#observerRow(r) : null;
+  }
+
+  listWatchObservers(): WatchObserverView[] {
+    const rows = this.#db.prepare("select * from watch_observers order by updated_at desc").all() as Record<string, unknown>[];
+    return rows.map((r) => this.#observerRow(r));
+  }
+
+  upsertWatchObserver(o: WatchObserverView): void {
+    this.#db.prepare(
+      `insert into watch_observers (watch_id, observer_session_id, forked_from, source_seq, source_at,
+         created_at, updated_at, last_used_at, mode, backend, last_error)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       on conflict(watch_id) do update set
+         observer_session_id = excluded.observer_session_id,
+         forked_from = excluded.forked_from,
+         source_seq = excluded.source_seq,
+         source_at = excluded.source_at,
+         updated_at = excluded.updated_at,
+         last_used_at = excluded.last_used_at,
+         mode = excluded.mode,
+         backend = excluded.backend,
+         last_error = excluded.last_error`,
+    ).run(
+      o.watchId, o.observerSessionId, o.forkedFrom, o.sourceSeq, o.sourceAt ?? null,
+      o.createdAt, o.updatedAt, o.lastUsedAt ?? null, o.mode ?? null, o.backend ?? null, o.lastError ?? null,
+    );
+  }
+
+  updateWatchObserver(watchId: string, patch: Partial<Pick<WatchObserverView,
+    "observerSessionId" | "forkedFrom" | "sourceSeq" | "sourceAt" | "updatedAt" | "lastUsedAt" | "mode" | "backend" | "lastError">>): void {
+    const cur = this.getWatchObserver(watchId);
+    if (!cur) return;
+    const next = { ...cur, ...patch, updatedAt: patch.updatedAt ?? cur.updatedAt };
+    this.upsertWatchObserver(next);
+  }
+
+  deleteWatchObserver(watchId: string): void {
+    this.#db.prepare("delete from watch_observers where watch_id = ?").run(watchId);
+  }
+
+  getPatrolCursor(watchId: string, targetId: string): number | null {
+    const r = this.#db.prepare("select last_seq from watch_patrol_cursors where watch_id = ? and target_id = ?")
+      .get(watchId, targetId) as { last_seq?: number } | undefined;
+    return r == null ? null : Number(r.last_seq ?? 0);
+  }
+
+  setPatrolCursor(watchId: string, targetId: string, lastSeq: number, now: number): void {
+    this.#db.prepare(
+      `insert into watch_patrol_cursors (watch_id, target_id, last_seq, updated_at) values (?, ?, ?, ?)
+       on conflict(watch_id, target_id) do update set last_seq = excluded.last_seq, updated_at = excluded.updated_at`,
+    ).run(watchId, targetId, Math.max(0, Math.floor(lastSeq)), now);
+  }
+
+  deletePatrolCursors(watchId: string): void {
+    this.#db.prepare("delete from watch_patrol_cursors where watch_id = ?").run(watchId);
+  }
+
+  getObserverNotes(watchId: string): string | null {
+    const r = this.#db.prepare("select notes from watch_observer_notes where watch_id = ?").get(watchId) as { notes?: string } | undefined;
+    return r ? String(r.notes ?? "") : null;
+  }
+
+  setObserverNotes(watchId: string, notes: string, now: number): void {
+    this.#db.prepare(
+      `insert into watch_observer_notes (watch_id, notes, updated_at) values (?, ?, ?)
+       on conflict(watch_id) do update set notes = excluded.notes, updated_at = excluded.updated_at`,
+    ).run(watchId, notes, now);
+  }
+
+  deleteObserverNotes(watchId: string): void {
+    this.#db.prepare("delete from watch_observer_notes where watch_id = ?").run(watchId);
   }
 
   addWatchRun(r: {

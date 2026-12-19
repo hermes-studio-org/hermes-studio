@@ -583,6 +583,21 @@ export interface WatchEventView {
   result?: WatchResultView | null;
 }
 
+/** Durable mapping between a watch and its warm, read-only forked observer session (v0.62.0). */
+export interface WatchObserverView {
+  watchId: string;
+  observerSessionId: string;
+  forkedFrom: string;
+  sourceSeq: number;
+  sourceAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+  lastUsedAt: number | null;
+  mode: string | null;
+  backend: string | null;
+  lastError: string | null;
+}
+
 export interface WatchView {
   id: string;
   /** Caller-chosen idempotency key for `POST /api/watches` (watcher scripts re-create safely). */
@@ -613,6 +628,8 @@ export interface WatchView {
   runtimeNote?: string | null;
   /** True when a session sensor row exists for this watch (machine-checkable anti-shell). */
   sensorBound?: boolean;
+  /** Present on watch detail when a warm read-only observer fork is bound to this watch. */
+  observer?: WatchObserverView | null;
   runs?: WatchRunView[];
   wakeAttempts?: WatchWakeAttemptView[];
   wakeJobs?: WatchWakeJobView[];

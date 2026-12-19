@@ -6021,7 +6021,7 @@ export class SessionManager {
    *  Note the capability is `unstable` in ACP and only some agents offer it (hermes does;
    *  it advertises session.fork). When the agent does not, this throws and the UI shows
    *  the reason instead of inventing a client-side "fork". */
-  async fork(id: string): Promise<SessionInfo> {
+  async fork(id: string, opts: { system?: boolean; title?: string } = {}): Promise<SessionInfo> {
     if (!this.#sessions.has(id)) await this.resume(id); // cold parent: wake it first
     const source = this.#need(id);
     if (!source.conn || !source.info.acpSessionId) throw new Error("session not ready — resume it first");
@@ -6048,7 +6048,7 @@ export class SessionManager {
       backend: source.info.backend,
       acpSessionId,
       cwd,
-      title: `${source.info.title} · fork`,
+      title: opts.title ?? `${source.info.title} · fork`,
       // "closed" so the rail treats it as a slot to open (resume spawns its child)
       status: "closed",
       pid: null,
@@ -6067,6 +6067,9 @@ export class SessionManager {
       // agent session if the agent lost the forked id — our copy is still the transcript) and by the
       // rail, which draws the lineage (#104).
       forkedFrom: id,
+      // v0.62.0 Patrol observer forks are cockpit machinery: hidden from the rail/session lists and
+      // marked as an observer for the runtime (same flag as the work-bulletin observer, #16).
+      ...(opts.system === true ? { system: true } : {}),
     });
     // A fork is a branch of the CONVERSATION the operator is reading, not of the agent's own context.
     // Copy the parent's rows BEFORE the rail hears about the new session, so nobody can open a
@@ -6077,7 +6080,18 @@ export class SessionManager {
     const branched = this.#store.copyTranscript(id, newId);
     this.#emitSessions();
     // bring it up exactly like a cold slot (spawn + loadSession of the forked id)
-    const info = await this.resume(newId);
+    let info: SessionInfo;
+    try {
+      info = await this.resume(newId);
+    } catch (e) {
+      // A failed startup means no live slot; remove the half-born hidden fork so a caller that falls
+      // back to a fresh observer does not leave an orphan system row behind.
+      if (!this.#sessions.has(newId)) {
+        this.#store.deleteSession(newId);
+        this.#emitSessions();
+      }
+      throw e;
+    }
     // With an empty parent AND an agent that replays nothing, the branch opens blank. Say it out
     // loud rather than letting it read as a brand-new conversation. Deferred: a long replay can
     // still be arriving when `resume` hands back.
@@ -6097,6 +6111,16 @@ export class SessionManager {
 
   hasSession(id: string): boolean {
     return this.#sessions.has(id);
+  }
+
+  /** Stop + purge a session row (used to release a watch's hidden observer fork). Never touches the
+   *  operator's rail because hidden observers are system rows; a live slot is stopped first so no
+   *  process outlives its row. */
+  async discardSession(id: string): Promise<void> {
+    const live = this.#sessions.get(id);
+    if (live) await this.#stop(live, "closed");
+    this.#store.deleteSession(id);
+    this.#emitSessions();
   }
 }
 
