@@ -62,7 +62,7 @@ check("quiet 非跨午夜窗口", quietHoursActive(at(13, 30), { enabled: true, 
   && !quietHoursActive(at(14, 0), { enabled: true, start: "13:00", end: "14:00" }));
 
 // ---- ② create / liveness -------------------------------------------------------------------
-const created = svc.create({ title: "盯构建", key: "build-1", ownerSessionId: "s1", chatDigest: true });
+const created = svc.create({ title: "盯构建", key: "build-1", ownerSessionId: "s1", chatDigest: true, staleAfterMs: 1e12, escalateAfterMs: 1e12 });
 const w1 = created.watch;
 check("创建 watch：active / revision 1 / chatDigest", w1.state === "active" && w1.revision === 1 && w1.chatDigest === true);
 const again = svc.create({ title: "重复建", key: "build-1" });
@@ -88,33 +88,33 @@ svc.emitEvent(w1.id, { kind: "progress", progress: "7/10 步" });
 now += 60_000;
 svc.tick(now);
 digests = notes("s1", "watch-digest");
-check("连续两窗同一 note 折叠：hits=2 且文本取最新", digests.length === 1 && digests[0].payload.hits === 2
-  && String(digests[0].payload.text).includes("7/10 步"), JSON.stringify(digests));
+check("连续两窗各留一行（v0.60.0：每窗 digest ≤1，不再折叠进同一行）", digests.length === 2
+  && String(digests[0].payload.text).includes("3/10 步") && String(digests[1].payload.text).includes("7/10 步"), JSON.stringify(digests));
 
 // chatDigest=false: no note
-const noDigest = svc.create({ title: "只进面板", ownerSessionId: "s1", chatDigest: false }).watch;
+const noDigest = svc.create({ title: "只进面板", ownerSessionId: "s1", chatDigest: false, staleAfterMs: 1e12, escalateAfterMs: 1e12 }).watch;
 svc.emitEvent(noDigest.id, { kind: "progress", progress: "不该进聊天" });
 now += 61_000;
 svc.tick(now);
-check("chatDigest=false → 不写 digest note", notes("s1", "watch-digest").length === 1);
+check("chatDigest=false → 不写 digest note", notes("s1", "watch-digest").length === 2);
 
 // global off: no note
 proactivity = { ...proactivity, enabled: false };
-const offWatch = svc.create({ title: "全局关时", ownerSessionId: "s1", chatDigest: true }).watch;
+const offWatch = svc.create({ title: "全局关时", ownerSessionId: "s1", chatDigest: true, staleAfterMs: 1e12, escalateAfterMs: 1e12 }).watch;
 svc.emitEvent(offWatch.id, { kind: "progress", progress: "关着不写" });
 now += 61_000;
 svc.tick(now);
-check("全局 enabled=false → 不写 digest note（状态仍记录）", notes("s1", "watch-digest").length === 1
+check("全局 enabled=false → 不写 digest note（状态仍记录）", notes("s1", "watch-digest").length === 2
   && store.getWatch(offWatch.id)?.progress === "关着不写");
 proactivity = { ...proactivity, enabled: true };
 
 // quiet hours: digest dropped; next window carries latest state
-const quietWatch = svc.create({ title: "静默窗", ownerSessionId: "s1", chatDigest: true }).watch;
+const quietWatch = svc.create({ title: "静默窗", ownerSessionId: "s1", chatDigest: true, staleAfterMs: 1e12, escalateAfterMs: 1e12 }).watch;
 now = at(23, 30);
 svc.emitEvent(quietWatch.id, { kind: "progress", progress: "静默期间旧状态" });
 now = at(23, 40);
 svc.tick(now);
-check("quiet hours → progress digest 丢弃", notes("s1", "watch-digest").length === 1);
+check("quiet hours → progress digest 排队不丢（窗口结束才发）", notes("s1", "watch-digest").length === 2);
 now = at(8, 5, 20);
 svc.emitEvent(quietWatch.id, { kind: "progress", progress: "出窗后最新状态" });
 now = at(8, 7, 20);
@@ -155,7 +155,7 @@ check("未通知的 attention 撤卡不发 dismiss", !dismissed.includes(`watch:
 
 // snooze holds a new attention until snooze ends
 now = at(11, 0, 20);
-const snz = svc.create({ title: "可暂停", ownerSessionId: "s1" }).watch;
+const snz = svc.create({ title: "可暂停", ownerSessionId: "s1", staleAfterMs: 1e12, escalateAfterMs: 1e12 }).watch;
 svc.snooze(snz.id, { minutes: 60 });
 notices.length = 0;
 svc.emitEvent(snz.id, { kind: "attention", fingerprint: "stall", summary: "卡住了" });
@@ -205,7 +205,7 @@ check("reminder 补一次后不重复", notices.filter((n) => n.activityId === `
 
 // ---- ⑥ 全局关时 terminal 不写 note，但状态照记 ---------------------------------------------
 proactivity = { ...proactivity, enabled: false };
-const offTerm = svc.create({ title: "关着结束", ownerSessionId: "s1" }).watch;
+const offTerm = svc.create({ title: "关着结束", ownerSessionId: "s1", staleAfterMs: 1e12, escalateAfterMs: 1e12 }).watch;
 const termNotes = notes("s1", "watch-terminal").length;
 svc.emitEvent(offTerm.id, { kind: "terminal", summary: "结束" });
 check("全局关：terminal 仍改状态但不写 note", store.getWatch(offTerm.id)?.state === "done"
@@ -213,7 +213,7 @@ check("全局关：terminal 仍改状态但不写 note", store.getWatch(offTerm.
 proactivity = { ...proactivity, enabled: true };
 
 // ---- ⑦ stop ---------------------------------------------------------------------------------
-const st = svc.create({ title: "手动停", ownerSessionId: "s1" }).watch;
+const st = svc.create({ title: "手动停", ownerSessionId: "s1", staleAfterMs: 1e12, escalateAfterMs: 1e12 }).watch;
 svc.stop(st.id);
 check("stop → state stopped + stoppedAt", store.getWatch(st.id)?.state === "stopped" && Boolean(store.getWatch(st.id)?.stoppedAt));
 check("stopped 后事件忽略", svc.emitEvent(st.id, { kind: "liveness", summary: "x" })?.ignored === true);
