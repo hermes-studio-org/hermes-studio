@@ -18,7 +18,7 @@ const check = (name: string, ok: boolean, detail = ""): void => {
   else { fail++; console.log(`FAIL  ${name}${detail ? `  — ${detail}` : ""}`); }
 };
 
-const PORT = 8967;
+const PORT = 18670 + Math.floor(Math.random() * 500);
 const BASE = `http://127.0.0.1:${PORT}`;
 const root = fs.mkdtempSync(path.join(os.tmpdir(), `proactivity-v2-${PORT}-`));
 const data = path.join(root, "data");
@@ -87,9 +87,10 @@ const startServer = async (): Promise<void> => {
   });
   child.stdout?.on("data", (b) => { log += String(b); });
   child.stderr?.on("data", (b) => { log += String(b); });
+  await sleep(250);
   for (let i = 0; i < 200; i++) {
     if (child.exitCode !== null) throw new Error(`server exited: ${log.slice(-1200)}`);
-    try { if ((await fetch(`${BASE}/healthz`)).ok) return; } catch { /* wait */ }
+    try { if ((await fetch(`${BASE}/healthz`)).ok) { if (child.exitCode !== null) throw new Error(`server exited after healthz: ${log.slice(-1200)}`); return; } } catch (err) { if (String(err).includes("server exited")) throw err; }
     await sleep(100);
   }
   throw new Error(`server did not come up: ${log.slice(-800)}`);
@@ -558,6 +559,18 @@ try {
     Boolean(budFirst) && (await userTexts(ownerBud)).filter((t) => t.includes("系统关注回推")).length === 1 &&
     (budAfter.runs ?? []).some((r: any) => r.decision === "budget-hour") && (budAfter.attentions ?? []).some((a: any) => a.fingerprint === "bud-2"),
     JSON.stringify({ runs: budAfter.runs?.map((r: any) => r.decision) }));
+
+  const ownerDay = await mkSession("owner-daybudget");
+  const wDay = await wakeWatch("日预算", ownerDay, { mode: "both", cooldownMs: 0, mergeWindowMs: 0, maxPerHour: 50, maxPerDay: 1 });
+  await emitEv(wDay.id, { kind: "attention", fingerprint: "day-1", summary: "日预算一", urgency: "now" });
+  const dayFirst = await waitFor(async () => { const w = await watchOf(wDay.id); return (w.wakeAttempts ?? []).some((a: any) => a.delivered) ? w : null; }, 5000);
+  await emitEv(wDay.id, { kind: "attention", fingerprint: "day-2", summary: "日预算二", urgency: "now" });
+  await sleep(500);
+  const dayAfter = await watchOf(wDay.id);
+  check("14 budget: daily wake cap skips further wake, event stays in panel",
+    Boolean(dayFirst) && (await userTexts(ownerDay)).filter((t) => t.includes("系统关注回推")).length === 1 &&
+    (dayAfter.runs ?? []).some((r: any) => r.decision === "budget-day") && (dayAfter.attentions ?? []).some((a: any) => a.fingerprint === "day-2"),
+    JSON.stringify({ runs: dayAfter.runs?.map((r: any) => r.decision) }));
 
   const ownerG = await mkSession("owner-gone");
   const wFail = await wakeWatch("唤醒失败", ownerG, { mode: "both", cooldownMs: 0, mergeWindowMs: 0, maxPerHour: 50, maxPerDay: 100 });

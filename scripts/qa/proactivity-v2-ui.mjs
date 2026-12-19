@@ -17,8 +17,8 @@ const check = (name, ok, detail = "") => {
   if (ok) { pass++; console.log(`PASS  ${name}${detail ? `  — ${detail}` : ""}`); }
   else { fail++; console.log(`FAIL  ${name}${detail ? `  — ${detail}` : ""}`); }
 };
-const PORT = 8968;
-const CDP_PORT = 9299;
+const PORT = 18170 + Math.floor(Math.random() * 500);
+const CDP_PORT = 19200 + Math.floor(Math.random() * 400);
 const BASE = `http://127.0.0.1:${PORT}`;
 const CDP = `http://127.0.0.1:${CDP_PORT}`;
 const EDGE = "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge";
@@ -57,9 +57,10 @@ const startServer = async () => {
   server = spawn(process.execPath, ["--import", "tsx", "packages/server/src/index.ts"], { cwd: REPO, env: serverEnv(), stdio: ["ignore", "pipe", "pipe"] });
   server.stdout.on("data", (b) => { serverLog += String(b); });
   server.stderr.on("data", (b) => { serverLog += String(b); });
+  await sleep(250);
   for (let i = 0; i < 200; i++) {
     if (server.exitCode !== null) throw new Error(`server exited: ${serverLog.slice(-1200)}`);
-    try { const r = await fetch(`${BASE}/healthz`); if (r.ok) return; } catch { /* wait */ }
+    try { if ((await fetch(`${BASE}/healthz`)).ok) { if (server.exitCode !== null) throw new Error(`server exited after healthz: ${serverLog.slice(-1200)}`); return; } } catch (err) { if (String(err).includes("server exited")) throw err; }
     await sleep(100);
   }
   throw new Error(`server did not start: ${serverLog.slice(-1200)}`);

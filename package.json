@@ -151,6 +151,7 @@
     "proactivity-units": "tsx scripts/qa/proactivity-contract-units.mts",
     "proactivity-e2e": "tsx scripts/qa/proactivity-v060.mts",
     "proactivity-mutation": "tsx scripts/qa/mutation-v060.mts",
+    "proactivity-v2-mutation": "tsx scripts/qa/mutation-v2.mts",
     "cron-board-dom": "node scripts/qa/cron-board-dom.mjs",
     "turn-reply-units": "tsx scripts/qa/turn-reply-units.mts",
     "rail-nav-dom": "node scripts/qa/rail-nav-dom.mjs",

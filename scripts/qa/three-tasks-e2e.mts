@@ -16,7 +16,7 @@ const check = (name: string, ok: boolean, detail = ""): void => {
   if (ok) { pass++; console.log(`PASS  ${name}${detail ? `  — ${detail}` : ""}`); }
   else { fail++; console.log(`FAIL  ${name}${detail ? `  — ${detail}` : ""}`); }
 };
-const PORT = 8971;
+const PORT = 19170 + Math.floor(Math.random() * 500);
 const BASE = `http://127.0.0.1:${PORT}`;
 const root = fs.mkdtempSync(path.join(os.tmpdir(), `three-tasks-${PORT}-`));
 const data = path.join(root, "data");
@@ -42,9 +42,10 @@ const startServer = async (): Promise<void> => {
   child = spawn(process.execPath, ["--import", "tsx", "packages/server/src/index.ts"], { cwd: REPO, env: serverEnv(), stdio: ["ignore", "pipe", "pipe"] });
   child.stdout?.on("data", (b) => { log += String(b); });
   child.stderr?.on("data", (b) => { log += String(b); });
+  await sleep(250);
   for (let i = 0; i < 200; i++) {
     if (child.exitCode !== null) throw new Error(`server exited: ${log.slice(-1200)}`);
-    try { if ((await fetch(`${BASE}/healthz`)).ok) return; } catch { /* wait */ }
+    try { if ((await fetch(`${BASE}/healthz`)).ok) { if (child.exitCode !== null) throw new Error(`server exited after healthz: ${log.slice(-1200)}`); return; } } catch (err) { if (String(err).includes("server exited")) throw err; }
     await sleep(100);
   }
   throw new Error(`server did not come up: ${log.slice(-900)}`);
