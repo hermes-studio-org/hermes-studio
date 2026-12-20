@@ -77,9 +77,28 @@ export interface PatrolResult {
   durationMs: number;
   budgetUsed: number;
   fallback?: boolean;
+  /** True when this call was skipped because the same watch already has a look in flight. */
+  skipped?: boolean;
 }
 
-export type ObserverRunner = (input: ObserverInput, opts: { timeoutMs: number; signal: AbortSignal }) => Promise<unknown>;
+/** Options handed to an observer runner. Patrol looks no longer have a short wall-clock budget:
+ *  they run until a conclusion, guarded by a no-progress watchdog (`stallMs`) and a wide safety
+ *  cap (`hardMs`). `timeoutMs` remains for the legacy reactive look path. */
+export interface ObserverRunOptions {
+  signal: AbortSignal;
+  /** Legacy reactive-look timeout; patrol looks ignore it (kept for API compatibility). */
+  timeoutMs?: number;
+  /** No-progress watchdog (patrol): abort when busy with no new message/tool activity for this long. */
+  stallMs?: number;
+  /** Wide safety cap (patrol): never hang forever; a parseable JSON verdict already emitted wins. */
+  hardMs?: number;
+  /** Call once the prompt has been submitted and the observer is working toward a conclusion. */
+  armStall?: () => void;
+  /** Call whenever the observer makes observable progress; resets the stall watchdog timer. */
+  reportProgress?: () => void;
+}
+
+export type ObserverRunner = (input: ObserverInput, opts: ObserverRunOptions) => Promise<unknown>;
 
 export interface ObserverDeps {
   store: Store;
@@ -92,10 +111,10 @@ export interface ObserverDeps {
   now?: () => number;
   budget?: Partial<ObserverBudget>;
   mergeMs?: number;
-  /** Cold forked/resumed observers may need a backend process spawn before the prompt starts. */
-  coldStartTimeoutMs?: number;
-  /** True when this look has no live warm observer yet (first fork, target change, or cold resume). */
-  needsColdStart?: (input: ObserverInput) => boolean;
+  /** Patrol no-progress watchdog duration (default OBSERVER_STALL_DEFAULT_MS). */
+  stallMs?: number;
+  /** Patrol hard safety cap (default OBSERVER_HARD_DEFAULT_MS). */
+  hardMs?: number;
   log?: (line: string) => void;
 }
 
@@ -113,8 +132,16 @@ export const OBSERVER_BUDGET_DEFAULT: ObserverBudget = {
   perDay: 720,
 };
 
-/** A real backend's cold fork/resume spawns a process (~15-20 s on Hermes), then the prompt runs.
- *  Only the cold look gets this larger allowance; warm looks and reactive observers keep timeoutMs. */
+/** v0.62.4: no short cold/warm wall-clock timeout for patrol looks. An observer that is busy
+ *  (prompt submitted, no conclusion yet) but makes no observable progress for this long is
+ *  considered stalled: abort the look, release the observer session, record observer_error/degraded
+ *  and fall back to quiet. Progress (new message / tool call / tool result) resets the timer. */
+export const OBSERVER_STALL_DEFAULT_MS = 120_000;
+/** Wide hard safety cap only (never hang forever). If a parseable JSON verdict was already emitted
+ *  when the cap is reached, the runner returns it and the look succeeds instead of falling back. */
+export const OBSERVER_HARD_DEFAULT_MS = 600_000;
+/** @deprecated v0.62.4: patrol looks no longer use the 45s cold-start wall-clock timeout. The
+ *  constant is kept so old imports do not break; cold/warm/fresh looks all use stallMs+hardMs. */
 export const OBSERVER_COLD_START_DEFAULT_MS = 45_000;
 
 interface PendingBurst {
@@ -130,14 +157,20 @@ export class ObserverEngine {
   #now: () => number;
   #budget: ObserverBudget;
   #mergeMs: number;
+  #stallMs: number;
+  #hardMs: number;
   #pending = new Map<string, PendingBurst>();
   #inFlight = 0;
+  /** Single-flight defense inside the engine: one patrol look per watch at a time. */
+  #patrolInFlight = new Set<string>();
 
   constructor(deps: ObserverDeps) {
     this.#deps = deps;
     this.#now = deps.now ?? (() => Date.now());
     this.#budget = { ...OBSERVER_BUDGET_DEFAULT, ...(deps.budget ?? {}) };
     this.#mergeMs = deps.mergeMs ?? 120;
+    this.#stallMs = deps.stallMs && deps.stallMs > 0 ? deps.stallMs : OBSERVER_STALL_DEFAULT_MS;
+    this.#hardMs = deps.hardMs && deps.hardMs > 0 ? deps.hardMs : OBSERVER_HARD_DEFAULT_MS;
   }
 
   stateView(): ObserverStateView {
@@ -213,6 +246,14 @@ export class ObserverEngine {
       });
       return { ...base, decision: "observer_paused", error: err, fallback: true, reason: "deterministic fallback" };
     }
+    // Single-flight: a scheduled tick or manual patrol request while this watch's previous look is
+    // still running must skip, never stack a second observer session on the same watch.
+    if (this.#patrolInFlight.has(watch.id)) {
+      return {
+        ...base, decision: "in_flight", summary: "", evidence,
+        reason: "patrol already in flight", skipped: true, durationMs: 0,
+      };
+    }
     const within = this.#withinBudget(started);
     if (!within.ok) {
       const err = `observer_error: ${within.why}`;
@@ -255,28 +296,19 @@ export class ObserverEngine {
       rules,
     };
     const controller = new AbortController();
-    const coldStart = Boolean(this.#deps.needsColdStart?.(input));
-    const lookTimeoutMs = coldStart
-      ? Math.max(this.#budget.timeoutMs, this.#deps.coldStartTimeoutMs ?? OBSERVER_COLD_START_DEFAULT_MS)
-      : this.#budget.timeoutMs;
+    this.#patrolInFlight.add(watch.id);
     let raw: unknown;
     let error: string | null = null;
+    const stallMs = this.#stallMs;
+    const hardMs = this.#hardMs;
     this.#inFlight += 1;
     try {
-      raw = await Promise.race([
-        this.#deps.runner(input, { timeoutMs: lookTimeoutMs, signal: controller.signal }),
-        new Promise((_, reject) => {
-          const t = setTimeout(() => {
-            controller.abort();
-            reject(new Error("observer timeout"));
-          }, lookTimeoutMs);
-          t.unref?.();
-        }),
-      ]);
+      raw = await this.#runPatrolJob(input, controller, stallMs, hardMs);
     } catch (e) {
       error = `observer_error: ${String((e as Error)?.message ?? e)}`;
     } finally {
       this.#inFlight -= 1;
+      this.#patrolInFlight.delete(watch.id);
     }
     const durationMs = this.#now() - started;
     let verdict = error ? null : validateObserverOutput(raw);
@@ -288,7 +320,10 @@ export class ObserverEngine {
     }
     if (!verdict) {
       error = error ?? "observer_error: invalid output";
-      const det = opts.deterministicSignal === "attention" || opts.deterministicSignal === "terminal"
+      // Watcher/transport failures (stall watchdog, hard cap) must not raise a false attention;
+      // the deterministic sensor signal only survives ordinary observer failures.
+      const watchdogFailure = /observer_error: observer (?:stalled|hard limit)/.test(error);
+      const det = !watchdogFailure && (opts.deterministicSignal === "attention" || opts.deterministicSignal === "terminal")
         ? opts.deterministicSignal
         : "quiet";
       verdict = {
@@ -320,6 +355,84 @@ export class ObserverEngine {
       summary: verdict.summary ?? "", reason: verdict.reason ?? null,
       evidence, error, durationMs, budgetUsed: capped, fallback: Boolean(error),
     };
+  }
+
+  /** Runs one patrol look under the no-progress watchdog and the wide hard safety cap. There is
+   *  deliberately NO short wall-clock timeout: cold fork, fresh observer and warm reuse all run
+   *  until the observer returns a verdict. The stall timer is armed once the runner reports the
+   *  prompt was submitted (`armStall`), and every observable progress event resets it. */
+  async #runPatrolJob(input: ObserverInput, controller: AbortController, stallMs: number, hardMs: number): Promise<unknown> {
+    const runner = this.#deps.runner;
+    if (!runner) throw new Error("observer runner not configured");
+    let settled = false;
+    let stallArmed = false;
+    let stallTimer: ReturnType<typeof setTimeout> | null = null;
+    let hardTimer: ReturnType<typeof setTimeout> | null = null;
+    let graceTimer: ReturnType<typeof setTimeout> | null = null;
+    return await new Promise((resolve, reject) => {
+      const cleanup = () => {
+        if (stallTimer) clearTimeout(stallTimer);
+        if (hardTimer) clearTimeout(hardTimer);
+        if (graceTimer) clearTimeout(graceTimer);
+        stallTimer = null; hardTimer = null; graceTimer = null;
+      };
+      const fail = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      };
+      const resetStall = () => {
+        if (settled || !stallArmed) return;
+        if (stallTimer) clearTimeout(stallTimer);
+        stallTimer = setTimeout(() => {
+          const err = new Error(`observer stalled: no progress for ${stallMs}ms`);
+          controller.abort(err);
+          fail(err);
+        }, stallMs);
+        stallTimer.unref?.();
+      };
+      const armStall = () => {
+        stallArmed = true;
+        resetStall();
+      };
+      const reportProgress = () => {
+        if (!stallArmed) return;
+        resetStall();
+      };
+      hardTimer = setTimeout(() => {
+        if (settled) return;
+        const err = new Error(`observer hard limit exceeded (${hardMs}ms)`);
+        controller.abort(err);
+        // Wide-cap grace: a runner that already emitted a parseable JSON verdict can return it
+        // now and still win; otherwise the look fails deterministically after a short grace.
+        graceTimer = setTimeout(() => fail(err), 300);
+        graceTimer.unref?.();
+      }, hardMs);
+      hardTimer.unref?.();
+      let p: Promise<unknown>;
+      try {
+        p = Promise.resolve(runner(input, {
+          signal: controller.signal, stallMs, hardMs, armStall, reportProgress,
+        }));
+      } catch (e) {
+        fail(e instanceof Error ? e : new Error(String(e)));
+        return;
+      }
+      p.then((v) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(v);
+      }, (e) => {
+        if (settled) return;
+        if (controller.signal.aborted && controller.signal.reason instanceof Error) {
+          fail(controller.signal.reason);
+        } else {
+          fail(e instanceof Error ? e : new Error(String(e)));
+        }
+      });
+    });
   }
 
   #withinBudget(now: number): { ok: boolean; why?: string } {

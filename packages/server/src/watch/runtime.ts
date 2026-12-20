@@ -92,6 +92,11 @@ export class WatchRuntime {
     return this.#deps.runtimeEnabled ? this.#deps.runtimeEnabled() : true;
   }
 
+  /** True while a patrol look is running for this watch (single-flight admission for manual patrol). */
+  isPatrolInFlight(watchId: string): boolean {
+    return this.#inFlightPatrol.has(watchId);
+  }
+
   /** Hook called by WatchService when a runtime watch is created or patched. */
   onWatchChanged(watch: WatchView, kind: "created" | "updated"): void {
     if (watch.mode === "supervise") {
@@ -618,9 +623,11 @@ export class WatchRuntime {
     if (this.#inFlightPatrol.has(w.id)) return;
     const patrol = w.patrol!;
     this.#inFlightPatrol.add(w.id);
-    // Advance the schedule immediately so overlapping ticks cannot double-start.
+    // Advance the schedule immediately so overlapping ticks cannot double-start. Do NOT advance
+    // lastLookAt here: it is the success heartbeat used by stale detection, so a run of watchdog/
+    // hard-cap failures must age out and reach stale attention instead of looking alive.
     const nominal = Math.max(patrol.intervalMs, 50);
-    this.#deps.service.runtimeUpdate(w.id, { nextRunAt: now + nominal, lastLookAt: now });
+    this.#deps.service.runtimeUpdate(w.id, { nextRunAt: now + nominal });
     const runId = `patrol_${randomUUID().slice(0, 10)}`;
     void this.#runPatrol(w, runId).finally(() => { this.#inFlightPatrol.delete(w.id); });
   }
@@ -651,6 +658,7 @@ export class WatchRuntime {
         }
       }
     }
+    if (result.skipped) return; // single-flight guard already prevented a second look
     const cur = this.#deps.store.getWatch(w.id);
     if (!cur || isTerminalWatchState(cur.state) || cur.state === "paused") return;
     const at = this.#now();
@@ -661,8 +669,13 @@ export class WatchRuntime {
     });
     if (result.error) {
       this.#deps.service.runtimeUpdate(w.id, { sensorLive: `degraded: ${String(result.error).slice(0, 160)}` });
-    } else if (cur.runtimeNote?.startsWith("degraded:")) {
-      this.#deps.service.runtimeUpdate(w.id, { sensorLive: null });
+    } else {
+      // Only a successful look advances the heartbeat; watchdog/hard-cap failures keep the old
+      // lastLookAt so stale detection eventually fires after repeated failures (#161 path).
+      this.#deps.service.runtimeUpdate(w.id, { lastLookAt: at });
+      if (cur.runtimeNote?.startsWith("degraded:")) {
+        this.#deps.service.runtimeUpdate(w.id, { sensorLive: null });
+      }
     }
     const checks = (cur.patrolChecks ?? 0) + 1;
     let quietStreak = cur.noChangeChecks ?? 0;

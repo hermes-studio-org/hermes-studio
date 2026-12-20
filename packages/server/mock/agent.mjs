@@ -667,6 +667,54 @@ const agent = () => ({
       if (all.length) scope = all[all.length - 1][0];
     }
     if (/"mode"\s*:\s*"patrol"/.test(text)) {
+      // v0.62.4 QA: simulate a busy observer doing slow read-only work with periodic tool
+      // progress, or a stuck observer that emits one tool call and then goes silent.
+      // Marker: [[patrol:slow:<totalMs>:<stepMs>[:<verdict>[:<summary>]]]]
+      const slow = /\[\[patrol:slow:(\d+):(\d+)(?::(quiet|progress|attention|terminal)(?::([^\]]+))?)?\]\]/.exec(scope);
+      if (slow) {
+        const totalMs = Math.max(50, Number(slow[1]) || 1000);
+        const stepMs = Math.max(20, Number(slow[2]) || 200);
+        const verdict = slow[3] || "quiet";
+        const summary = slow[4]?.trim() || "mock slow tool finished";
+        const toolCallId = `tc-${sessionId}-patrol-slow-${Date.now()}`;
+        await send(agent._conn, sessionId, {
+          sessionUpdate: "tool_call", toolCallId, title: "Read workspace evidence", kind: "read",
+          status: "in_progress", rawInput: { path: "." },
+        });
+        const started = Date.now();
+        let chunk = 0;
+        while (Date.now() - started < totalMs) {
+          await sleep(Math.min(stepMs, Math.max(1, totalMs - (Date.now() - started))));
+          chunk += 1;
+          await send(agent._conn, sessionId, {
+            sessionUpdate: "tool_call_update", toolCallId, status: "in_progress",
+            rawOutput: `read chunk ${chunk} (${Date.now() - started}ms)`,
+          });
+        }
+        await send(agent._conn, sessionId, {
+          sessionUpdate: "tool_call_update", toolCallId, status: "completed",
+          rawOutput: "evidence read complete",
+        });
+        const out = JSON.stringify({
+          verdict, summary, evidence: "mock slow read-only patrol; progress observed",
+          actions: [], reason: "mock slow tool", heldBack: "", notes: "", steps: 2,
+        });
+        await send(agent._conn, sessionId, {
+          sessionUpdate: "agent_message_chunk", content: { type: "text", text: out },
+        });
+        return { stopReason: "end_turn" };
+      }
+      // Marker: [[patrol:stall[:<ms>]]] — one tool call, then silence (no progress).
+      const stall = /\[\[patrol:stall(?::(\d+))?\]\]/.exec(scope);
+      if (stall) {
+        const stallMs = Math.max(1000, Number(stall[1]) || 30_000);
+        await send(agent._conn, sessionId, {
+          sessionUpdate: "tool_call", toolCallId: `tc-${sessionId}-patrol-stall-${Date.now()}`,
+          title: "Read workspace evidence", kind: "read", status: "in_progress", rawInput: { path: "." },
+        });
+        await sleep(stallMs);
+        return { stopReason: "end_turn" };
+      }
       if (/\[\[patrol:invalid-json\]\]/.test(scope)) {
         await send(agent._conn, sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "this is not json" } });
         return { stopReason: "end_turn" };

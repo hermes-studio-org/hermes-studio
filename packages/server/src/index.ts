@@ -52,7 +52,7 @@ import {
 } from "./settings.js";
 import { ObserverHub } from "./observer/hub.js";
 import { WatchService } from "./watch/service.js";
-import { ObserverEngine, OBSERVER_COLD_START_DEFAULT_MS, type ObserverInput, type ObserverRunner } from "./watch/observer.js";
+import { ObserverEngine, OBSERVER_STALL_DEFAULT_MS, OBSERVER_HARD_DEFAULT_MS, type ObserverInput, type ObserverRunner } from "./watch/observer.js";
 import { PatrolObserverSessions, type PatrolObserverManager } from "./watch/patrol-observer.js";
 import { GoalLedger } from "./watch/ledger.js";
 import { WatchRuntime, type CronSync } from "./watch/runtime.js";
@@ -830,19 +830,22 @@ const observerEnvMs = (name: string): number | undefined => {
   const n = Number(raw);
   return Number.isFinite(n) && n > 0 ? n : undefined;
 };
-const observerTimeoutMs = observerEnvMs("HERMES_STUDIO_WATCH_OBSERVER_TIMEOUT_MS");
-const observerColdStartMs = observerEnvMs("HERMES_STUDIO_WATCH_OBSERVER_COLD_START_MS");
+const observerStallMs = observerEnvMs("HERMES_STUDIO_WATCH_OBSERVER_STALL_MS");
+const observerHardMs = observerEnvMs("HERMES_STUDIO_WATCH_OBSERVER_HARD_MS");
+for (const legacyEnv of ["HERMES_STUDIO_WATCH_OBSERVER_TIMEOUT_MS", "HERMES_STUDIO_WATCH_OBSERVER_COLD_START_MS"]) {
+  if (process.env[legacyEnv]) {
+    console.log(`[watch] ${legacyEnv} is deprecated since v0.62.4 and ignored: patrol looks no longer have 15s/45s wall-clock timeouts; use HERMES_STUDIO_WATCH_OBSERVER_STALL_MS and HERMES_STUDIO_WATCH_OBSERVER_HARD_MS`);
+  }
+}
 observerEngine = new ObserverEngine({
   store,
   runner: observerRunner,
   enabled: observerEnabled,
   patrolEnabled: () => process.env.HERMES_STUDIO_WATCH_OBSERVER !== "0" && process.env.HERMES_STUDIO_WATCH_OBSERVER_BACKEND !== "none",
-  // v0.62.2: a cold fork/resume (first look, target change, or restore after restart) may spend
-  // 15-20 s spawning a real backend process before the prompt runs. Give only those looks the
-  // cold-start allowance; live warm looks keep the normal per-look timeout.
-  needsColdStart: (input) => patrolSessions.needsColdStart(input),
-  coldStartTimeoutMs: observerColdStartMs ?? OBSERVER_COLD_START_DEFAULT_MS,
-  ...(observerTimeoutMs ? { budget: { timeoutMs: observerTimeoutMs } } : {}),
+  // v0.62.4: no short cold/warm wall-clock timeout. The observer runs tools until it emits a
+  // verdict; a no-progress watchdog kills a stuck busy observer and a wide hard cap bounds hangs.
+  stallMs: observerStallMs ?? OBSERVER_STALL_DEFAULT_MS,
+  hardMs: observerHardMs ?? OBSERVER_HARD_DEFAULT_MS,
   log: (line) => console.log(line),
   onVerdict: (watchId, verdict) => {
     if (verdict.verdict === "quiet") return;
@@ -1392,7 +1395,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             if (action === "patrol" && req.method === "POST") {
               const body = (await readJson(req).catch(() => ({}))) as Record<string, unknown>;
               if (typeof body.at === "number") watchService.runtimeUpdate(id, { nextRunAt: body.at });
-              else watchService.patrolNow(id);
+              else if (runtimeRef.current?.isPatrolInFlight(id)) {
+                // Single-flight: a look is already running for this watch; skip the manual request
+                // instead of queueing another look (no stacked observer session).
+                watchService.broadcastSnapshot();
+                return send(res, 200, { ok: true, watchId: id, skipped: true, inFlight: true, nextRunAt: watchService.detail(id)?.nextRunAt ?? null });
+              } else watchService.patrolNow(id);
               watchService.broadcastSnapshot();
               return send(res, 200, { ok: true, watchId: id, nextRunAt: watchService.detail(id)?.nextRunAt ?? Date.now() });
             }
@@ -2900,7 +2908,11 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
             if (w.state !== "active" && w.state !== "stale") return send(res, 409, { error: `watch is ${w.state}`, code: "not_active" });
             if (w.mode === "scheduled") return send(res, 400, { error: "scheduled watches wake on their schedule, not patrol", code: "not_patrollable" });
             if (typeof body.at === "number") watchService.patch(id, { nextRunAt: body.at });
-            else watchService.patrolNow(id);
+            else if (runtimeRef.current?.isPatrolInFlight(id)) {
+              // Single-flight: never stack a second observer on the same watch.
+              watchService.broadcastSnapshot();
+              return send(res, 200, { ok: true, watchId: id, skipped: true, inFlight: true, nextRunAt: watchService.detail(id)?.nextRunAt ?? null });
+            } else watchService.patrolNow(id);
             watchService.broadcastSnapshot();
             return send(res, 200, { ok: true, watchId: id, nextRunAt: watchService.detail(id)?.nextRunAt ?? Date.now() });
           }

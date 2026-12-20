@@ -13,7 +13,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { BackendId, SessionInfo } from "../../../shared/src/index.js";
 import type { Store } from "../store/store.js";
-import type { ObserverInput, ObserverRunner } from "./observer.js";
+import type { ObserverInput, ObserverRunOptions, ObserverRunner } from "./observer.js";
 import { buildObserverPrompt } from "./observer-prompt.js";
 
 const READONLY_MODE = /read[-_ ]?only|readonly|plan/i;
@@ -61,7 +61,7 @@ export class PatrolObserverSessions {
   }
 
   /** ObserverRunner entry point: fork/reuse for session-kind patrols, fresh fallback otherwise. */
-  async run(input: ObserverInput, opts: { timeoutMs: number; signal: AbortSignal }): Promise<unknown> {
+  async run(input: ObserverInput, opts: ObserverRunOptions): Promise<unknown> {
     const prompt = buildObserverPrompt(input, this.#deps.readApiHint());
     if (input.mode === "patrol") {
       const targetId = input.targetSessionId ?? this.#targetOf(input);
@@ -95,33 +95,11 @@ export class PatrolObserverSessions {
     return hit ? String(hit.id) : null;
   }
 
-  /** A patrol look is cold when it must fork a target or resume a non-live observer session
-   *  (first look, target change, mapping/session lost, or after a server restart). Those looks
-   *  pay the backend's process-spawn cost before the prompt can run, so the caller gives them a
-   *  larger allowance than the normal per-look budget; live warm looks keep the normal timeout. */
-  needsColdStart(input: ObserverInput): boolean {
-    if (input.mode !== "patrol") return false;
-    const targetId = input.targetSessionId ?? this.#targetOf(input);
-    // No session target means run() goes straight to #freshLook, which creates a brand new
-    // observer session on every look. That spawn is just as cold as a first fork/resume, so it
-    // needs the cold-start allowance too (otherwise the first look always hits the warm timeout).
-    if (!targetId) return true;
-    const store = this.#deps.store;
-    const existing = store.getWatchObserver(input.watchId);
-    if (!existing) return true;
-    if (existing.forkedFrom !== targetId) return true;
-    if (!store.getSession(existing.observerSessionId)) return true;
-    try {
-      if (!this.#deps.sessions.hasSession(existing.observerSessionId)) return true;
-    } catch {
-      return true;
-    }
-    return false;
-  }
-
+  /** @deprecated v0.62.4: patrol looks no longer use a cold/warm wall-clock timeout. Cold forks
+   *  and fresh observer sessions are protected by the same no-progress watchdog + hard cap. */
   async #tryForkLook(
     input: ObserverInput, targetId: string, prompt: string,
-    opts: { timeoutMs: number; signal: AbortSignal },
+    opts: ObserverRunOptions,
   ): Promise<{ done: true; value: unknown } | { done: false }> {
     for (let attempt = 0; attempt < 2; attempt++) {
       const binding = await this.#ensureFork(input, targetId, opts);
@@ -135,6 +113,12 @@ export class PatrolObserverSessions {
         return { done: true, value };
       } catch (e) {
         const msg = String((e as Error)?.message ?? e);
+        // Watchdog abort / hard cap / signal cancellation: close + release the observer session
+        // and propagate the error so the engine records observer_error/degraded (no fresh retry).
+        if (opts.signal.aborted || /observer (?:stalled|hard limit|timeout)/i.test(msg)) {
+          await this.#releaseBinding(input.watchId, binding.sid, "watchdog-abort");
+          throw e;
+        }
         // A dead/closed fork is recoverable: drop its binding and re-fork once. A timeout keeps
         // the warm fork (it is slow, not dead) and is reported as an observer error instead.
         const dead = /no such session|session not found|not ready|closed|torn|exited|disconnect|connection|EPIPE/i.test(msg);
@@ -154,7 +138,7 @@ export class PatrolObserverSessions {
   }
 
   async #ensureFork(
-    input: ObserverInput, targetId: string, opts: { timeoutMs: number; signal: AbortSignal },
+    input: ObserverInput, targetId: string, opts: ObserverRunOptions,
   ): Promise<Binding | null> {
     const store = this.#deps.store;
     const watchId = input.watchId;
@@ -173,7 +157,7 @@ export class PatrolObserverSessions {
             if (!this.#deps.sessions.hasSession(existing.observerSessionId)) {
               await this.#deps.sessions.resume(existing.observerSessionId);
             }
-            await this.#deps.sessions.awaitReady(existing.observerSessionId, Math.min(opts.timeoutMs, 5000));
+            await this.#deps.sessions.awaitReady(existing.observerSessionId, Math.min(opts.hardMs ?? 30_000, 30_000));
             const backend = ((row.backend as BackendId | undefined) ?? (existing.backend as BackendId | null) ?? this.#deps.observerBackend());
             const mode = await this.#applyReadOnly(existing.observerSessionId, backend);
             store.updateWatchObserver(watchId, {
@@ -280,7 +264,7 @@ export class PatrolObserverSessions {
   }
 
   async #freshLook(
-    input: ObserverInput, prompt: string, opts: { timeoutMs: number; signal: AbortSignal },
+    input: ObserverInput, prompt: string, opts: ObserverRunOptions,
   ): Promise<unknown> {
     const backend = this.#deps.observerBackend();
     const scratch = path.join(this.#deps.scratchRoot(), `obs-${randomUUID().slice(0, 8)}`);
@@ -289,37 +273,86 @@ export class PatrolObserverSessions {
     const sid = String(created.id);
     try {
       await this.#applyReadOnly(sid, backend);
-      await this.#deps.sessions.awaitReady(sid, Math.min(opts.timeoutMs, 5000));
+      await this.#deps.sessions.awaitReady(sid, Math.min(opts.hardMs ?? 30_000, 30_000));
       return await this.#promptAndRead(sid, prompt, opts);
+    } catch (e) {
+      const msg = String((e as Error)?.message ?? e);
+      // Watchdog abort / hard cap / cancellation: fully release the fresh observer session row,
+      // not just close its process, so a stalled observer cannot leak resources.
+      if (opts.signal.aborted || /observer (?:stalled|hard limit|timeout)/i.test(msg)) {
+        await this.#discardSession(sid, input.watchId);
+      }
+      throw e;
     } finally {
       void this.#deps.sessions.closeSession(sid).catch(() => undefined);
     }
   }
 
-  async #promptAndRead(
-    sid: string, prompt: string, opts: { timeoutMs: number; signal: AbortSignal },
-  ): Promise<unknown> {
+  /** Submit the observer prompt and read its verdict without a short wall-clock deadline. While
+   *  the prompt is pending we watch the observer session's transcript: any new message/tool call/
+   *  tool result is progress and resets the engine's no-progress watchdog (via `reportProgress`).
+   *  On watchdog/hard-cap abort, an already emitted parseable JSON verdict still wins. */
+  async #promptAndRead(sid: string, prompt: string, opts: ObserverRunOptions): Promise<unknown> {
     const store = this.#deps.store;
-    const before = store.messagesAfter(sid, 0, 500).reduce((m, r) => Math.max(m, r.seq), 0);
-    await this.#deps.sessions.prompt(sid, prompt, []);
-    const deadline = Date.now() + opts.timeoutMs;
+    const before = typeof store.maxSeq === "function"
+      ? store.maxSeq(sid)
+      : store.messagesAfter(sid, 0, 500).reduce((m, r) => Math.max(m, r.seq), 0);
     const pollMs = this.#deps.pollMs ?? 120;
-    while (Date.now() < deadline && !opts.signal.aborted) {
-      const rows = store.messagesAfter(sid, before, 200).filter((r) => r.kind === "agent");
-      const last = rows.at(-1);
-      if (last) {
-        const payload = last.payload as { text?: unknown; content?: { text?: unknown } };
-        const txt = typeof payload.text === "string"
-          ? payload.text
-          : typeof payload.content?.text === "string" ? payload.content.text : "";
-        const m = txt.match(/\{[\s\S]*\}/);
-        if (m) return m[0];
-        // A non-JSON reply is a real (invalid) observer answer, not a timeout.
-        if (!this.#deps.sessions.isBusy(sid)) return txt;
+    const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+    type Row = { seq: number; kind: string; payload: unknown };
+    const readRows = (): Row[] => store.messagesAfter(sid, before, 500).map((r) => ({
+      seq: r.seq, kind: r.kind, payload: r.payload,
+    }));
+    const agentText = (rows: Row[]): string => {
+      const last = rows.filter((r) => r.kind === "agent").at(-1);
+      if (!last) return "";
+      const payload = last.payload as { text?: unknown; content?: { text?: unknown } };
+      return typeof payload?.text === "string"
+        ? payload.text
+        : typeof payload?.content?.text === "string" ? payload.content.text : "";
+    };
+    const parseJson = (rows: Row[]): string | null => {
+      const txt = agentText(rows);
+      const m = txt.match(/\{[\s\S]*\}/);
+      if (!m) return null;
+      try { JSON.parse(m[0]); return m[0]; } catch { return null; }
+    };
+    let promptDone = false;
+    let promptErr: unknown = null;
+    opts.armStall?.();
+    const promptP = Promise.resolve().then(() => this.#deps.sessions.prompt(sid, prompt, []));
+    promptP.then(() => { promptDone = true; }, (e) => { promptDone = true; promptErr = e; });
+    const hardMs = opts.hardMs && opts.hardMs > 0 ? opts.hardMs : null;
+    const hardDeadline = hardMs ? Date.now() + hardMs : null;
+    let sig = "";
+    for (;;) {
+      const rows = readRows();
+      const nextSig = rows.map((r) => `${r.seq}:${r.kind}:${JSON.stringify(r.payload)}`).join("|");
+      if (nextSig !== sig) {
+        sig = nextSig;
+        if (rows.length) opts.reportProgress?.();
       }
-      await new Promise((r) => setTimeout(r, pollMs));
+      const json = parseJson(rows);
+      if (json) return json;
+      if (opts.signal.aborted) {
+        const late = parseJson(rows);
+        if (late) return late;
+        const reason = opts.signal.reason;
+        if (reason instanceof Error) throw reason;
+        throw new Error(hardMs ? "observer hard limit exceeded" : "observer timeout");
+      }
+      if (promptDone) {
+        if (promptErr) throw promptErr;
+        // A non-JSON reply is a real (invalid) observer answer, not a stall/fallback.
+        return agentText(rows);
+      }
+      if (hardDeadline && Date.now() >= hardDeadline) {
+        const late = parseJson(rows);
+        if (late) return late;
+        throw new Error(`observer hard limit exceeded (${hardMs}ms)`);
+      }
+      await sleep(pollMs);
     }
-    throw new Error(opts.signal.aborted ? "observer timeout" : "observer timeout");
   }
 
   async #releaseBinding(watchId: string, sid: string, why: string): Promise<void> {
