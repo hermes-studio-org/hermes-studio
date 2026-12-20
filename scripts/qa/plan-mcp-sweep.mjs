@@ -218,8 +218,13 @@ check("the plan server speaks MCP (initialize)", init?.result?.serverInfo?.name 
 mcp.notify("notifications/initialized");
 const listed = await mcp.call("tools/list");
 const toolNames = (listed?.result?.tools ?? []).map((t) => t.name);
-check("…and offers exactly update_plan + read_plan",
-  JSON.stringify(toolNames) === JSON.stringify(["update_plan", "read_plan"]), JSON.stringify(toolNames));
+check("…and offers update_plan + read_plan + clear_plan",
+  JSON.stringify(toolNames) === JSON.stringify(["update_plan", "clear_plan", "read_plan"]), JSON.stringify(toolNames));
+const clearTool = (listed?.result?.tools ?? []).find((t) => t.name === "clear_plan");
+check("…with clear_plan describing explicit retirement (not empty items, history kept)",
+  /explicit clear/.test(clearTool?.description ?? "") && /transcript history/.test(clearTool?.description ?? "")
+  && /Do NOT use an empty `items` list/.test(clearTool?.description ?? ""),
+  String(clearTool?.description ?? "").slice(0, 180));
 // The description is the ONLY place an agent learns that this list is the one on screen and that its
 // own todo tool is not — the operator asked for that emphasis, so it is asserted rather than trusted.
 const updateTool = (listed?.result?.tools ?? []).find((t) => t.name === "update_plan");

@@ -2330,8 +2330,14 @@ export class Cockpit {
   }
 
   /** The server's plan object, as an event. Same folding as a frame — but this one also arrives in
-   *  the case where no frame ever will, which is precisely the case the card used to get wrong. */
-  #applyServerPlan(v: SessionView, plan: PlanSnapshot): void {
+   *  the case where no frame ever will, which is precisely the case the card used to get wrong.
+   *  A `null` object is the explicit retire verb (issue #162): the live card goes away, while the
+   *  transcript's rows (including any archived plan cards) are left exactly as they were. */
+  #applyServerPlan(v: SessionView, plan: PlanSnapshot | null): void {
+    if (!plan) {
+      v.plan = null;
+      return;
+    }
     this.#applyPlan(
       v,
       plan.items.map((i) => ({ content: i.content, status: i.status, priority: i.priority })),
@@ -2342,12 +2348,32 @@ export class Cockpit {
     );
   }
 
-  /** Ask for the plan object when a session opens. A failure here is not a hole: the replayed frames
-   *  are still whatever they are. */
+  /** Operator's explicit dismissal of the live plan card (issue #162). The server enforces
+   *  ownership (native ACP-frame rows keep their card) and returns 409 with the reason otherwise. */
+  async clearPlan(id: string): Promise<void> {
+    await this.#req<{ cleared: boolean; plan: PlanSnapshot | null }>(
+      `/api/sessions/${encodeURIComponent(id)}/plan`,
+      { method: "DELETE" },
+      { retry: false },
+    );
+    const v = this.byId.get(id);
+    if (v && v.plan) {
+      v.plan = null;
+      this.bump();
+    }
+  }
+
+  /** Ask for the plan object when a session opens. A failure here is not a hole: the replayed
+   *  frames are still whatever they are. When the server holds NO plan (never made, or explicitly
+   *  retired), clear any live plan the transcript replay may have reconstructed — otherwise a
+   *  cleared card would come back pinned after every reload (issue #162). */
   async #loadPlan(v: SessionView): Promise<void> {
     try {
       const { plan } = await this.#req<{ plan: PlanSnapshot | null }>(`/api/sessions/${v.info.id}/plan`);
-      if (!plan) return;
+      if (!plan) {
+        if (v.plan) { v.plan = null; this.bump(); }
+        return;
+      }
       this.#applyServerPlan(v, plan);
       this.bump();
     } catch {

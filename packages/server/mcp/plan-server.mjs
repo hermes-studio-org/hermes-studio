@@ -47,7 +47,9 @@ const TOOLS = [
       "every step, finished or not, in order. Statuses: pending, in_progress (at most one at a time), " +
       "completed, cancelled. Give `title` on your first call for a multi-step task — a short action " +
       "phrase (max 40 characters) naming the job, because that is the line the operator's completion " +
-      "notification shows on their phone. Without it the notification can only say the session's name.",
+      "notification shows on their phone. Without it the notification can only say the session's name. " +
+      "When the plan is over (finished, abandoned, or superseded), call `clear_plan` to retire the card " +
+      "— do NOT send an empty `items` list and do not keep a synthetic placeholder step just to close it.",
     inputSchema: {
       type: "object",
       properties: {
@@ -80,6 +82,16 @@ const TOOLS = [
       },
       required: ["items"],
     },
+  },
+  {
+    name: "clear_plan",
+    description:
+      "Retire this session's live plan card when the job is finished, abandoned, or superseded. " +
+      "This is the explicit clear: it removes the card from the operator's cockpit while leaving " +
+      "the transcript history of what was done untouched. Do NOT use an empty `items` list on " +
+      "`update_plan` (that is refused as a mistake), and do not add a placeholder row just to close " +
+      "the card. After clearing, a later `update_plan` starts a fresh plan normally.",
+    inputSchema: { type: "object", properties: {} },
   },
   {
     name: "read_plan",
@@ -125,6 +137,14 @@ async function callTool(name, args) {
   if (name === "read_plan") {
     const body = await callCockpit("read", {});
     return renderPlan(body?.plan);
+  }
+  if (name === "clear_plan") {
+    const body = await callCockpit("clear", {});
+    if (body?.accepted === false) {
+      return `${body.reason ?? "ignored: this session's plan comes from the agent's own frames"}. The plan on screen is unchanged.`;
+    }
+    if (body?.cleared === false) return "There is no plan card to clear.";
+    return "Plan card cleared. The transcript keeps the history of what was done; a later update_plan starts a fresh plan.";
   }
   if (name === "update_plan") {
     const items = Array.isArray(args?.items) ? args.items : null;

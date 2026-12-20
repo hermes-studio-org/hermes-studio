@@ -1754,6 +1754,14 @@ export class Store {
     return this.getPlan(sessionId) as PlanSnapshot;
   }
 
+  /** Retire the session's live plan card: delete the row, leaving the transcript untouched.
+   *  Returns whether a row existed. Explicitly named `clearPlan` because an empty `items` list on
+   *  the write paths is (and stays) a refusal, never a clear. */
+  clearPlan(sessionId: string): boolean {
+    const r = this.#db.prepare("delete from plans where session_id = ?").run(sessionId);
+    return Number(r.changes) > 0;
+  }
+
   /** 语音通话状态（issue #48）—— 读一行，缺省即「没在通话、没有欠着的边界」。 */
   getVoiceMode(sessionId: string): VoiceRow {
     const row = this.#db

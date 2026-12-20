@@ -2349,7 +2349,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (!out.ok) return send(res, 403, { error: out.error });
         return send(res, 200, { accepted: out.accepted, reason: out.reason, plan: out.plan });
       }
-      return send(res, 400, { error: "op must be 'read' or 'update'" });
+      if (body.op === "clear") {
+        const out = mgr.clearPlanFromMcp(sessionId, token);
+        if (!out.ok) return send(res, 403, { error: out.error });
+        return send(res, 200, { accepted: out.accepted, cleared: out.cleared, reason: out.reason, plan: out.plan });
+      }
+      return send(res, 400, { error: "op must be 'read', 'update' or 'clear'" });
     }
 
     // ---- outer lock: optional HTTP Basic, in front of EVERYTHING (static, /healthz,
@@ -3186,6 +3191,14 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
     const planReq = /^\/api\/sessions\/([^/]+)\/plan$/.exec(url.pathname);
     if (planReq && req.method === "GET") {
       return send(res, 200, { plan: store.getPlan(decodeURIComponent(planReq[1])) });
+    }
+    // Explicit operator dismissal of the live plan card (issue #162). An empty `items` list stays
+    // refused on the write paths; this is the deliberate "retire it" verb, and it never deletes the
+    // transcript rows. Ownership is enforced by the manager (native ACP-frame rows keep their card).
+    if (planReq && req.method === "DELETE") {
+      const out = mgr.clearPlanByOperator(decodeURIComponent(planReq[1]));
+      if (!out.ok) return send(res, out.status, { error: out.error, ...(out.code ? { code: out.code } : {}) });
+      return send(res, 200, { cleared: out.cleared, plan: out.plan });
     }
     // Directory browser for the new-slot workspace picker (dirs only, one level).
     if (url.pathname === "/api/fs/dirs" && req.method === "GET") {

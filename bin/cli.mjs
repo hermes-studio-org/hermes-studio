@@ -117,7 +117,10 @@ another one
                                       (a bigger --tail would return more) and chars (the exact
                                       returned text length, for pricing the prompt). --full was a
                                       0.34.0-only flag and is gone: passing it is bad_request.
-  hermes-studio session plan <id>           the plan object the operator's card renders
+  hermes-studio session plan <id> [--clear]
+                                      the plan object the operator's card renders; --clear retires
+                                      the live plan card explicitly (operator only; transcript
+                                      history is kept; a native ACP-frame backend keeps its card)
   hermes-studio session stage <id> <unclassified|todo|doing|done>
                                       move this session's LABEL on the operator's rail. The label is
                                       the operator's own statement and is NEVER inferred from a run,
@@ -1008,10 +1011,32 @@ if (cmd === "capabilities") {
     );
     out({ success: true, data, meta: meta(data) });
   } else if (verb === "plan") {
-    if (!id) fail("bad_request", "usage: hermes-studio session plan <id>");
-    if (args.length > 1) fail("bad_request", `unexpected argument "${args[1]}" (usage: hermes-studio session plan <id>)`);
-    const data = await call(`/api/cockpit/plan?id=${q(id)}`);
-    out({ success: true, data, meta: meta(data) });
+    const USAGE = "usage: hermes-studio session plan <id> [--clear]";
+    if (!id) fail("bad_request", USAGE);
+    const leftovers = args.slice(1).filter((a) => a !== "--clear");
+    if (leftovers.length) fail("bad_request", `unexpected argument "${leftovers[0]}" (${USAGE})`);
+    if (args.includes("--clear")) {
+      // Operator-only, like delete/archive: clearing retires the live plan card, and a session-
+      // scoped agent already has the explicit MCP verb (studio_plan clear_plan).
+      if (!OPERATOR) {
+        fail("no_identity", "clearing a plan card is an operator action — set HERMES_STUDIO_DATA so the CLI can read auth.token; inside a session use the studio_plan clear_plan tool. " + USAGE);
+      }
+      let res;
+      try {
+        res = await fetch(`${EP}/api/sessions/${q(id)}/plan`, { method: "DELETE", headers: headers(true) });
+      } catch (e) {
+        fail("unreachable", `the cockpit did not answer: ${e?.message ?? e}`);
+      }
+      const body = await res.json().catch(() => null);
+      if (!res.ok) {
+        fail(String(body?.error ?? `http_${res.status}`),
+          String(body?.message ?? body?.error ?? `the cockpit answered HTTP ${res.status}`));
+      }
+      out({ success: true, data: body, meta: meta(body) });
+    } else {
+      const data = await call(`/api/cockpit/plan?id=${q(id)}`);
+      out({ success: true, data, meta: meta(data) });
+    }
   } else if (verb === "send") {
     if (!id) fail("bad_request", "usage: hermes-studio session send <id> <text…>");
     // The text is the plain words after the id — an agent writing a sentence should not have to

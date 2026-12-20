@@ -166,7 +166,7 @@ const skill = path.resolve("skills/hermes-studio-cockpit/SKILL.md");
 check("hermes-studio-cockpit skill file exists", fs.existsSync(skill), skill);
 const skillText = fs.existsSync(skill) ? fs.readFileSync(skill, "utf8") : "";
 check("the skill documents the cross-session CLI (session list / send)",
-  /session list/.test(skillText) && /HERMES_STUDIO_COCKPIT_BIN/.test(skillText) && /session send/.test(skillText),
+  /session list/.test(skillText) && /STUDIO_COCKPIT_BIN/.test(skillText) && /session send/.test(skillText),
   skillText.slice(0, 200));
 
 await cleanup();

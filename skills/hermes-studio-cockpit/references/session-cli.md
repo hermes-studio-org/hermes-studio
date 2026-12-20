@@ -7,7 +7,7 @@ positional argument.
 "${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" session list [flags]
 "${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" session show <id>
 "${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" session messages <id> [--tail N]
-"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" session plan <id>
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" session plan <id> [--clear]
 "${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" session model <id> [<provider/model>] [--remember]
 "${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" session context-window <id> [--256k|--512k|--1m|--auto]
 "${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" session rename <id> "…name…" | --auto

@@ -1035,7 +1035,7 @@ export type ServerEvent =
   /** The session's plan object — the TRUTH the card renders, not the transcript's frames. Sent on
    *  every change, and the same object is available over GET /api/sessions/:id/plan, so a page that
    *  loads after the agent process died still renders the real plan instead of nothing. */
-  | { t: "plan"; sessionId: string; plan: PlanSnapshot }
+  | { t: "plan"; sessionId: string; plan: PlanSnapshot | null }
   /** context-window usage for a slot (ACP usage_update) */
   | { t: "usage"; sessionId: string; usage: UsageView }
   /** A browser notification for this machine (the web channel of the notify feature).
@@ -1218,7 +1218,9 @@ export const PLAN_GUIDANCE_ACTIVE = [
   "the ONLY one the cockpit shows the operator, so a built-in todo/checklist tool of yours will",
   "not be seen there. Mark a step completed once its work is actually verified, and drop or",
   "cancel what you are no longer doing. If you disagree with an item, change it rather than",
-  "quietly skipping it.",
+  "quietly skipping it. When the job is finished or abandoned, retire the card with",
+  "`clear_plan` — do not leave a placeholder step just to close it; a later `update_plan`",
+  "starts a fresh card.",
 ].join("\n");
 
 /** Injected when the backend's row feeds the card from its OWN native plan frames. */

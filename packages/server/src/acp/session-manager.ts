@@ -4550,6 +4550,55 @@ export class SessionManager {
     return { ok: true, accepted: true, plan };
   }
 
+  /** The plan MCP tool's explicit RETIRE verb (`clear_plan`, issue #162).
+   *
+   *  Separate from writePlanFromMcp on purpose: `items: []` stays refused as a mistake, while
+   *  saying "this plan is over, take the card down" is a deliberate act. The same one-writer check
+   *  applies — a backend that renders its own ACP frames keeps its card and the tool is refused.
+   *  Clearing removes only the live plan object; transcript history is untouched. */
+  clearPlanFromMcp(sessionId: string, token: string):
+    | { ok: true; accepted: boolean; cleared: boolean; reason?: string; plan: PlanSnapshot | null }
+    | { ok: false; error: string } {
+    const live = this.#sessions.get(sessionId);
+    if (!live) return { ok: false, error: "no such running session" };
+    if (!token || token !== live.planToken) return { ok: false, error: "bad plan token" };
+    const prev = this.#store.getPlan(sessionId);
+    const rowRendersFrames = nativePlanSourceOf(this.#specFor(live.info.backend)) !== "none";
+    if (!acceptsToolWrite(prev?.source, rowRendersFrames)) {
+      return {
+        ok: true, accepted: false, cleared: false, plan: prev ?? null,
+        reason: `this backend renders the agent's own ACP frames, and this session's plan (source: ${prev?.source}) is theirs, so the tool is ignored`,
+      };
+    }
+    const cleared = this.#store.clearPlan(sessionId);
+    if (cleared) this.#emit({ t: "plan", sessionId, plan: null });
+    return { ok: true, accepted: true, cleared, plan: null };
+  }
+
+  /** Operator's explicit dismiss from the live plan card (issue #162). Same ownership rule as the
+   *  tool: a row whose backend renders its own ACP frames keeps its card (409 plan_frames_owned);
+   *  an MCP-driven session's card can be retired even while its agent process is cold. Removing the
+   *  live object never touches the transcript rows — history stays. */
+  clearPlanByOperator(sessionId: string):
+    | { ok: true; cleared: boolean; plan: null }
+    | { ok: false; status: 404 | 409; code?: string; error: string } {
+    const live = this.#sessions.get(sessionId);
+    const row = this.#store.getSession(sessionId);
+    if (!live && !row) return { ok: false, status: 404, error: "no such session" };
+    const backendId = live?.info.backend ?? row?.backend ?? "";
+    const rowRendersFrames = nativePlanSourceOf(this.#specFor(backendId)) !== "none";
+    const prev = this.#store.getPlan(sessionId);
+    if (!acceptsToolWrite(prev?.source, rowRendersFrames)) {
+      return {
+        ok: false, status: 409, code: "plan_frames_owned",
+        error: "this backend renders the agent's own ACP frames, so its plan card stays with the backend",
+      };
+    }
+    const cleared = this.#store.clearPlan(sessionId);
+    if (cleared) this.#emit({ t: "plan", sessionId, plan: null });
+    return { ok: true, cleared, plan: null };
+  }
+
   /** The plan, handed to an agent that just (re)started, as an ACP `resource` content block: a
    *  stable URI plus the steps still owed. The card is fed by the plan OBJECT, but the AGENT's own
    *  copy died with its process — this block is the only thing that tells it the plan exists

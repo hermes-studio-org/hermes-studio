@@ -78,6 +78,8 @@
     "cockpit-disable-todo-sweep": "node scripts/qa/cockpit-disable-todo-sweep.mjs",
     "plan-service-sweep": "node scripts/qa/plan-service-sweep.mjs",
     "plan-mcp-sweep": "node scripts/qa/plan-mcp-sweep.mjs",
+    "plan-clear-sweep": "node scripts/qa/plan-clear-sweep.mjs",
+    "plan-clear-mutation": "tsx scripts/qa/mutation-plan-clear.mts",
     "plan-v2-sweep": "tsx scripts/qa/plan-v2-sweep.mts",
     "notify-testbed": "tsx scripts/notify-testbed.mts",
     "notify-smoke": "tsx scripts/notify-smoke.mts",

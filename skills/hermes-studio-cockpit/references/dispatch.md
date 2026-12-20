@@ -59,7 +59,12 @@ means no process: pass `--wake` or call `session wake` first.
 
 ## Clearing a plan card
 
-`update_plan` refuses an empty `items` array: an empty list is not a plan. There is no delete
-verb. To close a stale plan, push every step to a terminal status in one call — e.g. one
-`cancelled` row with the reason, or one `completed` row summing up the outcome. Then say the
-card shows a closed item, not nothing.
+`update_plan` refuses an empty `items` array: an empty list is not a plan. When a job is over
+(finished, abandoned, or superseded), retire the card explicitly with the `clear_plan` tool
+(MCP server `studio_plan`; search `studio_plan clear_plan` if deferred). Clearing removes the
+live card only — the transcript keeps the history of what was done — and a later `update_plan`
+starts a fresh card normally. Do not push a synthetic terminal row (a placeholder `completed`
+or `cancelled` step) just to close the card, and do not rely on clearing being automatic when
+a plan completes. The operator can dismiss the same live card from its × control (or
+`session plan <id> --clear`); a backend that renders its own native ACP frames keeps its card,
+so `clear_plan` is refused there.

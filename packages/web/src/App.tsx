@@ -3728,12 +3728,27 @@ function Bubble({ m, sid, backend, last, busy, live, base }: { m: MsgView; sid: 
 function PlanBar({ v }: { v: SessionView }): JSX.Element | null {
   const [open, setOpen] = useState(false);
   const bodyRef = useRef<HTMLOListElement | null>(null);
+  const [dismissing, setDismissing] = useState(false);
+  const [dismissErr, setDismissErr] = useState("");
   const plan = v.plan;
   const runningNow = busyNow(v);   // #129: a foreign turn makes the plan "进行中" too
   // Phone only: a step that wraps doubles the card's height and breaks the icon column, so shrink it
   // until it fits (see plan-fit.ts). Runs after layout, when the real width is known.
   useLayoutEffect(() => { if (open) fitPlanSteps(bodyRef.current); }, [open, plan]);
+  useEffect(() => { setDismissErr(""); }, [plan?.at, plan?.key]);
   if (!plan || !plan.items.length) return null;
+  const dismiss = async (): Promise<void> => {
+    if (dismissing) return;
+    setDismissing(true);
+    setDismissErr("");
+    try {
+      await cockpit.clearPlan(v.info.id);
+    } catch (e) {
+      setDismissErr(String((e as Error)?.message ?? e));
+    } finally {
+      setDismissing(false);
+    }
+  };
   const total = plan.items.length;
   const done = plan.items.filter((it) => it.status === "completed").length;
   const allDone = done === total;
@@ -3745,29 +3760,43 @@ function PlanBar({ v }: { v: SessionView }): JSX.Element | null {
     : runningNow ? "进行中" : "待命中";
   const stateClass = plan.terminal ? "terminal" : allDone ? "done" : runningNow ? "running" : "";
   return (
-    <div className={`plan-bar ${allDone && !plan.terminal ? "completed" : ""}`}>
-      <button
-        type="button"
-        className="plan-head"
-        onClick={() => setOpen((x) => !x)}
-        aria-expanded={open}
-        title="任务计划 · 点击展开/折叠"
-      >
-        {/* The header stays the LABEL 「任务计划」, always: it answers 「这一块是什么」, and a 40-character
-            name shoved in here crowds out the dots, the count and the state (measured — the operator's
-            words: 「不能直接把那个标题放这里面，太长了看不了」). The name is the card's FIRST LINE
-            instead, one line under this header, where it has the full width and only costs height when
-            the card is open. */}
-        <span className="plan-title">任务计划</span>
-        <span className="plan-dots" aria-hidden="true">
-          {plan.items.map((it, i) => (
-            <span key={i} className={`dot ${it.status}`} />
-          ))}
-        </span>
-        <span className="plan-count">{done}/{total}</span>
-        <span className={`plan-state ${stateClass}`}>{stateText}</span>
-        <IconChevronRight size={11} className={`tool-chev ${open ? "open" : ""}`} />
-      </button>
+    <div className={`plan-bar ${allDone && !plan.terminal ? "completed" : ""}`} data-plan-bar data-plan-at={plan.at ?? 0}>
+      <div className="plan-bar-head">
+        <button
+          type="button"
+          className="plan-head"
+          onClick={() => setOpen((x) => !x)}
+          aria-expanded={open}
+          title="任务计划 · 点击展开/折叠"
+        >
+          {/* The header stays the LABEL 「任务计划」, always: it answers 「这一块是什么」, and a 40-character
+              name shoved in here crowds out the dots, the count and the state (measured — the operator's
+              words: 「不能直接把那个标题放这里面，太长了看不了」). The name is the card's FIRST LINE
+              instead, one line under this header, where it has the full width and only costs height when
+              the card is open. */}
+          <span className="plan-title">任务计划</span>
+          <span className="plan-dots" aria-hidden="true">
+            {plan.items.map((it, i) => (
+              <span key={i} className={`dot ${it.status}`} />
+            ))}
+          </span>
+          <span className="plan-count">{done}/{total}</span>
+          {stateText ? <span className={`plan-state ${stateClass}`}>{stateText}</span> : null}
+          <IconChevronRight size={11} className={`tool-chev ${open ? "open" : ""}`} />
+        </button>
+        <button
+          type="button"
+          className="plan-dismiss"
+          data-plan-dismiss
+          aria-label="清除计划卡片"
+          title="清除计划卡片（会话历史保留）"
+          disabled={dismissing}
+          onClick={() => void dismiss()}
+        >
+          <IconClose size={12} />
+        </button>
+      </div>
+      {dismissErr ? <div className="plan-dismiss-err" role="alert">清除失败：{dismissErr}</div> : null}
       {open ? (
         <ol className="plan-body" ref={bodyRef}>
           {plan.title ? <li className="plan-name" aria-label="计划名">{plan.title}</li> : null}
