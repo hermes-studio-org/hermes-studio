@@ -79,6 +79,7 @@
     "plan-service-sweep": "node scripts/qa/plan-service-sweep.mjs",
     "plan-mcp-sweep": "node scripts/qa/plan-mcp-sweep.mjs",
     "plan-clear-sweep": "node scripts/qa/plan-clear-sweep.mjs",
+    "plan-dismiss-confirm": "node scripts/qa/plan-dismiss-confirm.mjs",
     "plan-clear-mutation": "tsx scripts/qa/mutation-plan-clear.mts",
     "plan-v2-sweep": "tsx scripts/qa/plan-v2-sweep.mts",
     "notify-testbed": "tsx scripts/notify-testbed.mts",

@@ -3730,19 +3730,29 @@ function PlanBar({ v }: { v: SessionView }): JSX.Element | null {
   const bodyRef = useRef<HTMLOListElement | null>(null);
   const [dismissing, setDismissing] = useState(false);
   const [dismissErr, setDismissErr] = useState("");
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const dismissBtnRef = useRef<HTMLButtonElement | null>(null);
   const plan = v.plan;
   const runningNow = busyNow(v);   // #129: a foreign turn makes the plan "进行中" too
   // Phone only: a step that wraps doubles the card's height and breaks the icon column, so shrink it
   // until it fits (see plan-fit.ts). Runs after layout, when the real width is known.
   useLayoutEffect(() => { if (open) fitPlanSteps(bodyRef.current); }, [open, plan]);
-  useEffect(() => { setDismissErr(""); }, [plan?.at, plan?.key]);
+  useEffect(() => { setDismissErr(""); setConfirmOpen(false); }, [plan?.at, plan?.key]);
   if (!plan || !plan.items.length) return null;
+  /** Open the confirmation; the × itself must NEVER clear (operator feedback on 0.62.5: one click
+   *  wiped the card with no chance to take it back). Only the dialog's 清理 button calls the API. */
+  const askDismiss = (): void => {
+    if (dismissing) return;
+    setDismissErr("");
+    setConfirmOpen(true);
+  };
   const dismiss = async (): Promise<void> => {
     if (dismissing) return;
     setDismissing(true);
     setDismissErr("");
     try {
       await cockpit.clearPlan(v.info.id);
+      setConfirmOpen(false);
     } catch (e) {
       setDismissErr(String((e as Error)?.message ?? e));
     } finally {
@@ -3784,19 +3794,34 @@ function PlanBar({ v }: { v: SessionView }): JSX.Element | null {
           {stateText ? <span className={`plan-state ${stateClass}`}>{stateText}</span> : null}
           <IconChevronRight size={11} className={`tool-chev ${open ? "open" : ""}`} />
         </button>
-        <button
-          type="button"
-          className="plan-dismiss"
-          data-plan-dismiss
-          aria-label="清除计划卡片"
-          title="清除计划卡片（会话历史保留）"
-          disabled={dismissing}
-          onClick={() => void dismiss()}
-        >
-          <IconClose size={12} />
-        </button>
+        {/* The close control lives only on the EXPANDED card (operator feedback on 0.62.6): the
+            collapsed one-line 「任务计划」 row must not carry a × that a stray tap can hit. Open the
+            card first, then the header shows the dismiss control (which itself asks to confirm). */}
+        {open ? (
+          <button
+            type="button"
+            className="plan-dismiss"
+            data-plan-dismiss
+            ref={dismissBtnRef}
+            aria-label="清除计划卡片"
+            aria-haspopup="dialog"
+            title="清除计划卡片（会先确认；会话历史保留）"
+            disabled={dismissing}
+            onClick={askDismiss}
+          >
+            <IconClose size={16} />
+          </button>
+        ) : null}
       </div>
-      {dismissErr ? <div className="plan-dismiss-err" role="alert">清除失败：{dismissErr}</div> : null}
+      {confirmOpen ? (
+        <PlanDismissDialog
+          busy={dismissing}
+          error={dismissErr}
+          returnFocusRef={dismissBtnRef}
+          onCancel={() => { if (!dismissing) { setConfirmOpen(false); setDismissErr(""); } }}
+          onConfirm={() => void dismiss()}
+        />
+      ) : null}
       {open ? (
         <ol className="plan-body" ref={bodyRef}>
           {plan.title ? <li className="plan-name" aria-label="计划名">{plan.title}</li> : null}
@@ -3811,6 +3836,90 @@ function PlanBar({ v }: { v: SessionView }): JSX.Element | null {
       {/* The plan's own remark, one dim line under the steps (Studio's `plan-explanation`): why
           this update, or what the scope is now. Shown expanded, so the collapsed bar stays one line. */}
       {open && plan.explanation ? <p className="plan-explanation">{plan.explanation}</p> : null}
+    </div>
+  );
+}
+
+/** Confirmation before retiring the live plan card (0.62.6, operator feedback on 0.62.5: the × used
+ *  to clear on a single tap). A deliberate decision needs a dialog with the consequence written out,
+ *  safe Cancel focused first, focus trapped inside, and every escape hatch — Cancel, backdrop, Esc —
+ *  meaning "do nothing". Only the explicit 清理 button calls `cockpit.clearPlan`. On cancel the
+ *  previous focus is restored to the × button; on success the card unmounts and focus is not left on
+ *  a dead node. */
+function PlanDismissDialog({ busy, error, returnFocusRef, onCancel, onConfirm }: {
+  busy: boolean; error: string; returnFocusRef: { current: HTMLButtonElement | null };
+  onCancel: () => void; onConfirm: () => void;
+}): JSX.Element {
+  const cancelRef = useRef<HTMLButtonElement | null>(null);
+  const confirmRef = useRef<HTMLButtonElement | null>(null);
+  // Escape is the same "not now" as Cancel; ignored while the one clear request is in flight.
+  useEscape(!busy, onCancel);
+  useEffect(() => {
+    // Safe button first: a stray Enter/Space must never confirm a destructive action.
+    cancelRef.current?.focus();
+    return () => {
+      // Return focus to the × on cancel; on success the bar (and its ×) is gone, so skip a dead node.
+      if (returnFocusRef.current && returnFocusRef.current.isConnected) returnFocusRef.current.focus();
+    };
+    // Intentionally mount-only: the trigger ref is stable, and re-running would steal focus back.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (e.key !== "Tab") return;
+    const items = [cancelRef.current, confirmRef.current].filter((b): b is HTMLButtonElement => Boolean(b && !b.disabled));
+    if (!items.length) return;
+    const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.shiftKey) {
+      if (idx <= 0) { e.preventDefault(); items[items.length - 1].focus(); }
+    } else if (idx === -1 || idx === items.length - 1) {
+      e.preventDefault();
+      items[0].focus();
+    }
+  };
+  const backdrop = (e: React.MouseEvent<HTMLDivElement>): void => {
+    if (e.target === e.currentTarget && !busy) onCancel();
+  };
+  return (
+    <div className="modal-bg plan-dismiss-bg" data-plan-dismiss-backdrop onClick={backdrop}>
+      <div
+        className="modal plan-dismiss-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="plan-dismiss-title"
+        aria-describedby="plan-dismiss-desc"
+        data-plan-dismiss-dialog
+        tabIndex={-1}
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={onKeyDown}
+      >
+        <h3 id="plan-dismiss-title">清理这个计划？</h3>
+        <p id="plan-dismiss-desc" className="plan-dismiss-desc">
+          只是把卡片从会话里收起来，对话历史保留。
+        </p>
+        {error ? <div className="err plan-dismiss-err" role="alert">清除失败：{error}</div> : null}
+        <div className="row">
+          <button
+            type="button"
+            className="cancel"
+            data-plan-dismiss-cancel
+            ref={cancelRef}
+            disabled={busy}
+            onClick={onCancel}
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            className="go danger"
+            data-plan-dismiss-confirm
+            ref={confirmRef}
+            disabled={busy}
+            onClick={onConfirm}
+          >
+            {busy ? "清理中…" : "清理"}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

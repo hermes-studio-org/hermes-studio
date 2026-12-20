@@ -194,27 +194,56 @@ const loginPage = async (page) => {
 };
 const planDom = (page) => page.ev(`(() => {
   const bar = document.querySelector('.plan-bar');
+  const head = document.querySelector('.plan-bar .plan-head');
+  const expanded = head?.getAttribute('aria-expanded') === 'true';
   const btn = document.querySelector('.plan-bar [data-plan-dismiss]');
-  const head = document.querySelector('.plan-bar .plan-bar-head');
+  const headRow = document.querySelector('.plan-bar .plan-bar-head');
   const r = btn?.getBoundingClientRect();
+  const dlg = document.querySelector('[data-plan-dismiss-dialog]');
+  const cancel = dlg?.querySelector('[data-plan-dismiss-cancel]');
+  const confirm = dlg?.querySelector('[data-plan-dismiss-confirm]');
+  const dr = dlg?.getBoundingClientRect();
+  const cr = cancel?.getBoundingClientRect();
+  const ar = confirm?.getBoundingClientRect();
+  const active = document.activeElement;
   return {
-    bar: !!bar, dots: bar?.querySelectorAll('.plan-dots .dot').length ?? 0,
+    bar: !!bar, expanded, dots: bar?.querySelectorAll('.plan-dots .dot').length ?? 0,
     count: bar?.querySelector('.plan-count')?.textContent ?? '',
     state: bar?.querySelector('.plan-state')?.textContent ?? '',
     dismiss: !!btn, dismissLabel: btn?.getAttribute('aria-label') ?? '',
     dismissTitle: btn?.getAttribute('title') ?? '',
     dismissW: r?.width ?? 0, dismissH: r?.height ?? 0, dismissL: r?.left ?? -1, dismissR: r?.right ?? -1,
-    inBarHead: !!head?.contains(btn), nestedInExpand: btn?.closest('.plan-head') !== null && btn?.closest('.plan-head') !== undefined,
+    inBarHead: !!headRow?.contains(btn), nestedInExpand: btn?.closest('.plan-head') !== null && btn?.closest('.plan-head') !== undefined,
     dismissCount: bar?.querySelectorAll('[data-plan-dismiss]').length ?? 0,
-    err: document.querySelector('.plan-dismiss-err')?.textContent ?? '',
+    dialog: !!dlg, dialogRole: dlg?.getAttribute('role') ?? '', ariaModal: dlg?.getAttribute('aria-modal') ?? '',
+    dialogTitle: dlg?.querySelector('#plan-dismiss-title')?.textContent ?? '',
+    dialogDesc: dlg?.querySelector('#plan-dismiss-desc')?.textContent ?? '',
+    dialogLabelledby: dlg?.getAttribute('aria-labelledby') ?? '', dialogDescribedby: dlg?.getAttribute('aria-describedby') ?? '',
+    cancel: !!cancel, confirm: !!confirm,
+    cancelText: cancel?.textContent?.trim() ?? '', confirmText: confirm?.textContent?.trim() ?? '',
+    cancelW: cr?.width ?? 0, cancelH: cr?.height ?? 0, confirmW: ar?.width ?? 0, confirmH: ar?.height ?? 0,
+    dialogTop: dr?.top ?? -1, dialogBottom: dr?.bottom ?? -1, dialogL: dr?.left ?? -1, dialogR: dr?.right ?? -1,
+    activeCancel: active === cancel, activeConfirm: active === confirm, activeDismiss: active === btn,
+    err: dlg?.querySelector('.plan-dismiss-err')?.textContent ?? document.querySelector('.plan-bar > .plan-dismiss-err')?.textContent ?? '',
     cards: document.querySelectorAll('.plan-card').length,
     msgCount: document.querySelectorAll('.stream-inner .msg').length,
     streamText: document.querySelector('.stream-inner')?.textContent ?? '',
     overflowX: document.documentElement.scrollWidth - innerWidth,
     barOverflow: bar ? bar.scrollWidth - bar.clientWidth : 0,
-    vw: innerWidth,
+    vw: innerWidth, vh: innerHeight,
   };
 })()`);
+const expandPlan = async (page) => {
+  await page.ev(`(() => { const h = document.querySelector('.plan-bar .plan-head'); if (h && h.getAttribute('aria-expanded') !== 'true') h.click(); })()`);
+  await waitFor(async () => { const x = await planDom(page); return x.expanded ? x : null; }, 4000);
+  await sleep(500); // let fitPlanSteps settle
+  return planDom(page);
+};
+const openConfirm = async (page) => {
+  await expandPlan(page);
+  await page.ev(`document.querySelector('.plan-bar [data-plan-dismiss]')?.click()`);
+  return waitFor(async () => { const x = await planDom(page); return x.dialog ? x : null; }, 4000);
+};
 
 const tabs = [];
 let mcpA, mcpB, mcpC;
@@ -274,12 +303,17 @@ try {
     textOf(rogueClear).slice(0, 120));
   rogue.child.stdin.end();
 
-  // Browser: active plan card shows the dismiss control.
+  // Browser: active plan card — collapsed has NO dismiss (0.62.6); expanded shows it.
   await p1.goto(`${BASE}/?session=${A.id}`);
-  const beforeA = await waitFor(async () => { const x = await planDom(p1); return x.bar ? x : null; }, 8000);
-  check("UI: live plan bar renders with 3 dots and a dismiss control",
-    beforeA?.bar === true && beforeA.dots === 3 && beforeA.count === "1/3" && beforeA.dismiss === true && beforeA.dismissCount === 1 && beforeA.inBarHead === true,
-    JSON.stringify({ bar: beforeA?.bar, dots: beforeA?.dots, count: beforeA?.count, dismiss: beforeA?.dismiss, inBarHead: beforeA?.inBarHead }));
+  const collapsedA = await waitFor(async () => { const x = await planDom(p1); return x.bar ? x : null; }, 8000);
+  check("UI: collapsed plan row renders with 3 dots and NO dismiss control",
+    collapsedA?.bar === true && collapsedA.dots === 3 && collapsedA.count === "1/3"
+    && collapsedA.expanded === false && collapsedA.dismiss === false && collapsedA.dismissCount === 0,
+    JSON.stringify({ bar: collapsedA?.bar, dots: collapsedA?.dots, count: collapsedA?.count, expanded: collapsedA?.expanded, dismiss: collapsedA?.dismiss }));
+  const beforeA = await expandPlan(p1);
+  check("UI: expanded plan card shows the dismiss control",
+    beforeA.expanded === true && beforeA.dismiss === true && beforeA.dismissCount === 1 && beforeA.inBarHead === true,
+    JSON.stringify({ expanded: beforeA.expanded, dismiss: beforeA.dismiss, inBarHead: beforeA.inBarHead }));
   check("UI: dismiss is a real sibling button (not nested in expand), labeled, 24px visible, no overflow",
     beforeA?.nestedInExpand === false && beforeA.dismissLabel === "清除计划卡片" && /清除计划卡片/.test(beforeA.dismissTitle || "")
     && beforeA.dismissW >= 24 && beforeA.dismissH >= 24 && beforeA.overflowX <= 1 && beforeA.barOverflow <= 1,
@@ -313,7 +347,9 @@ try {
     planA3?.source === "mcp" && planA3?.items?.length === 2 && planA3?.title === "新的计划 B" && planA3?.revision === 1,
     JSON.stringify({ source: planA3?.source, n: planA3?.items?.length, title: planA3?.title, rev: planA3?.revision }));
   const newA = await waitFor(async () => { const x = await planDom(p1); return x.bar && x.dots === 2 ? x : null; }, 6000);
-  check("UI: new plan renders as a fresh bar with 2 dots", Boolean(newA) && newA.count === "0/2" && newA.dismiss === true, JSON.stringify({ dots: newA?.dots, count: newA?.count }));
+  check("UI: new plan renders as a fresh collapsed bar with 2 dots and no dismiss",
+    Boolean(newA) && newA.count === "0/2" && newA.expanded === false && newA.dismiss === false,
+    JSON.stringify({ dots: newA?.dots, count: newA?.count, expanded: newA?.expanded, dismiss: newA?.dismiss }));
   await p1.shot("03-desktop-plan-bar-new-plan.png");
 
   // CLI operator `session plan <id> --clear` retires the new plan, read path still works first.
@@ -354,31 +390,42 @@ try {
     JSON.stringify({ terminal: planB?.terminal, planRows: planRowsBefore.length, msgs: msgsBefore.length }));
 
   await p1.goto(`${BASE}/?session=${B.id}`);
-  const beforeB = await waitFor(async () => { const x = await planDom(p1); return x.bar ? x : null; }, 8000);
-  check("UI B: finished plan bar renders with dismiss + completed terminal state",
-    beforeB?.bar === true && beforeB.dots === 3 && beforeB.dismiss === true && beforeB.state === "回合结束",
-    JSON.stringify({ bar: beforeB?.bar, dots: beforeB?.dots, state: beforeB?.state, dismiss: beforeB?.dismiss }));
+  const collapsedB = await waitFor(async () => { const x = await planDom(p1); return x.bar ? x : null; }, 8000);
+  check("UI B: finished plan bar renders collapsed (3 dots, terminal state) with NO dismiss control",
+    collapsedB?.bar === true && collapsedB.dots === 3 && collapsedB.state === "回合结束"
+    && collapsedB.expanded === false && collapsedB.dismiss === false && collapsedB.dismissCount === 0,
+    JSON.stringify({ bar: collapsedB?.bar, dots: collapsedB?.dots, state: collapsedB?.state, expanded: collapsedB?.expanded, dismiss: collapsedB?.dismiss }));
   check("UI B: transcript history is on screen before dismiss (user + agent reply messages)",
-    beforeB.msgCount >= 2 && beforeB.streamText.includes("work is finished now"),
-    JSON.stringify({ msgCount: beforeB.msgCount, hasPrompt: beforeB.streamText.includes("work is finished now") }));
+    collapsedB.msgCount >= 2 && collapsedB.streamText.includes("work is finished now"),
+    JSON.stringify({ msgCount: collapsedB.msgCount, hasPrompt: collapsedB.streamText.includes("work is finished now") }));
+  const beforeB = await expandPlan(p1);
+  check("UI B: expanded finished plan shows the dismiss control",
+    beforeB.expanded === true && beforeB.dismiss === true && beforeB.dismissCount === 1,
+    JSON.stringify({ expanded: beforeB.expanded, dismiss: beforeB.dismiss }));
   await p1.shot("04-desktop-ui-before-dismiss.png");
 
-  // Mobile 390×844: control must be visible and inside the viewport.
+  // Mobile 390×844: expanded control must be visible and inside the viewport.
   await p1.setViewport(390, 844, true);
   await sleep(400);
   const mobileB = await planDom(p1);
-  check("UI mobile 390×844: dismiss control visible in viewport, no horizontal overflow",
-    mobileB.bar === true && mobileB.dismiss === true && mobileB.dismissW >= 24 && mobileB.dismissH >= 24
+  check("UI mobile 390×844: expanded dismiss control visible in viewport, no horizontal overflow",
+    mobileB.bar === true && mobileB.expanded === true && mobileB.dismiss === true && mobileB.dismissW >= 24 && mobileB.dismissH >= 24
     && mobileB.dismissL >= 0 && mobileB.dismissR <= mobileB.vw && mobileB.overflowX <= 1 && mobileB.barOverflow <= 1,
     JSON.stringify({ w: mobileB.dismissW, h: mobileB.dismissH, l: mobileB.dismissL, r: mobileB.dismissR, vw: mobileB.vw, overflowX: mobileB.overflowX, barOverflow: mobileB.barOverflow }));
   await p1.shot("05-mobile-ui-before-dismiss.png");
   await p1.setViewport(1440, 980, false);
   await sleep(300);
 
-  // Click the operator's dismiss control.
+  // Click ×: it opens the confirmation dialog, it does NOT clear yet. Only 清理 clears.
   await p1.ev(`document.querySelector('.plan-bar [data-plan-dismiss]')?.click()`);
+  const dialogB = await waitFor(async () => { const x = await planDom(p1); return x.dialog ? x : null; }, 4000);
+  check("UI B: clicking × opens the confirmation dialog without clearing",
+    Boolean(dialogB) && dialogB.dialog === true && dialogB.dialogRole === "dialog"
+    && (await planOf(B.id)) !== null && dialogB.bar === true,
+    JSON.stringify({ dialog: dialogB?.dialog, role: dialogB?.dialogRole, planExists: (await planOf(B.id)) !== null }));
+  await p1.ev(`document.querySelector('[data-plan-dismiss-confirm]')?.click()`);
   const goneB = await waitFor(async () => { const x = await planDom(p1); return x.bar ? null : x; }, 6000);
-  check("UI B: clicking dismiss removes the live plan bar", Boolean(goneB) && goneB.dismiss === false, JSON.stringify({ bar: goneB?.bar, dismiss: goneB?.dismiss }));
+  check("UI B: clicking 清理 removes the live plan bar", Boolean(goneB) && goneB.dismiss === false, JSON.stringify({ bar: goneB?.bar, dismiss: goneB?.dismiss }));
   await waitFor(async () => (await planOf(B.id)) === null, 5000);
   check("API B: operator DELETE /api/sessions/:id/plan cleared the server plan", (await planOf(B.id)) === null);
   const msgsAfter = await msgsOf(B.id);
@@ -402,8 +449,9 @@ try {
   // New plan via MCP after operator dismiss renders normally.
   await mcpB.call("tools/call", { name: "update_plan", arguments: { title: "新任务 C", items: [{ content: "重新开始", status: "in_progress" }] } });
   const newB = await waitFor(async () => { const x = await planDom(p1); return x.bar && x.dots === 1 ? x : null; }, 6000);
-  check("UI B: a new plan after operator dismiss renders normally",
-    Boolean(newB) && newB.count === "0/1" && newB.dismiss === true, JSON.stringify({ bar: newB?.bar, dots: newB?.dots, count: newB?.count }));
+  check("UI B: a new plan after operator dismiss renders normally (collapsed, no dismiss)",
+    Boolean(newB) && newB.count === "0/1" && newB.expanded === false && newB.dismiss === false,
+    JSON.stringify({ bar: newB?.bar, dots: newB?.dots, count: newB?.count, dismiss: newB?.dismiss }));
 
   // ================= Session C: native ACP-frame ownership keeps its card =================
   const C = await mkSession("Plan native owned");
@@ -428,13 +476,19 @@ try {
     JSON.stringify({ status: opC.status, code: opC.body?.code, items: afterOpC?.items?.length }));
 
   await p1.goto(`${BASE}/?session=${C.id}`);
-  const domC = await waitFor(async () => { const x = await planDom(p1); return x.bar ? x : null; }, 8000);
-  await p1.ev(`document.querySelector('.plan-bar [data-plan-dismiss]')?.click()`);
+  const collapsedC = await waitFor(async () => { const x = await planDom(p1); return x.bar ? x : null; }, 8000);
+  check("UI C: native-owned bar starts collapsed with no dismiss", collapsedC?.bar === true && collapsedC.dismiss === false, JSON.stringify({ expanded: collapsedC?.expanded, dismiss: collapsedC?.dismiss }));
+  const dialogC = await openConfirm(p1);
+  const planCWhileDialog = await planOf(C.id);
+  check("UI C: × opens the confirmation dialog on the native-owned card (plan still there)",
+    Boolean(dialogC) && dialogC.dialog === true && planCWhileDialog?.source === "acp",
+    JSON.stringify({ dialog: dialogC?.dialog, source: planCWhileDialog?.source }));
+  await p1.ev(`document.querySelector('[data-plan-dismiss-confirm]')?.click()`);
   const errC = await waitFor(async () => { const x = await planDom(p1); return x.err ? x : null; }, 5000);
   const planCAfterClick = await planOf(C.id);
-  check("UI ownership: dismiss on a native-owned card shows the refusal and keeps the bar",
-    Boolean(errC) && /清除失败/.test(errC.err) && /ACP frames/.test(errC.err) && errC.bar === true && planCAfterClick?.source === "acp",
-    JSON.stringify({ err: errC?.err, bar: errC?.bar, items: planCAfterClick?.items?.length }));
+  check("UI ownership: confirming on a native-owned card shows the refusal and keeps the bar",
+    Boolean(errC) && /清除失败/.test(errC.err) && /ACP frames/.test(errC.err) && errC.bar === true && errC.dialog === true && planCAfterClick?.source === "acp",
+    JSON.stringify({ err: errC?.err, bar: errC?.bar, dialog: errC?.dialog, items: planCAfterClick?.items?.length }));
   await p1.shot("07-desktop-native-owned-refusal.png");
 
   // Restore the mock row to MCP-driven for subsequent runs (and prove restore worked).

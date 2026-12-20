@@ -1,7 +1,6 @@
-// Named-mutation harness for the v0.62.5 explicit plan retire (issue #162) QA suite.
-// Each mutation breaks one contract in the implementation, runs scripts/qa/plan-clear-sweep.mjs,
-// requires the named assertion to turn RED, then restores the file. A surviving mutation is a
-// test gap, not a pass.
+// Named-mutation harness for the v0.62.5 explicit plan retire (issue #162) + v0.62.6 dismiss
+// confirmation QA suites. Each mutation breaks one contract, runs the owning QA script, requires the
+// named assertion to turn RED, then restores the file. A surviving mutation is a test gap, not a pass.
 // Run: npx tsx scripts/qa/mutation-plan-clear.mts   (MUTATION_ONLY=<substring> to filter)
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -26,6 +25,30 @@ const M: Mutation[] = [
     old: "  #applyServerPlan(v: SessionView, plan: PlanSnapshot | null): void {\n    if (!plan) {\n      v.plan = null;\n      return;\n    }",
     next: "  #applyServerPlan(v: SessionView, plan: PlanSnapshot | null): void {\n    if (!plan) {\n      void v;\n      return;\n    }",
     test: "scripts/qa/plan-clear-sweep.mjs", expect: "FAIL  UI: plan bar disappears live after clear_plan", buildWeb: true },
+  { name: "0.62.6: collapsed plan row must NOT expose the dismiss control", file: "packages/web/src/App.tsx",
+    old: "        {open ? (\n          <button\n            type=\"button\"\n            className=\"plan-dismiss\"",
+    next: "        {true ? (\n          <button\n            type=\"button\"\n            className=\"plan-dismiss\"",
+    test: "scripts/qa/plan-dismiss-confirm.mjs", expect: "FAIL  desktop: collapsed 「任务计划」 row has NO dismiss control", buildWeb: true },
+  { name: "0.62.6: × opens the confirmation dialog instead of clearing directly", file: "packages/web/src/App.tsx",
+    old: "            disabled={dismissing}\n            onClick={askDismiss}\n          >\n            <IconClose size={16} />",
+    next: "            disabled={dismissing}\n            onClick={() => void dismiss()}\n          >\n            <IconClose size={16} />",
+    test: "scripts/qa/plan-dismiss-confirm.mjs", expect: "FAIL  desktop: clicking × opens the confirmation dialog instead of clearing", buildWeb: true },
+  { name: "0.62.6: initial focus lands on the safe Cancel button (not 清理)", file: "packages/web/src/App.tsx",
+    old: "    // Safe button first: a stray Enter/Space must never confirm a destructive action.\n    cancelRef.current?.focus();",
+    next: "    // Safe button first: a stray Enter/Space must never confirm a destructive action.\n    confirmRef.current?.focus();",
+    test: "scripts/qa/plan-dismiss-confirm.mjs", expect: "FAIL  dialog: has 取消 and 清理 (danger) buttons; safe 取消 is focused first", buildWeb: true },
+  { name: "0.62.6: 取消 never calls the clear API", file: "packages/web/src/App.tsx",
+    old: "            data-plan-dismiss-cancel\n            ref={cancelRef}\n            disabled={busy}\n            onClick={onCancel}",
+    next: "            data-plan-dismiss-cancel\n            ref={cancelRef}\n            disabled={busy}\n            onClick={onConfirm}",
+    test: "scripts/qa/plan-dismiss-confirm.mjs", expect: "FAIL  desktop: 取消 closes the dialog, keeps the card, does NOT call clear", buildWeb: true },
+  { name: "0.62.6: Escape closes the dialog without clearing", file: "packages/web/src/App.tsx",
+    old: "  useEscape(!busy, onCancel);",
+    next: "  useEscape(false, onCancel);",
+    test: "scripts/qa/plan-dismiss-confirm.mjs", expect: "FAIL  desktop: Escape closes the dialog without clearing", buildWeb: true },
+  { name: "0.62.6: backdrop click closes without clearing", file: "packages/web/src/App.tsx",
+    old: "    if (e.target === e.currentTarget && !busy) onCancel();",
+    next: "    if (e.target === e.currentTarget && !busy) onConfirm();",
+    test: "scripts/qa/plan-dismiss-confirm.mjs", expect: "FAIL  desktop: clicking the backdrop closes the dialog without clearing", buildWeb: true },
 ];
 
 let killed = 0, survived = 0;
