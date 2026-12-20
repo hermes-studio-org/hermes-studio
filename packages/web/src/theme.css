@@ -4847,7 +4847,7 @@ html:has(.call-mode)::-webkit-scrollbar { display: none; }
 .chat-head .watch-trigger:hover, .chat-head .watch-trigger.on { color: var(--text); border: 0; background: var(--bg-raised); }
 .chat-head .watch-trigger.has-attn { color: var(--text-dim); border: 0; }
 .chat-head .watch-trigger.has-attn:hover, .chat-head .watch-trigger.has-attn.on { color: var(--text); }
-/* v0.62.5: a live watch makes the Activity glyph breathe green (--ok: dark #4ec9a0 /
+/* v0.62.4: a live watch makes the Activity glyph breathe green (--ok: dark #4ec9a0 /
    light #1f9d75). Only transform/opacity/filter animate, so the head never reflows; the
    red attention badge stays untouched on top. Reduced motion keeps the green but stops. */
 .chat-head .watch-trigger.is-live,

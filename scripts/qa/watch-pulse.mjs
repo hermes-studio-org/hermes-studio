@@ -1,4 +1,4 @@
-// v0.62.5 header Activity watch-pulse real-browser evidence.
+// v0.62.4 header Activity watch-pulse real-browser evidence.
 // Spawns a temp Studio (mock ACP backend, auth on with throwaway creds, watch runtime OFF
 // so watch states stay exactly where the test puts them) and a headless Edge over CDP.
 // Checks: active watch → green breathing class + CSS animation; attention badge preserved;
