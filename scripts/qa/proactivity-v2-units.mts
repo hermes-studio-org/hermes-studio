@@ -73,14 +73,19 @@ const watch = {
   const r = await eng.patrol(watch, "e");
   check("patrol paused: runner skipped and error names paused", calls === 0 && r.decision === "observer_paused" && /observer paused/.test(String(r.error)), JSON.stringify(r));
 }
-// timeout falls back deterministically
+// stall watchdog falls back deterministically (no false attention)
 {
   const store = makeStore();
-  const eng = new ObserverEngine({ store, budget: { timeoutMs: 40 }, runner: () => new Promise(() => { /* never resolves */ }) });
-  const keep = setTimeout(() => {}, 300); // the engine's timeout timer is unref'ed; keep the event loop alive
+  const eng = new ObserverEngine({
+    store, budget: { timeoutMs: 120 }, stallMs: 40, hardMs: 2000,
+    runner: (_input, opts) => { opts.armStall?.(); return new Promise(() => { /* never resolves, no progress */ }); },
+  });
+  const keep = setTimeout(() => {}, 300); // the engine's watchdog timers are unref'ed; keep the event loop alive
   const r = await eng.patrol(watch, "e", { deterministicSignal: "attention" });
   clearTimeout(keep);
-  check("patrol timeout: bounded, observer_error timeout, fallback verdict attention", /observer_error: observer timeout/.test(String(r.error)) && r.verdict === "attention" && r.fallback === true, JSON.stringify(r));
+  check("patrol watchdog: no progress for stallMs → fallback quiet observer_error",
+    /observer_error: observer stalled: no progress for 40ms/.test(String(r.error)) && r.verdict === "quiet" && r.fallback === true,
+    JSON.stringify(r));
 }
 // malformed JSON
 {

@@ -48,13 +48,13 @@ const serverEnv = (): NodeJS.ProcessEnv => {
     HERMES_STUDIO_WATCH_DIGEST_MS: "120",
     HERMES_STUDIO_WATCH_OBSERVER: "1",
     HERMES_STUDIO_WATCH_OBSERVER_BACKEND: "mock",
-    // Cold fork/resume models a real backend process spawn: longer than the normal look timeout,
-    // shorter than the cold-start allowance. Existing mock forks remain immediate.
+    // Deprecated 0.62.3 short timeouts: must be ignored in v0.62.4. Cold fork/fresh spawns take
+    // ~2.5s (> these 1.5s values) and must complete under the progress watchdog, not be killed.
     HERMES_STUDIO_WATCH_OBSERVER_TIMEOUT_MS: "1500",
-    HERMES_STUDIO_WATCH_OBSERVER_COLD_START_MS: "6000",
+    HERMES_STUDIO_WATCH_OBSERVER_COLD_START_MS: "1500",
     MOCK_FORK_SLOW_MS: process.env.QA_FORK_SLOW_MS ?? "2500",
     // Fresh observer sessions are only created on no-target/fallback patrols; make them as slow
-    // as a real cold spawn so the no-target first look must use the cold-start allowance (#159).
+    // as a real cold spawn so the no-target first look proves there is no short timeout (#159/#162).
     MOCK_FRESH_NEW_SLOW_MS: process.env.QA_FRESH_NEW_SLOW_MS ?? "2500",
     MOCK_READ_ONLY_MODE: "1",
   };
@@ -313,12 +313,12 @@ try {
     cleared && Boolean(runs6) && obsSid3 !== obsSid2 && d6?.observer?.forkedFrom === target2 && Number(sessionRow(obsSid3)?.system) === 1,
     JSON.stringify({ cleared, newSid: obsSid3, forkedFrom: d6?.observer?.forkedFrom }));
 
-  // Cold start: fork slower than the normal look budget still succeeds in the first patrol under
-  // the cold-start allowance, and the follow-up warm look keeps the normal budget + warm fork.
+  // No short timeout: a cold fork slower than the legacy 1.5s look timeout still succeeds in the
+  // first patrol (watchdog-only supervision), and the follow-up warm look reuses the fork fast.
   const targetSlow = await mkSession("fork-slow");
   const slowPromptOk = await promptAndWait(targetSlow, "[[fork-slow]] 冷启动目标 [[patrol:quiet]]", "冷启动目标");
-  if (!slowPromptOk) check("setup: cold-start target output", false);
-  const wC = await mkWatch(baseWatch("Cold-start 巡检", targetSlow, owner));
+  if (!slowPromptOk) check("setup: slow-fork target output", false);
+  const wC = await mkWatch(baseWatch("Slow-fork 巡检", targetSlow, owner));
   await triggerPatrol(wC.id);
   const coldRuns = await waitRuns(wC.id, 1);
   const coldD = await waitFor(async () => {
@@ -327,7 +327,7 @@ try {
   }, 6000);
   const coldRun = (coldD?.runs ?? []).filter((r: any) => r.kind === "patrol")[0];
   const coldObsSid = String(coldD?.observer?.observerSessionId ?? "");
-  check("cold-start: first patrol survives a fork slower than the normal look budget",
+  check("no-short-timeout: first patrol survives a fork slower than the legacy look timeout",
     Boolean(coldRuns?.length) && coldRun?.error == null && coldRun?.decision !== "fallback"
       && Boolean(coldObsSid) && !String(coldD?.runtimeNote ?? "").includes("degraded")
       && Number(coldRun?.durationMs ?? 0) > 1500 && Number(coldRun?.durationMs ?? 0) < 6000,
@@ -336,16 +336,16 @@ try {
   const warmRuns = await waitRuns(wC.id, 2);
   const warmD = await watchOf(wC.id);
   const warmRun = (warmD?.runs ?? []).filter((r: any) => r.kind === "patrol")[1];
-  check("cold-start: warm follow-up reuses the fork within the normal look budget",
+  check("no-short-timeout: warm follow-up reuses the fork and stays fast",
     Boolean(warmRuns?.length) && warmRun?.error == null && warmD?.observer?.observerSessionId === coldObsSid
       && observerRows(wC.id).length === 1 && Number(warmRun?.durationMs ?? 0) < 1500,
     JSON.stringify({ run: warmRun, sid: warmD?.observer?.observerSessionId ?? null, same: warmD?.observer?.observerSessionId === coldObsSid }));
   await api(`/api/watches/${wC.id}/stop`, { method: "POST", body: "{}" });
 
   // No-target patrol: every look uses the fresh observer path (#159). A cold spawn slower than
-  // the normal look budget must still succeed under the cold-start allowance and stay active.
+  // the legacy 1.5s timeout must still succeed without any short-timeout allowance (#162).
   const wFresh = await mkWatch({
-    title: "No-target 冷启动巡检", mode: "patrol", targets: [], ownerSessionId: owner,
+    title: "No-target 巡检", mode: "patrol", targets: [], ownerSessionId: owner,
     patrol: { enabled: true, intervalMs: 600_000, idleBackoffMs: 600_000 },
     wakePolicy: { mode: "never" }, staleAfterMs: 600_000,
   });
@@ -353,7 +353,7 @@ try {
   const freshRuns = await waitRuns(wFresh.id, 1);
   const freshDetail = await watchOf(wFresh.id);
   const freshRun = (freshDetail?.runs ?? []).filter((r: any) => r.kind === "patrol")[0];
-  check("cold-start: patrol without target gets the cold-start allowance on its fresh observer",
+  check("no-short-timeout: patrol without target succeeds on its fresh observer",
     Boolean(freshRuns?.length) && freshRun?.error == null && freshRun?.decision !== "fallback"
       && !String(freshDetail?.runtimeNote ?? "").includes("degraded")
       && freshDetail?.state === "active"
