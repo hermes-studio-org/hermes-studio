@@ -198,7 +198,9 @@ try {
   const cliCreate = cli(["watch", "create", "--title", "CLI 监督", "--mode", "supervise", "--session", target,
     "--goal", "CLI 目标", "--instruction", "CLI 指令", "--patrol-interval-ms", "4000", "--patrol-idle-backoff-ms", "8000", "--json", "{}"]);
   const cw = cliCreate.data?.watch;
-  check("CLI: watch create --session works through /api/cockpit/watches", cliCreate.success === true && cw?.ownerSessionId === target && cw?.mode === "supervise",
+  check("CLI: watch create --session works through /api/cockpit/watches (operator: --session is target only, no synthetic owner)",
+    cliCreate.success === true && cw?.ownerSessionId == null && cw?.mode === "supervise"
+      && (cw?.targets ?? []).some((t: any) => t.id === target),
     JSON.stringify(cliCreate.meta ?? cliCreate).slice(0, 200));
   check("CLI: created supervise watch has sensor binding + nextRunAt", cw?.sensorBound === true && typeof cw?.nextRunAt === "number" && (cw?.targets ?? []).some((t: any) => t.id === target), JSON.stringify({ sb: cw?.sensorBound, nr: cw?.nextRunAt }));
   const cliShow = cli(["watch", "show", cw.id]);

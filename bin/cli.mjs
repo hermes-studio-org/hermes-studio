@@ -759,7 +759,9 @@ if (cmd === "capabilities") {
     if (flags.instruction) body.instruction = flags.instruction;
     if (flags.mode) body.mode = flags.mode;
     if (flags.owner) body.ownerSessionId = flags.owner;
-    if (!body.ownerSessionId && (flags.session || flags["session-id"])) body.ownerSessionId = flags.session || flags["session-id"];
+    // `--session` is the watched TARGET, never the owner. An agent's default owner is its own
+    // session; an operator without a session identity leaves the owner unset (or passes --owner).
+    else if (!body.ownerSessionId && SELF) body.ownerSessionId = SELF;
     if (flags.level) body.level = flags.level;
     if (flags.key) body.key = flags.key;
     if (flags.session || flags["session-id"]) body.sessionId = flags.session || flags["session-id"];

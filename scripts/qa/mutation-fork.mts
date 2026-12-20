@@ -27,6 +27,22 @@ const M: Mutation[] = [
     old: "if (input.mode !== \"patrol\") return false;",
     next: "if (input.mode !== \"patrol\" || Date.now() > 0) return false;",
     test: "scripts/qa/proactivity-fork.mts", expect: "FAIL  cold-start: first patrol survives a fork slower than the normal look budget" },
+  // #159: no-target patrols take the fresh observer path (new session every look) and must get the
+  // cold-start allowance; marking only targeted forks cold reproduced the 15s timeout → stale bug.
+  { name: "no-target patrol fresh look gets the cold-start allowance", file: "packages/server/src/watch/patrol-observer.ts",
+    old: "if (!targetId) return true;",
+    next: "if (!targetId) return false;",
+    test: "scripts/qa/proactivity-fork.mts", expect: "FAIL  cold-start: patrol without target gets the cold-start allowance on its fresh observer" },
+  // #160: CLI must not use --session as owner; --session is only the target.
+  { name: "CLI defaults --owner to caller session, never --session target", file: "bin/cli.mjs",
+    old: "else if (!body.ownerSessionId && SELF) body.ownerSessionId = SELF;",
+    next: "else if (!body.ownerSessionId) body.ownerSessionId = flags.session || flags[\"session-id\"] || SELF;",
+    test: "scripts/qa/watch-cli-docs.mts", expect: "FAIL  CLI #160: agent watch create --mode supervise --session <other> succeeds with owner=caller" },
+  // #161: stale detection must go through emitEvent/onAttention so urgency=now wakes the owner.
+  { name: "stale attention routes through unified event channel (owner wake)", file: "packages/server/src/watch/service.ts",
+    old: "this.emitEvent(w.id, { kind: \"attention\", fingerprint: fp, summary, urgency: \"now\", stale: true });",
+    next: "this.emitEvent(w.id, { kind: \"attention\", fingerprint: fp, summary, urgency: \"now\", stale: true, quiet: true });",
+    test: "scripts/qa/proactivity-stale-wake.mts", expect: "FAIL  stale: urgency=now attention enters the unified channel and wakes the owner" },
 ];
 
 let killed = 0, survived = 0;

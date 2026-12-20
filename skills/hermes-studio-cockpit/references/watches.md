@@ -13,12 +13,14 @@ mutates watches it owns; the operator sees all.
 ```bash
 CLI="${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}"
 
-# supervise a session (default target = this session; Sensor watches turn-end/error/approval/stuck)
+# supervise a session — `--session` is the TARGET being watched; the watch owner defaults to YOUR
+# session (omit `--owner`; pass `--owner <id>` only to name your own session explicitly).
+# Sensor watches turn-end/error/approval/stuck on the target.
 "$CLI" watch create --title "A 的实现进度" --mode supervise --session <sessionId> --goal "完成 A 并跑通测试" \
   --instruction "有进展就继续推进；需要我决定时把证据贴出来" --patrol-interval-ms 600000
 
 # scheduled watch: at the due time the runtime wakes THIS session with your instruction
-"$CLI" watch create --title "凌晨查上游 Release" --mode scheduled --at 1797706800000 \
+"$CLI" watch create --title "凌晨查上游 Release" --mode scheduled --at "2027-01-01T09:00:00+08:00" \
   --instruction "检查上游 Release；无新版就 watch finish --outcome closed_no_change；有新版就升级并继续监督"
 "$CLI" watch create --title "每日检查" --mode scheduled --cron "0 9 * * *" --timezone Asia/Shanghai --instruction "..."
 
@@ -45,6 +47,8 @@ Common create flags: `--title --goal --instruction --mode supervise|scheduled|pa
 --no-change-after <n> --no-patrol --wake-mode never|attention|terminal|both --cooldown-ms <n>
 --merge-ms <n> --max-per-hour <n> --max-per-day <n> --depends-on <id,id> --continue-on-failure
 --deadline <epochMs> --until "<text>" --key <idempotencyKey> --json '<whole body>'`.
+`--session` is always the watched target; an agent's `--owner` defaults to its own session, and an
+explicit different owner is refused with 403 — omit `--owner` instead of pointing it at the target.
 
 ## Verdicts and what wakes you
 

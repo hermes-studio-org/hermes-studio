@@ -53,6 +53,9 @@ const serverEnv = (): NodeJS.ProcessEnv => {
     HERMES_STUDIO_WATCH_OBSERVER_TIMEOUT_MS: "1500",
     HERMES_STUDIO_WATCH_OBSERVER_COLD_START_MS: "6000",
     MOCK_FORK_SLOW_MS: process.env.QA_FORK_SLOW_MS ?? "2500",
+    // Fresh observer sessions are only created on no-target/fallback patrols; make them as slow
+    // as a real cold spawn so the no-target first look must use the cold-start allowance (#159).
+    MOCK_FRESH_NEW_SLOW_MS: process.env.QA_FRESH_NEW_SLOW_MS ?? "2500",
     MOCK_READ_ONLY_MODE: "1",
   };
   for (const k of ["HERMES_SESSION_CHAT_ID", "HERMES_SESSION_ID", "HERMES_STUDIO_SESSION_ROLE", "STUDIO_COCKPIT_TOKEN", "HERMES_STUDIO_COCKPIT_TOKEN", "STUDIO_COCKPIT_SESSION", "HERMES_STUDIO_COCKPIT_SESSION", "STUDIO_COCKPIT_ENDPOINT", "HERMES_STUDIO_COCKPIT_ENDPOINT"]) delete env[k];
@@ -338,6 +341,26 @@ try {
       && observerRows(wC.id).length === 1 && Number(warmRun?.durationMs ?? 0) < 1500,
     JSON.stringify({ run: warmRun, sid: warmD?.observer?.observerSessionId ?? null, same: warmD?.observer?.observerSessionId === coldObsSid }));
   await api(`/api/watches/${wC.id}/stop`, { method: "POST", body: "{}" });
+
+  // No-target patrol: every look uses the fresh observer path (#159). A cold spawn slower than
+  // the normal look budget must still succeed under the cold-start allowance and stay active.
+  const wFresh = await mkWatch({
+    title: "No-target 冷启动巡检", mode: "patrol", targets: [], ownerSessionId: owner,
+    patrol: { enabled: true, intervalMs: 600_000, idleBackoffMs: 600_000 },
+    wakePolicy: { mode: "never" }, staleAfterMs: 600_000,
+  });
+  await triggerPatrol(wFresh.id);
+  const freshRuns = await waitRuns(wFresh.id, 1);
+  const freshDetail = await watchOf(wFresh.id);
+  const freshRun = (freshDetail?.runs ?? []).filter((r: any) => r.kind === "patrol")[0];
+  check("cold-start: patrol without target gets the cold-start allowance on its fresh observer",
+    Boolean(freshRuns?.length) && freshRun?.error == null && freshRun?.decision !== "fallback"
+      && !String(freshDetail?.runtimeNote ?? "").includes("degraded")
+      && freshDetail?.state === "active"
+      && !(freshDetail?.attentions ?? []).some((a: any) => a.fingerprint === "stale")
+      && Number(freshRun?.durationMs ?? 0) > 1500 && Number(freshRun?.durationMs ?? 0) < 6000,
+    JSON.stringify({ run: freshRun, runtimeNote: freshDetail?.runtimeNote ?? null, state: freshDetail?.state, attentions: freshDetail?.attentions ?? [] }));
+  await api(`/api/watches/${wFresh.id}/stop`, { method: "POST", body: "{}" });
 
   // Fallback: target refuses fork ([[fork-fail]]) → fresh observer path succeeds, no mapping row.
   const target3 = await mkSession("fork-fallback");

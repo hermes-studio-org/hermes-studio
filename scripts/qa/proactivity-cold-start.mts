@@ -4,6 +4,7 @@
 // and reactive observers keep the normal per-look budget. Timeouts still fall back deterministically.
 // Run: npx tsx scripts/qa/proactivity-cold-start.mts
 import { ObserverEngine } from "../../packages/server/src/watch/observer.ts";
+import { PatrolObserverSessions } from "../../packages/server/src/watch/patrol-observer.ts";
 import type { WatchView } from "../../packages/shared/src/index.ts";
 
 let pass = 0, fail = 0;
@@ -152,6 +153,27 @@ const keepAlive = setTimeout(() => {}, 2000);
   check("cold-start: look without cold predicate keeps the base budget",
     r.error == null && seenTimeout === 180,
     JSON.stringify({ seenTimeout }));
+}
+
+// A patrol watch without a session target runs #freshLook on every look (a brand new observer
+// session each time) — that spawn must get the cold-start allowance too, not the warm timeout.
+{
+  const pool = new PatrolObserverSessions({
+    store: { getWatchObserver: () => null, getSession: () => null } as any,
+    sessions: { hasSession: () => false } as any,
+    observerBackend: () => "mock" as any,
+    scratchRoot: () => "/tmp",
+    readApiHint: () => "",
+  });
+  const noTargetInput = {
+    watchId: "w_no_target", mode: "patrol", title: "no target", goal: null, instruction: null,
+    brief: { targets: [] }, evidence: {},
+  } as any;
+  const noTargetCold = pool.needsColdStart(noTargetInput);
+  const reactiveCold = pool.needsColdStart({ ...noTargetInput, mode: "external" });
+  check("cold-start: patrol without target (fresh observer path) counts as cold",
+    noTargetCold === true && reactiveCold === false,
+    JSON.stringify({ noTargetCold, reactiveCold }));
 }
 
 clearTimeout(keepAlive);

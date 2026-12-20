@@ -393,10 +393,14 @@ export class WatchService {
     const progress = raw.progress !== undefined ? (clampText(raw.progress, WATCH_SUMMARY_MAX) || null) : undefined;
     const level = effectiveLevel(cur, this.#deps.getProactivity());
     const wasStale = cur.state === "stale";
+    // Stale detection itself enters through this single event channel: it records the attention
+    // and wakes the owner like any other `attention`, but it must MARK the watch stale rather
+    // than let the ordinary "any event revives stale" rule flip it back to active.
+    const markStale = kind === "attention" && raw.stale === true;
 
     // Any event proves the watcher is alive: revive stale → active and resolve the stale attention.
     const revive = (): void => {
-      if (!wasStale) return;
+      if (!wasStale || markStale) return;
       const open = cur.attentions.filter((a) => a.fingerprint === "stale");
       store.resolveWatchAttentions(id, "stale", now);
       for (const a of open) if (a.notifiedAt != null) this.#dismissAttention(cur, a.fingerprint);
@@ -458,9 +462,12 @@ export class WatchService {
       store.addWatchAttention(id, fingerprint, text, now, urgency);
       store.addWatchEvent(id, "attention", fingerprint, text, now, { sourceKey, quiet });
       store.updateWatch(id, {
-        ...(wasStale ? { state: "active" as WatchState, staleAt: null } : {}),
+        ...(wasStale && !markStale ? { state: "active" as WatchState, staleAt: null } : {}),
+        ...(markStale ? { state: "stale" as WatchState, staleAt: now } : {}),
         ...(targets !== undefined ? { targets } : {}),
-        lastEventAt: now, lastTickAt: now, updatedAt: now,
+        // Stale is the absence of a heartbeat: marking stale must not advance lastEventAt/lastTickAt.
+        ...(markStale ? {} : { lastEventAt: now, lastTickAt: now }),
+        updatedAt: now,
       });
       const next = store.getWatch(id)!;
       const attention = next.attentions.find((a) => a.fingerprint === fingerprint);
@@ -753,14 +760,9 @@ export class WatchService {
       if (w.attentions.some((a) => a.fingerprint === "stale")) continue;
       const fp = "stale";
       const summary = `监督「${w.title}」超过 ${staleAfter < 1000 ? `${staleAfter} 毫秒` : `${Math.round(staleAfter / 1000)} 秒`}没有心跳`;
-      store.updateWatch(w.id, { state: "stale", staleAt: now, updatedAt: now });
-      store.addWatchAttention(w.id, fp, summary, now, "now");
-      store.addWatchEvent(w.id, "attention", fp, summary, now, {});
-      const next = store.getWatch(w.id)!;
-      const a = next.attentions.find((x) => x.fingerprint === fp);
-      const level = effectiveLevel(next, p);
-      if (a && level !== "off") this.#enqueueAttention(next, a, now, null, level);
-      this.#recordChange(w.id, next);
+      // Single event channel: attention row + event + outbox + onAttention wake, with the same
+      // fingerprint dedupe and wake policy/cooldown/budget as every other attention.
+      this.emitEvent(w.id, { kind: "attention", fingerprint: fp, summary, urgency: "now", stale: true });
     }
 
     // 2) escalation: an unresolved, unacked attention older than escalateAfter escalates ONCE

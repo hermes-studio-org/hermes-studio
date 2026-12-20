@@ -1357,7 +1357,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           const body = (await readJson(req)) as Record<string, unknown>;
           const owner = caller ? caller : (typeof body.ownerSessionId === "string" && body.ownerSessionId ? body.ownerSessionId : null);
           if (caller && typeof body.ownerSessionId === "string" && body.ownerSessionId && body.ownerSessionId !== caller) {
-            return send(res, 403, { error: "an agent may only create watches owned by itself" });
+            return send(res, 403, { error: "an agent may only create watches owned by itself — omit --owner to default to your own session, or pass --owner <your own session id>; --session is the watched target, not the owner" });
           }
           const out = watchService.create({ ...body, ownerSessionId: owner });
           return send(res, out.created ? 201 : 200, out);

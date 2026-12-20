@@ -326,6 +326,13 @@ const agent = () => ({
   },
 
   async newSession({ cwd, mcpServers }) {
+    // v0.62.3 QA knob: a fresh observer session (cwd under <DATA>/watch-observer/) can model a
+    // cold real-backend spawn slower than the warm look budget. Only patrol's fresh-observer
+    // scratch dir is slowed; ordinary sessions stay immediate.
+    const freshSlowMs = Math.max(0, Number(process.env.MOCK_FRESH_NEW_SLOW_MS ?? 0) || 0);
+    if (freshSlowMs > 0 && String(cwd ?? "").includes("watch-observer")) {
+      await new Promise((r) => setTimeout(r, freshSlowMs));
+    }
     // `process.pid` in the id, not just a counter: the cockpit names the per-session identity file by
     // the AGENT-side session id (#106), and two slots of this mock are two processes that both used to
     // start at `mock-1` — so the second one's identity silently replaced the first one's file.

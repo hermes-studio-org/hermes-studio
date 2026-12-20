@@ -102,7 +102,10 @@ export class PatrolObserverSessions {
   needsColdStart(input: ObserverInput): boolean {
     if (input.mode !== "patrol") return false;
     const targetId = input.targetSessionId ?? this.#targetOf(input);
-    if (!targetId) return false;
+    // No session target means run() goes straight to #freshLook, which creates a brand new
+    // observer session on every look. That spawn is just as cold as a first fork/resume, so it
+    // needs the cold-start allowance too (otherwise the first look always hits the warm timeout).
+    if (!targetId) return true;
     const store = this.#deps.store;
     const existing = store.getWatchObserver(input.watchId);
     if (!existing) return true;
