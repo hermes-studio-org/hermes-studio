@@ -4847,6 +4847,29 @@ html:has(.call-mode)::-webkit-scrollbar { display: none; }
 .chat-head .watch-trigger:hover, .chat-head .watch-trigger.on { color: var(--text); border: 0; background: var(--bg-raised); }
 .chat-head .watch-trigger.has-attn { color: var(--text-dim); border: 0; }
 .chat-head .watch-trigger.has-attn:hover, .chat-head .watch-trigger.has-attn.on { color: var(--text); }
+/* v0.62.5: a live watch makes the Activity glyph breathe green (--ok: dark #4ec9a0 /
+   light #1f9d75). Only transform/opacity/filter animate, so the head never reflows; the
+   red attention badge stays untouched on top. Reduced motion keeps the green but stops. */
+.chat-head .watch-trigger.is-live,
+.chat-head .watch-trigger.is-live.has-attn { color: var(--ok); border: 0; }
+.chat-head .watch-trigger.is-live:hover,
+.chat-head .watch-trigger.is-live.on,
+.chat-head .watch-trigger.is-live.has-attn:hover,
+.chat-head .watch-trigger.is-live.has-attn.on { color: var(--ok); }
+.chat-head .watch-trigger .watch-live-icon { transform-origin: center; }
+.chat-head .watch-trigger.is-live .watch-live-icon {
+  animation: watch-live-breathe 2.4s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+@keyframes watch-live-breathe {
+  0%, 100% { opacity: 0.62; transform: scale(0.94); filter: drop-shadow(0 0 0 transparent); }
+  50% { opacity: 1; transform: scale(1.08); filter: drop-shadow(0 0 3px color-mix(in srgb, var(--ok) 58%, transparent)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-head .watch-trigger.is-live .watch-live-icon {
+    animation: none; opacity: 1; transform: none; filter: none; will-change: auto;
+  }
+}
 .chat-head .watch-trigger:focus-visible, .watch-head-icon:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .watch-attn-badge {
   position: absolute; top: -2px; right: -3px; display: inline-flex; align-items: center; justify-content: center;

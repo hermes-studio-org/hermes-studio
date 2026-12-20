@@ -148,6 +148,7 @@
     "topology-board-dom": "node scripts/qa/topology-board-dom.mjs",
     "cron-units": "tsx scripts/qa/cron-units.mts",
     "watch-units": "tsx scripts/qa/watch-units.mts",
+    "watch-pulse": "node scripts/qa/watch-pulse.mjs",
     "watch-api-e2e": "tsx scripts/qa/watch-api-e2e.mts",
     "proactivity-units": "tsx scripts/qa/proactivity-contract-units.mts",
     "proactivity-e2e": "tsx scripts/qa/proactivity-v060.mts",

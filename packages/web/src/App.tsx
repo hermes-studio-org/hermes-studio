@@ -2159,6 +2159,10 @@ function ChatHead({ v, onMenu, panelOpen, panelTab, onOpenPane, panes, wide, cal
   const snapWatch = useSyncExternalStore(cockpit.subscribe, cockpit.getSnapshot);
   const myWatches = snapWatch.watches.filter((w) => w.ownerSessionId === info.id || w.targets.some((t) => t.id === info.id));
   const myWatchOpenCount = myWatches.filter((w) => w.state !== "done" && w.state !== "stopped" && w.state !== "closed_no_change" && w.state !== "failed" && w.state !== "paused" && w.state !== "waiting").length;
+  // A live watch (state=active, including an in-flight patrol) makes the header Activity
+  // icon breathe green so the session visibly reads as being watched; paused/waiting/done/
+  // stopped/failed all stop the motion. Attention still rides its own red count badge.
+  const myWatchActive = myWatches.some((w) => w.state === "active");
   const myWatchAttention = myWatches.filter((w) => w.state !== "done" && w.state !== "stopped" && w.state !== "closed_no_change" && w.state !== "failed").reduce((n, w) => n + w.attentions.length, 0);
   const [watchPanelOpen, setWatchPanelOpen] = useState(false);
   const watchTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -2288,15 +2292,16 @@ function ChatHead({ v, onMenu, panelOpen, panelTab, onOpenPane, panes, wide, cal
         <button
           ref={watchTriggerRef}
           type="button"
-          className={`icon-btn watch-trigger ${myWatchAttention ? "has-attn" : ""} ${watchPanelOpen ? "on" : ""}`}
-          title={`关注面板：${myWatchOpenCount} 个关注${myWatchAttention ? `，${myWatchAttention} 个待处理` : ""}（新建/暂停/继续/巡检/唤醒/结束）`}
+          className={`icon-btn watch-trigger ${myWatchActive ? "is-live" : ""} ${myWatchAttention ? "has-attn" : ""} ${watchPanelOpen ? "on" : ""}`}
+          data-watch-live={myWatchActive ? "true" : undefined}
+          title={`关注面板：${myWatchOpenCount} 个关注${myWatchActive ? "（盯守中）" : ""}${myWatchAttention ? `，${myWatchAttention} 个待处理` : ""}（新建/暂停/继续/巡检/唤醒/结束）`}
           aria-label={`关注面板：${myWatchOpenCount} 个关注${myWatchAttention ? `，${myWatchAttention} 个待处理` : ""}`}
           aria-haspopup="dialog"
           aria-expanded={watchPanelOpen}
           onClick={() => setWatchPanelOpen((x) => !x)}
           data-session-watch-toggle
         >
-          <IconActivity size={15} />
+          <IconActivity size={15} className={myWatchActive ? "watch-live-icon" : undefined} />
           {myWatchAttention ? <span className="watch-attn-badge" data-watch-count>{myWatchAttention > 9 ? "9+" : myWatchAttention}</span> : null}
         </button>
         {watchPanelOpen ? <SessionWatchPanel sessionId={info.id} anchorRef={watchTriggerRef} onClose={() => setWatchPanelOpen(false)} /> : null}
