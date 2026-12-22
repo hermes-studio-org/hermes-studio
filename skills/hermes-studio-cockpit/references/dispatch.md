@@ -1,7 +1,9 @@
 # Cross-session handoff
 
-`session send` is the gated write. The operator can disable it (`sends_disabled`); do not
-work around that.
+`session send` is the gated write. It is ON by default on a fresh install (#163), because agents
+and secretaries must be able to deliver messages without a manual toggle; two agents messaging and
+waking each other costs tokens, so the operator can turn it off (`sends_disabled`) — do not work
+around that.
 
 ```bash
 "${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" session create <cwd> --title "…" [--backend <id>]
@@ -10,6 +12,7 @@ work around that.
 "${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" session stop <id> [--close]
 "${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" session replies list [--all] [--table]
 "${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" session replies cancel <replyId>
+"${STUDIO_COCKPIT_BIN:-$HOME/.hermes-studio/bin/hermes-studio}" session replies settle <replyId>
 ```
 
 ## Handing off a whole task
@@ -44,8 +47,13 @@ fully idle, a neutral notice arrives after 30 minutes and a stop-waiting notice 
 neither claims success. Close/failure/interrupt reports immediately.
 
 Track or abandon receipts with `session replies list` / `session replies cancel <id>`. If you
-interrupt a turn you were waiting on, cancel its receipt too. No push-back does not mean no
-work was done — read `session messages` proactively.
+interrupt a turn you were waiting on, cancel its receipt too. If the target itself already
+delivered the result to you, the target can end the registration silently with
+`session replies settle <id>` — it posts nothing to the origin. Fallback receipts (neutral /
+timeout / idle done) never attach the same body twice: the first delivery carries the body;
+later state changes say so and point at `session messages`, and a body already self-delivered is
+replaced by a one-line status notice. No push-back does not mean no work was done — read
+`session messages` proactively.
 
 If `--reply-on-done` was omitted and the call hangs past your timeout, the message was still
 delivered and the child is working. Do not re-send; confirm with `session show` and read

@@ -28,7 +28,9 @@ import { describeAcpError } from "./errors.js";
 import { withFenceRetry } from "./fence-retry.js";
 import { replayConfigOption, cockpitHandshakeMeta } from "./replay-and-handshake.js";
 import { busyTurnState } from "./turn-busy.js";
-import { clipBody, payloadText, receiptSourceTitle, replyBodyMax, truncationTail } from "./reply-body.js";
+import {
+  clipBody, isFallbackConclusion, payloadText, receiptSourceTitle, replyBodyMax, sameDeliveredBody, truncationTail,
+} from "./reply-body.js";
 import { completionSurface, type StudioSurfaceMeta } from "./surface.js";
 import { thinkingOptionOf, voiceAppliesToPrompt, voiceSurfaceMeta } from "./voice-mode.js";
 import {
@@ -407,7 +409,9 @@ export interface TurnReply {
   needsLiveIdle?: boolean;
   /** #133: caller's 完成判据, frozen at registration. Shown on the card; never auto-evaluated. */
   doneWhen?: string | null;
-  /** #133: the target's last agent text of this turn, frozen when the turn settles. */
+  /** #133: the target's last agent text of this turn, frozen when the turn settles.
+   *  #164 R2: this is ALSO the fingerprint of the body most recently attached to a delivery; the
+   *  next fallback delivery compares against it instead of adding a new column. */
   body?: string | null;
   bodyTruncated?: boolean;
 }
@@ -449,6 +453,12 @@ export function briefOf(text: string, max = 50): string {
   const flat = String(text ?? "").replace(/\s+/g, " ").trim();
   if (!flat) return "（空消息）";
   return flat.length > max ? `${flat.slice(0, max)}…` : flat;
+}
+
+/** Local wall-clock HH:MM for “the target already delivered this itself at …” (#164 R1). */
+function clockOf(ms: number): string {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
 /** A queued "wake this session with a notice" item. Two kinds share the queue but not the rules:
@@ -1170,9 +1180,11 @@ export class SessionManager {
     if (entry) void this.#deliverTurnReplies(target, [entry], { failed: why });
   }
 
-  /** 0.39.0 `session replies list`：某发起方的挂起/近期回执登记。origin 为空表示操作者看全部
-   *  （?all=1）。以 DB 为真相源，内存里在飞的登记覆盖其即时状态（state 更实时）。 */
-  listTurnReplies(origin: string | null): Array<Record<string, unknown>> {
+  /** 0.39.0 `session replies list`：某发起方/目标方的挂起/近期回执登记。viewer 为空表示操作者
+   *  看全部。A non-operator agent sees registrations it CREATED (origin) and registrations hung on
+   *  its own turns (target, #164 R5 so it can silently settle them). 以 DB 为真相源，内存里在飞的
+   *  登记覆盖其即时状态（state 更实时）。 */
+  listTurnReplies(viewer: string | null): Array<Record<string, unknown>> {
     const live = new Map<string, TurnReply>();
     for (const [target, rows] of this.#turnReplies) {
       for (const [id, r] of rows) live.set(id, { ...r, target } as TurnReply & { target: string });
@@ -1180,7 +1192,7 @@ export class SessionManager {
     const now = Date.now();
     const out: Array<Record<string, unknown>> = [];
     for (const row of this.#store.listTurnReplies()) {
-      if (origin && row.origin !== origin) continue;
+      if (viewer && row.origin !== viewer && row.target !== viewer) continue;
       const running = live.get(row.id) as (TurnReply & { target: string }) | undefined;
       const phase: TurnReplyPhase = running?.phase ?? row.phase;
       const armAt = running?.armAt ?? row.arm_at;
@@ -1192,6 +1204,7 @@ export class SessionManager {
         brief: row.brief,
         state: phase,
         origin: row.origin,
+        ...(viewer ? { role: row.origin === viewer ? "origin" : "target" } : {}),
         registeredAt: row.at,
         armAt,
         deadline,
@@ -1215,7 +1228,8 @@ export class SessionManager {
     const row = this.#store.getTurnReply(id);
     if (!row) return { status: "already" };
     if (caller && row.origin !== caller) return { status: "forbidden" };
-    const terminal = row.phase === "delivered" || row.phase === "cancelled" || row.phase === "timed-out";
+    const terminal = row.phase === "delivered" || row.phase === "cancelled"
+      || row.phase === "settled" || row.phase === "timed-out";
     if (terminal) return { status: "already" };
     // 非终态但不在内存 map（重启恢复后尚未被扫到，或写 DB 后内存错位）：按 DB 行照常取消，
     // 这样「取消后重启保留」与「重启后仍可取消」都成立。
@@ -1239,6 +1253,31 @@ export class SessionManager {
     return {
       status: "cancelled",
       row: { id, target: row.target, brief: row.brief, state: "cancelled" },
+    };
+  }
+
+  /** #164 R5 `session replies settle <id>`：target 侧对自己那一回合上的登记做**静默**结算 ——
+   *  只结束登记、不再向 origin 投递任何通知（不发「已取消」）。caller 为空=操作者。 */
+  settleTurnReply(
+    id: string, caller: string | null,
+  ): { status: "settled" | "already"; row?: Record<string, unknown> } | { status: "forbidden" } {
+    const row = this.#store.getTurnReply(id);
+    if (!row) return { status: "already" };
+    // 只有 target（或操作者）可以静默结算；origin 自己取消应走 cancel，需要让 target 侧能表达
+    // 「我已经自己送达了，不必再兜底」。越权判定先于终态判定（避免探测 oracle）。
+    if (caller && row.target !== caller) return { status: "forbidden" };
+    const terminal = row.phase === "delivered" || row.phase === "cancelled"
+      || row.phase === "settled" || row.phase === "timed-out";
+    if (terminal) return { status: "already" };
+    if (this.#turnReplies.get(row.target)?.has(id)) {
+      this.#retireTurnReply(row.target, id, { phase: "settled" });
+    } else {
+      this.#store.patchTurnReply(id, { phase: "settled" });
+    }
+    this.#emitSessions();
+    return {
+      status: "settled",
+      row: { id, target: row.target, brief: row.brief, state: "settled" },
     };
   }
 
@@ -3449,6 +3488,9 @@ export class SessionManager {
     outcome: {
       failed?: string; failureKind?: "send" | "turn"; note?: string; durationMs?: number;
       stopReason?: string | null; terminatedBy?: TerminatedBy | null;
+      /** #164: this is a platform fallback (neutral / timeout / idle done) — apply R1 self-push
+       *  detection, R2 body-fingerprint dedup, and R4's conservative conclusion-frame gate. */
+      dedupe?: boolean;
     } = {},
   ): Promise<void> {
     if (!entries.length) return;
@@ -3525,10 +3567,35 @@ export class SessionManager {
       // #133: what the target actually SAID in this turn — the reason the receipt exists. Read from
       // the turn it describes (not "the newest agent row", which quotes an older answer when the
       // turn ended silently). A dispatch that never reached the target has nothing to quote.
+      // #164 R4: fallback receipts quote only when the turn has a protocol-level conclusion frame
+      // (normal `end_turn`); otherwise they say the body is unavailable instead of handing the caller
+      // an arbitrary mid-turn "I'll go click it now" fragment as the result.
+      const canQuote = !outcome.dedupe
+        || isFallbackConclusion(e.stopReason ?? outcome.stopReason ?? null);
       const quoted = outcome.failed && outcome.failureKind === "send"
         ? ""
-        : payloadText(this.#store.lastAgentPayload(target, e.turnSeq));
+        : canQuote ? payloadText(this.#store.lastAgentPayload(target, e.turnSeq)) : "";
       const { body, bodyChars, truncated } = clipBody(quoted, replyBodyMax());
+      // #164 R1/R2: a fallback receipt must not quote content the origin already has. R1 checks
+      // whether the TARGET itself delivered to the origin since this registration was made (a
+      // platform completion notice is excluded in the store query — otherwise our own neutral
+      // receipt would look like a self-push). R2 compares against the stored body fingerprint
+      // (`turn_replies.body`, reused — no new column) so neutral → timeout → done never repeat the
+      // same body. Both degrade to a one-line status notice, never a second copy of the body.
+      const priorBody = outcome.dedupe
+        ? (this.#store.getTurnReply(e.id ?? "")?.body ?? e.body ?? null)
+        : null;
+      const selfAt = outcome.dedupe
+        ? this.#store.latestSelfDelivery(e.origin, target, e.at)
+        : null;
+      let suppressed: "self" | "same" | null = null;
+      if (outcome.dedupe) {
+        if (selfAt != null) suppressed = "self";
+        else if (body && sameDeliveredBody(priorBody, body)) suppressed = "same";
+      }
+      const finalBody = suppressed ? "" : body;
+      const finalBodyChars = finalBody ? bodyChars : 0;
+      const finalTruncated = finalBody ? truncated : false;
       // Status is about the WAIT, not about whether the work was good — same discipline as
       // `session replies list` (0.39.0). "done" here means "the turn ended and this is what it said".
       const status: CompletionBlock["status"] =
@@ -3549,23 +3616,35 @@ export class SessionManager {
         status,
         durationMs: outcome.durationMs ?? null,
         doneWhen: e.doneWhen ?? null,
-        body, bodyChars, truncated,
+        body: finalBody, bodyChars: finalBodyChars, truncated: finalTruncated,
       };
       // The sentence keeps its old shape on purpose: an agent that only reads prose must still be
       // able to tell "which job, over or not, how long". The body is appended, not substituted.
       const tail = body
         ? truncated ? truncationTail(target, bodyChars) : ""
-        : `要看内容用 session messages ${target}；这条只是通知，正文不在这里。`;
-      const text = `【完成回推】${line}。${body ? `\n\n${body}${tail}` : tail}`;
+        : !canQuote
+          ? `正文不可用，请用 session messages ${target} 查。`
+          : `要看内容用 session messages ${target}；这条只是通知，正文不在这里。`;
+      const text = suppressed === "self"
+        ? `【完成回推】${line}。\n\n正文已于 ${clockOf(selfAt!)} 由该会话自行送达，此处仅状态通知。`
+        : suppressed === "same"
+          ? `【完成回推】${line}。\n\n正文此前已随回执送达，此处不再重复；要重看用 session messages ${target}。`
+          : `【完成回推】${line}。${finalBody ? `\n\n${finalBody}${tail}` : tail}`;
       const item: PendingCompletion = {
         text, kind: "reply", origin: { sessionId: target, title: e.brief }, line, target, completion,
       };
       // The body is frozen on the row as well: a restart between settle and delivery must not
-      // deliver a card that lost its text (the registration outlives the process).
-      if (e.id) {
+      // deliver a card that lost its text (the registration outlives the process). A suppressed
+      // delivery leaves the fingerprint of the FIRST attached body untouched (#164 R2).
+      if (e.id && !suppressed) {
         try {
           this.#store.patchTurnReply(e.id, { body, body_truncated: truncated ? 1 : null });
         } catch { /* best effort: the in-memory entry already carries it */ }
+        const liveRow = this.#turnReplies.get(target)?.get(e.id);
+        if (liveRow) {
+          liveRow.body = body;
+          liveRow.bodyTruncated = truncated;
+        }
       }
       const live = this.#sessions.get(e.origin);
       if (live) {
@@ -3694,7 +3773,7 @@ export class SessionManager {
       if (waited >= this.#replyTiming.hardMs) {
         settled = true;
         const entry = this.#retireTurnReply(target, id, { phase: "timed-out", deliveredAt: now });
-        if (entry) void this.#deliverTurnReplies(target, [entry], { note: `等待超过 ${hardMin} 分钟仍未收尾，已停止等待（不代表失败，可能仍在审批/运行中）` });
+        if (entry) void this.#deliverTurnReplies(target, [entry], { note: `等待超过 ${hardMin} 分钟仍未收尾，已停止等待（不代表失败，可能仍在审批/运行中）`, dedupe: true });
         continue;
       }
       // 重启恢复的行：目标此刻是冷会话（没有 live session）就不许凭旧时间戳投任何「进行中/跑完了」——
@@ -3714,7 +3793,7 @@ export class SessionManager {
         r.phase = "neutral-sent";
         r.neutralAt = now;
         this.#store.patchTurnReply(id, { phase: r.phase, neutral_at: now });
-        void this.#deliverTurnReplies(target, [{ id, ...r }], { note: `这一回合已结束，会话还有后继工作在进行中（已等 ${neutralMin} 分钟）。这不代表失败` });
+        void this.#deliverTurnReplies(target, [{ id, ...r }], { note: `这一回合已结束，会话还有后继工作在进行中（已等 ${neutralMin} 分钟）。这不代表失败。正文可能与该会话此前自行推送的内容重复，请先核是否已处置`, dedupe: true });
       }
       if (follow || inHold) {
         const timer = this.#idleTimers.get(id);
@@ -3736,7 +3815,7 @@ export class SessionManager {
       if (quietElapsed >= this.#replyTiming.quietMs) {
         settled = true;
         const entry = this.#retireTurnReply(target, id, { phase: "delivered", deliveredAt: now });
-        if (entry) void this.#deliverTurnReplies(target, [entry], { durationMs: Math.max(0, now - r.at) });
+        if (entry) void this.#deliverTurnReplies(target, [entry], { durationMs: Math.max(0, now - r.at), dedupe: true });
       } else if (!this.#idleTimers.has(id)) {
         // 空闲但静默期未满：起一次性计时器，到点再重检（期间若有活动会被上面的 follow 分支撤掉）。
         // rest 用单调时钟无关的静默剩余，钳到 [0, quietMs]：回跳不会放大成数小时的延迟。
@@ -3762,7 +3841,8 @@ export class SessionManager {
     const all = this.#store.listTurnReplies();
     const now = Date.now();
     for (const row of all) {
-      if (row.phase === "delivered" || row.phase === "cancelled" || row.phase === "timed-out") continue;
+      if (row.phase === "delivered" || row.phase === "cancelled"
+        || row.phase === "settled" || row.phase === "timed-out") continue;
       // waiting-turn：回合在旧进程里被打断，settle 事件不会重放。转 waiting-idle 并重新起表，
       // 让它走中性/超时/空闲投递，不再永久静默挂死。
       const phase: TurnReplyPhase = row.phase === "waiting-turn" ? "waiting-idle" : row.phase;

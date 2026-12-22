@@ -339,7 +339,7 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
   const [showTpsMsg, setShowTpsMsg] = useState("");
   const [planHint, setPlanHint] = useState<{ on: boolean; everyTurn: boolean; instruction: string } | null>(null);
   const [planHintMsg, setPlanHintMsg] = useState("");
-  // 驾驶舱互发消息 — the write half of the cockpit CLI (server `settings.agent.cockpitSend`, default off).
+  // 驾驶舱互发消息 — the write half of the cockpit CLI (server `settings.agent.cockpitSend`, default on since #163).
   const [cockpitSend, setCockpitSend] = useState<boolean | null>(null);
   // 选定模型即回写 agent 配置 (#62-3) — 默认开，所以这里只表示"能不能关"。
   const [modelWriteBack, setModelWriteBack] = useState<boolean | null>(null);
@@ -585,7 +585,7 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
       if (!res.ok) throw new Error(data.error ?? `save failed (${res.status})`);
       setView(data);
       setCockpitSend(Boolean(data.agent?.cockpitSend));
-      setCockpitMsg(next ? "已保存：会话之间可以互发消息了（仅限空闲的会话）。" : "已保存：agent 只能读，不能给别的会话发消息。");
+      setCockpitMsg(next ? "已保存：会话之间可以互发消息了（仅限空闲的会话；会唤醒对方、产生 token 成本）。" : "已保存：agent 只能读，不能给别的会话发消息。");
     } catch (e) {
       setCockpitSend(!next);
       setCockpitMsg(`保存失败：${String((e as Error)?.message ?? e)}`);
@@ -1306,8 +1306,9 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
             数据面只做选择和截断，不做摘要、不改写 —— 会转述驾驶舱的机器就会说错驾驶舱。
           </p>
           <p className="set-hint">
-            下面这个开关管的是另一半：<b>往别的会话里发消息</b>。默认关，因为两个 agent 互相回话
-            会变成一台烧 token 的循环生成器。打开后也只对<b>空闲</b>会话生效 —— 正在跑回合的会话会
+            下面这个开关管的是另一半：<b>往别的会话里发消息</b>。默认开启，全新安装即可收到驾驶舱/秘书
+            投递；但两个 agent 互相发消息、互相唤醒会产生 token 成本，也会变成一台烧 token 的循环生成器，
+            不需要时请在这里关闭。开启后只对<b>空闲</b>会话生效 —— 正在跑回合的会话会
             直接拒绝（<code>target_busy</code>），<b>绝不抢占你开的那一轮</b>；已回收/归档的会话也拒绝
             （<code>target_cold</code> / <code>out_of_scope</code>），驾驶舱不会替你把它唤醒。
           </p>
@@ -1316,7 +1317,7 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
             <div className="set-pair">
               <input
                 type="checkbox"
-                checked={cockpitSend ?? false}
+                checked={cockpitSend ?? true}
                 onChange={(e) => void saveCockpitSend(e.target.checked)}
               />
               <span className="set-hint">

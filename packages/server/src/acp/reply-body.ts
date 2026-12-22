@@ -8,6 +8,22 @@
  * spawning an agent.
  */
 
+/** #164 R2: `turn_replies.body` is both the frozen body and the fingerprint of what was actually
+ *  attached. Same non-empty text (trimmed) means the next fallback delivery must not repeat it. */
+export function sameDeliveredBody(previous: string | null | undefined, next: string): boolean {
+  const prev = String(previous ?? "").trim();
+  const cur = String(next ?? "").trim();
+  return prev.length > 0 && prev === cur;
+}
+
+/** #164 R4: conservative conclusion-frame gate for fallback receipts. ACP gives no semantic
+ *  "this is the final answer" bit; the one protocol-level conclusion signal we have is a turn that
+ *  ended normally (`stopReason === "end_turn"`). Anything else (unknown/missing stop reason, or a
+ *  forced stop) must not quote the last agent fragment as the result. */
+export function isFallbackConclusion(stopReason: string | null | undefined): boolean {
+  return stopReason === "end_turn";
+}
+
 /** Default cap on the body, in characters. 5000 chars ≈ 2–3k tokens: enough to judge, cheap enough
  *  to wake a session with. A 50k-char paste would add ~20k tokens to every wake of the caller. */
 export const REPLY_BODY_DEFAULT_MAX = 5000;

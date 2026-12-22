@@ -488,7 +488,7 @@ export interface TurnReplyRow {
   brief: string;
   at: number;
   turn_seq: number | null;
-  phase: "waiting-turn" | "waiting-idle" | "neutral-sent" | "timed-out" | "cancelled" | "delivered";
+  phase: "waiting-turn" | "waiting-idle" | "neutral-sent" | "timed-out" | "cancelled" | "settled" | "delivered";
   arm_at: number | null;
   duration_ms: number | null;
   stop_reason: string | null;
@@ -619,7 +619,7 @@ export class Store {
       -- 现在登记挂起直到整条链真闲，并把状态持久化以扛重启。这是持久真相源，内存 map 只是
       -- 运行期索引（还额外持有 timer 等非持久字段）。终态行保留 24h 供 session replies list
       -- 查询历史，之后由 purgeTurnRepliesBefore 清掉。
-      -- phase: waiting-turn | waiting-idle | neutral-sent | timed-out | cancelled | delivered
+      -- phase: waiting-turn | waiting-idle | neutral-sent | timed-out | cancelled | settled | delivered
       --        (中性回执不是终态：之后真闲了仍会再投一条「跑完了」)
       create table if not exists turn_replies (
         id text primary key,
@@ -2463,6 +2463,21 @@ export class Store {
     }
   }
 
+  /** #164 R1: latest time `originId` received a real message from `fromSessionId` at/after `since`.
+   *  Platform completion notices also carry `origin.sessionId === fromSessionId`, but they are not
+   *  the target "self-pushing" — exclude rows with `payload.completion` so a prior fallback receipt
+   *  cannot masquerade as a self-delivery. Returns the message's created_at (ms) or null. */
+  latestSelfDelivery(originId: string, fromSessionId: string, since: number): number | null {
+    const row = this.#db.prepare(
+      `select created_at from messages
+        where session_id = ? and kind = 'user' and created_at >= ?
+          and json_extract(payload, '$.origin.sessionId') = ?
+          and json_extract(payload, '$.completion') is null
+        order by created_at desc, seq desc limit 1`,
+    ).get(originId, since, fromSessionId) as { created_at?: number } | undefined;
+    return typeof row?.created_at === "number" ? row.created_at : null;
+  }
+
   getTurnReply(id: string): TurnReplyRow | null {
     return (this.#db.prepare("select * from turn_replies where id = ?").get(id) as
       | TurnReplyRow | undefined) ?? null;
@@ -2480,7 +2495,7 @@ export class Store {
    *  是一条长审批/长链，删了调用方永远收不到回执（PERSIST-2）。终态保留 24h 供 list，然后 purge。 */
   purgeTurnRepliesBefore(cutoff: number): number {
     return Number(this.#db.prepare(
-      "delete from turn_replies where at <= ? and phase in ('delivered','cancelled','timed-out')",
+      "delete from turn_replies where at <= ? and phase in ('delivered','cancelled','settled','timed-out')",
     ).run(cutoff).changes ?? 0);
   }
 

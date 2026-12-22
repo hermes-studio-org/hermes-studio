@@ -2297,6 +2297,23 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (!body) return send(res, 400, { error: COCKPIT_ERRORS.badRequest, message: "malformed JSON body" });
         const id = String(body.id ?? "");
         if (!id) return send(res, 400, { error: COCKPIT_ERRORS.badRequest, message: "id is required" });
+        // #164 R5: the target session may silently settle a registration hung on its own turn —
+        // end it without posting any receipt to the origin (no 「已取消」 noise either).
+        if (body.settle === true) {
+          const result = mgr.settleTurnReply(id, caller || null);
+          if (result.status === "forbidden") {
+            return send(res, 403, {
+              error: COCKPIT_ERRORS.outOfScope,
+              message: "only the target session (or the operator) may silently settle a registration",
+            });
+          }
+          return send(res, 200, {
+            schema_version: COCKPIT_SCHEMA_VERSION,
+            settled: result.status === "settled",
+            already: result.status === "already",
+            ...(result.row ? { reply: result.row } : {}),
+          });
+        }
         // agent 只能取消自己发起的；caller 为空是操作者，可取消任意一条。
         const result = mgr.cancelTurnReply(id, caller || null);
         if (result.status === "forbidden") {

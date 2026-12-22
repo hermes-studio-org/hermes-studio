@@ -327,7 +327,7 @@ channel that lets an agent read that — and, if you allow it, hand a message to
 "$HERMES_STUDIO_COCKPIT_BIN" session show <id>               # one session, + what it is waiting on
 "$HERMES_STUDIO_COCKPIT_BIN" session messages <id> --tail 20
 "$HERMES_STUDIO_COCKPIT_BIN" session plan <id>
-"$HERMES_STUDIO_COCKPIT_BIN" session send <id> "…a message…"  # operator-gated, off by default
+"$HERMES_STUDIO_COCKPIT_BIN" session send <id> "…a message…"  # operator-gated, on by default (agents waking each other costs tokens; turn it off in settings)
 "$HERMES_STUDIO_COCKPIT_BIN" skill                           # this CLI's own manual, from the package
 ```
 
@@ -337,7 +337,7 @@ same object; the session id is a positional argument, options stay options.
 The cockpit hands `HERMES_STUDIO_COCKPIT_BIN/_ENDPOINT/_TOKEN/_SESSION` to each agent it spawns, so
 the CLI needs no arguments, no port and no config — and the token never appears on a command
 line. `HERMES_STUDIO_COCKPIT_BIN` is this same `hermes-studio` launcher, so there is one command with one
-name; `hermes-studio cockpit …` at your own shell is the identical thing. Delivering a message (**设置 → 驾驶舱互发消息**, off by default) means the target agent
+name; `hermes-studio cockpit …` at your own shell is the identical thing. Delivering a message (**设置 → 驾驶舱互发消息**, on by default — agents can message and wake each other, which costs tokens; turn it off there if you do not want that) means the target agent
 *received* it, never that it read or agreed; a busy target refuses with `target_busy` and saw
 nothing.
 

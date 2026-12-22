@@ -142,11 +142,19 @@ try {
   const rowB = replyRow(brief);
   check("turn_replies.body is non-empty and carries the target's answer (the old payloadText read it as '')",
     Boolean(rowB?.body && rowB.body.includes("Mock echo")), JSON.stringify(rowB).slice(0, 240));
-  const payloadB = receiptPayloads(brief).map((r) => r.payload?.completion).find(Boolean);
+  // #164 R2: the same registration may deliver a neutral fallback first (this fixture's 3 s
+  // delegation outlives the 2.5 s neutral timer). The body must ride the FIRST delivery that
+  // attaches one; the later `跑完了` status line must not repeat it. So assert the body is present
+  // on SOME completion payload of this registration, not specifically on the newest one.
+  const completionsB = receiptPayloads(brief).map((r) => r.payload?.completion).filter(Boolean);
+  const payloadB = completionsB.find((p) => p.body && p.body.includes("Mock echo")) ?? completionsB[0];
   check("payload.completion.body carries the target's answer",
     Boolean(payloadB?.body && payloadB.body.includes("Mock echo")), JSON.stringify(payloadB).slice(0, 240));
   check("completion.sourceTitle is the TARGET session's title, not the dispatcher's",
     payloadB?.sourceTitle === "子代理B" && payloadB.sourceTitle !== "总管A_v2", JSON.stringify(payloadB?.sourceTitle));
+  check("#164 R2: only one completion payload of this registration attaches the body",
+    completionsB.filter((p) => p.body && p.body.length > 0).length === 1,
+    JSON.stringify(completionsB.map((p) => ({ status: p.status, bodyChars: p.bodyChars }))));
 
   // The ordinary `waiting-idle → retire` path is the one that silently lost e.id, so the body
   // never reached turn_replies even when the card itself read fine. Guard it with a plain dispatch.

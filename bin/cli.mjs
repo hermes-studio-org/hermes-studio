@@ -142,6 +142,9 @@ another one
   hermes-studio session replies cancel <replyId>
                                        cancel one registration (only your own, unless operator);
                                        posts a 【完成回推】(已取消) to the dispatching session
+  hermes-studio session replies settle <replyId>
+                                       target-side SILENT settle of a registration on your own turn
+                                       (ends it, posts nothing to the origin; only target/operator)
   hermes-studio session wake <id>            start a cold session's process (same switch as send)
   hermes-studio session discard-lost-turn <id>  acknowledge a turn lost in a restart (destructive)
   hermes-studio session create <cwd> [--backend <id>] [--title <text>]
@@ -1112,7 +1115,7 @@ if (cmd === "capabilities") {
             ? "the target was BUSY: your message was steered INTO its running turn (Hermes steer — nothing was cancelled, no new turn was started); the answer will include it."
             : null,
           wantReply && body?.reply_on_done
-            ? "reply-on-done: this call returned as soon as the target's turn STARTED. The cockpit now posts a 【完成回推】 only when the WHOLE dispatch chain goes idle (not merely when one turn ends) — a delegation that spawns subagents reports when they finish, not the 29-second 'i dispatched them' turn. The notice carries the target id and wall-clock duration, NOT the answer body; read that with `session messages <target>`. Track/regret it with `session replies list` / `session replies cancel <id>`. Do NOT poll or repeatedly check the target session: the completion notice is posted back into THIS session automatically and wakes you, so end your turn right after sending."
+            ? "reply-on-done: this call returned as soon as the target's turn STARTED. The cockpit now posts a 【完成回推】 only when the WHOLE dispatch chain goes idle (not merely when one turn ends) — a delegation that spawns subagents reports when they finish, not the 29-second 'i dispatched them' turn. The first fallback notice that carries a body includes it (default 5000 chars; a later status change for the same job never repeats the same body, and a body the target already pushed back to you itself is replaced by a one-line status notice) — read `session messages <target>` for the full transcript. Track/end it with `session replies list` / `session replies cancel <id>`, or target-side silent `session replies settle <id>`. Do NOT poll or repeatedly check the target session: the completion notice is posted back into THIS session automatically and wakes you, so end your turn right after sending."
             : "delivered means the target agent received it and started a turn — it does NOT mean it read or agreed. Only the operator sees the reply.",
         ].filter(Boolean).join(" "),
       },
@@ -1150,8 +1153,21 @@ if (cmd === "capabilities") {
           ? "already settled or unknown — nothing was cancelled (idempotent, no duplicate receipt)"
           : "cancelled: a 【完成回推】(已取消) notice was posted to the dispatching session; work already produced stays in the target's transcript",
       });
+    } else if (sub === "settle") {
+      const replyId = args[1];
+      if (!replyId) fail("bad_request", "usage: hermes-studio session replies settle <replyId>  (run `session replies list` first)");
+      if (args.length > 2) fail("bad_request", `unexpected argument "${args[2]}" (usage: hermes-studio session replies settle <replyId>)`);
+      const data = await postJSON("/api/cockpit/replies", { id: replyId, settle: true });
+      out({
+        success: true,
+        data,
+        meta: meta(data),
+        note: data?.already
+          ? "already settled or unknown — nothing changed (idempotent, no receipt)"
+          : "silently settled: the registration is ended and NOTHING is posted to the origin (use this when the target already delivered the result itself)",
+      });
     } else {
-      fail("bad_request", "usage: hermes-studio session replies list [--all] [--table] | session replies cancel <replyId>");
+      fail("bad_request", "usage: hermes-studio session replies list [--all] [--table] | replies cancel <replyId> | replies settle <replyId>");
     }
   } else if (verb === "wake") {
     // #41: the explicit, gated version of what opening a cold session in the rail does. Kept separate

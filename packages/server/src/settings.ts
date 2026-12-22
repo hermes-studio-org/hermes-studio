@@ -340,8 +340,10 @@ export interface AgentSettings {
    *  comes back to nothing running. 0 = 不过期. */
   warmTtlHours: number;
   /** 驾驶舱互发消息 (issue #15): may an agent hand a message to ANOTHER session through the cockpit
-   *  CLI (`hermes-studio cockpit send`)? Off by default — two agents that can talk to each other without
-   *  being asked are a loop generator, and the operator pays for those tokens. Reading the cockpit
+   *  CLI (`hermes-studio cockpit send`)? On by default (#163): a fresh box must be able to receive
+   *  cockpit/secretary deliveries without a manual toggle; two agents that talk to each other are a
+   *  token cost, so the setting page states that plainly and the operator can turn it off. An
+   *  explicitly stored `false` is preserved by `pickAgent` on reload. Reading the cockpit
    *  (`context`/`messages`/`plan`) is NOT gated: it cannot change anything, and it is what the
    *  工作播报 observer runs on. */
   cockpitSend: boolean;
@@ -369,7 +371,7 @@ export interface AgentSettings {
 }
 
 export const AGENT_DEFAULT: AgentSettings = {
-  idleKillMin: 5, warmSlots: 5, warmTtlHours: 24, cockpitSend: false, completionWake: true, modelWriteBack: true,
+  idleKillMin: 5, warmSlots: 5, warmTtlHours: 24, cockpitSend: true, completionWake: true, modelWriteBack: true,
   showSilentBackground: false, recallItemChars: 400, recallTotalChars: 12000,
 };
 
