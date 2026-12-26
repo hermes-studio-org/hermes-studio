@@ -41,6 +41,8 @@ const skipped = (name, why) => { skip++; console.log(`SKIP  ${name}  — ${why}`
 function findHermesTree(): string | null {
   const cands = [
     process.env.HERMES_TREE,
+    path.resolve(ROOT, "../hermes-agent-1.1.1"),
+    path.join(process.env.HOME ?? "", "Project", "hermes-agent-111"),
     path.resolve(ROOT, "../hermes-agent-1.0.3"),
     path.resolve(ROOT, "../hermes-agent"),
     path.join(process.env.HOME ?? "", "Project", "hermes-agent"),
@@ -54,6 +56,10 @@ function findHermesTree(): string | null {
 /** The interpreter that can import the tree: the trial venv the live gateway runs from, else PATH. */
 function findPython(): string {
   if (process.env.HERMES_PYTHON && existsSync(process.env.HERMES_PYTHON)) return process.env.HERMES_PYTHON;
+  const projectVenv = path.join(process.env.HOME ?? "", "Project", "hermes-agent-111", ".venv", "bin", "python");
+  if (existsSync(projectVenv)) return projectVenv;
+  const forkRuntimeVenv = path.join(process.env.HOME ?? "", ".hermes-trials", "1.1.1", "venv", "bin", "python");
+  if (existsSync(forkRuntimeVenv)) return forkRuntimeVenv;
   const trials = path.join(process.env.HOME ?? "", ".hermes-trials");
   if (existsSync(trials)) {
     const venvs = readdirSync(trials)
