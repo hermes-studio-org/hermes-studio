@@ -796,6 +796,12 @@ interface LiveSession {
    *  replay is then the agent catching up with a conversation we already hold, which is exactly the
    *  case this rule was written for. */
   replayHadTranscript?: boolean;
+  /** True only after the ACP handshake this process was spawned for is COMPLETE — for a new session
+   *  that means initialize + newSession + initial picks; for a resume it means initialize +
+   *  `session/load` returned (the replay frames are done) and stored picks were replayed. `conn` and
+   *  `acpSessionId` are set too early for a resume (the row already carries the id), so callers that
+   *  gate prompts/wakes must wait for this flag, not for those two fields (#166). */
+  handshakeDone?: boolean;
   /** The plan hand-over is owed on the NEXT prompt: a freshly (re)started agent has no memory of
    *  the plan it was working on, while the cockpit still has it (design-plan-service.md §7).
    *  Cleared after the first prompt, because after that the agent maintains the plan itself —
@@ -1072,10 +1078,13 @@ export class SessionManager {
     for (;;) {
       const s = this.#sessions.get(id);
       if (!s) throw new Error(`no such session: ${id}`);
-      if (s.conn && s.info.acpSessionId) return s.info;
       if (s.info.status === "error" || s.info.status === "closed") {
         throw new Error(`session ${id} is ${s.info.status}${s.info.lastError ? `: ${s.info.lastError}` : ""}`);
       }
+      // A resumed process sets `conn` and carries the row's `acpSessionId` BEFORE `session/load`
+      // returns; returning here on those two fields made every caller prompt into a loading slot
+      // and closed the replay window mid-load (#166). The explicit handshake flag is the boundary.
+      if (s.handshakeDone && s.conn && s.info.acpSessionId) return s.info;
       if (Date.now() > deadline) {
         throw new Error(`session ${id} did not become ready within ${Math.round(timeoutMs / 1000)}s`);
       }
@@ -1794,6 +1803,7 @@ export class SessionManager {
       // `session/load` — full-length blocks, no messageId — and persisting those wrote 1240 rows
       // into the live DB on one restart and pushed every session's clock to「刚刚」.
       replaying: true,
+      handshakeDone: false,
       // #103: what this window must decide is "do we already hold a transcript?", and that answer
       // cannot change halfway through the replay — read it here, once.
       replayHadTranscript: this.#store.maxSeq(id) > 0,
@@ -1905,7 +1915,11 @@ export class SessionManager {
       // #112: after the pending model (if any) settled, apply the window remembered for the final
       // model so a new session shows it on the usage row without a re-pick.
       await this.#applyRememberedContext(live);
+      live.handshakeDone = true;
       this.#updateSession(live);
+      // A completion that arrived while this new slot was still handshaking was held rather than
+      // sent into a half-open connection (#166). The slot can accept turns now; hand it over.
+      this.#drainHeldCompletion(live);
     } catch (err) {
       child.kill("SIGKILL");
       if (live.tornDown) return;   // 已经关了：失败也不是这条槽的失败，别往 rail 上写 error
@@ -2338,6 +2352,7 @@ export class SessionManager {
       // `session/load` — full-length blocks, no messageId — and persisting those wrote 1240 rows
       // into the live DB on one restart and pushed every session's clock to「刚刚」.
       replaying: true,
+      handshakeDone: false,
       // #103: what this window must decide is "do we already hold a transcript?", and that answer
       // cannot change halfway through the replay — read it here, once.
       replayHadTranscript: this.#store.maxSeq(id) > 0,
@@ -2558,6 +2573,11 @@ export class SessionManager {
       this.#updateSession(live);
       // #62-2 重放：操作者在冷会话上选过的模型，现在有 agent 了，把它补发出去。
       await this.#replayPendingModel(id);
+      // The replay window stays open through the whole load; only mark the handshake complete
+      // after loadSession returned AND stored picks were replayed. A completion that arrived while
+      // we were loading is held in pendingCompletions and drained from here — never sent while
+      // replay frames could still be in flight (#166).
+      live.handshakeDone = true;
       // a resumed slot is the same evidence as a fresh one: the row does work
       this.#noteBackendCheck(
         String(row.backend),
@@ -2565,6 +2585,7 @@ export class SessionManager {
         handshakeFrom(reloadInit, loaded),
       );
       this.#emitSessions();
+      this.#drainHeldCompletion(live);
       return live.info;
     } catch (err) {
       child.kill("SIGKILL");
@@ -2613,6 +2634,11 @@ export class SessionManager {
     // show the swap honestly: "starting" with no pid, not a pid that is already gone
     live.info.status = "starting";
     live.info.pid = null;
+    // The old live object stays in the map until the replacement claims the id. It must not look
+    // prompt-ready during that window, nor drop a fresh replay as if the old window were over (#166).
+    live.handshakeDone = false;
+    live.replaying = true;
+    live.replayHadTranscript = this.#store.maxSeq(id) > 0;
     this.#updateSession(live);
     await this.#stopChild(live, 5000);
     return this.resume(id, { replace: true });
@@ -3115,7 +3141,7 @@ export class SessionManager {
     } = {},
   ): Promise<TurnOutcome> {
     const s = this.#need(sessionId);
-    if (!s.conn || !s.info.acpSessionId) throw new Error("session not ready");
+    if (!s.conn || !s.info.acpSessionId || !s.handshakeDone) throw new Error("session not ready");
     // An image the agent cannot take is refused HERE, above the floor-taking logic (issue #17):
     // · below it, a busy agent answers "turn already running" and the operator never learns that the
     //   picture is the problem — they retry, the turn ends, and it fails the same way for a new reason;
@@ -3440,6 +3466,14 @@ export class SessionManager {
     if (s.busy || s.foreignBusy) {
       // A foreign turn (admitted by the gateway owner) still holds the floor — injecting a completion
       // now would race it. Hold until the watchdog sees the lease drop and drains us.
+      s.pendingCompletions.push(item);
+      return;
+    }
+    if (!s.handshakeDone || s.info.status === "starting") {
+      // #166: a resumed slot is registered live before `session/load` returns. Prompting now would
+      // close the replay window while historical frames are still arriving, and they would be
+      // persisted as a brand-new answer (six turns concatenated). Hold the completion until the
+      // handshake lands; resume/startup drains pendingCompletions at that boundary.
       s.pendingCompletions.push(item);
       return;
     }
@@ -3885,6 +3919,7 @@ export class SessionManager {
    */
   #drainHeldCompletion(s: LiveSession): void {
     if (!s.pendingCompletions.length || s.busy || s.foreignBusy) return;
+    if (!s.handshakeDone || s.info.status === "starting") return;
     const kind = s.pendingCompletions[0].kind;
     const batch: PendingCompletion[] = [];
     while (s.pendingCompletions.length && s.pendingCompletions[0].kind === kind) {

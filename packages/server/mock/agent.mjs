@@ -452,6 +452,13 @@ const agent = () => ({
       // pushed to 「刚刚」), so the mock has to be able to produce it for the rule to be testable.
       if (process.env.MOCK_REPLAY === "1") {
         const n = Math.max(1, Number(process.env.MOCK_REPLAY_BLOCKS || 4) || 4);
+        // QA knob (#166): keep `session/load` in flight while replay has not started yet, so a
+        // completion wake that lands during the load can be tested against the replay window.
+        const loadDelayMs = Math.max(0, Number(process.env.MOCK_REPLAY_DELAY_MS || 0) || 0);
+        if (loadDelayMs > 0) {
+          process.stderr.write(`[mock-agent] delaying session/load replay ${loadDelayMs}ms onto ${sessionId}\n`);
+          await sleep(loadDelayMs);
+        }
         // Say it out loud: "the replay never ran" and "the replay was dropped" look identical from
         // the outside, and only one of them is a passing test.
         process.stderr.write(`[mock-agent] replaying ${n} blocks onto ${sessionId} (session/load)\n`);
