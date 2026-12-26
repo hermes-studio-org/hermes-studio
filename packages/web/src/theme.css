@@ -553,6 +553,8 @@ button { font: inherit; }
 }
 /* The word and the clock are one fact in two parts; neither may be squeezed. */
 .stream-hint > span { flex: 0 0 auto; white-space: nowrap; }
+.stream-hint.finishing { color: var(--text-dim); }
+.stream-hint.finishing .stream-spin { animation: none; opacity: 0.55; }
 .stream-hint .elapsed { opacity: 0.75; font-variant-numeric: tabular-nums; }
 
 /* ---------- 状态记录：会话记录里的一行，不是一条消息 ---------------------------------------
@@ -4110,6 +4112,7 @@ html:has(.call-mode)::-webkit-scrollbar { display: none; }
    ========================================================================== */
 .topo { position: relative; flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--bg); }
 .topo-head {
+  flex: 0 0 auto;
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   padding: 9px 12px; border-bottom: 1px solid var(--line); background: var(--bg-panel);
   min-height: 46px;
@@ -4298,6 +4301,11 @@ html:has(.call-mode)::-webkit-scrollbar { display: none; }
    作业是「一排等宽的行」，卡片会把「下次几点」挤成两行，反而不好扫。 */
 .cron-panel { position: relative; flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--bg); overflow: hidden; }
 .cron-head {
+  /* A panel header must never be flex-shrunk below its wrapped content: in a flex-column panel
+     with a scroll body, a narrow phone lets the body take the height and the wrapped rows
+     (refresh / close) spill under the body content, where elementFromPoint hits the body instead
+     of the button. Keep the header's own height and let the body take the remainder. */
+  flex: 0 0 auto;
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   padding: 9px 12px; border-bottom: 1px solid var(--line); background: var(--bg-panel); min-height: 46px;
 }

@@ -314,6 +314,11 @@ export interface SessionView {
    *  数字是**估算**的：ACP 流里没有 usage，服务端按字符折 token（见 `estimateStreamTokens`），
    *  准确值在那一轮的用量行上。 */
   tps?: { tps: number; at: number } | null;
+  /** When the agent last produced visible answer text (agent rows only; thoughts, tools and status
+   *  lines do not count). The tail line uses it to tell 「回答说完了，回合还在收尾」 from a working
+   *  turn: two seconds after the last agent text while the turn is still busy it reads 「收尾中」,
+   *  so a slow message.complete / state.db write no longer looks like a hung agent. */
+  lastAgentTextAt?: number | null;
   /** The agent's STATUS lines (issue #18), as ROWS in the transcript rather than a suffix on the tail
    *  line — the operator's call (2026-10-18): 「压缩什么的也会显示，所以应该放在会话记录框里面」.
    *  In memory only, on purpose: they describe process state, not something anybody said, so they must
@@ -2653,6 +2658,7 @@ export class Cockpit {
         // row per message now); without it the row is the whole truth and replaces the block's text.
         // `n` is that block's total length — the frame's version, since a grown row keeps its seq.
         this.#ingest(v, e.message, { delta: e.delta, n: e.n });
+        if (e.message.kind === "agent") v.lastAgentTextAt = Date.now();
         v.lastAt = Date.now();
         this.lastSeq[e.message.sessionId] = Math.max(this.lastSeq[e.message.sessionId] ?? 0, e.message.seq);
         break;
@@ -2692,6 +2698,7 @@ export class Cockpit {
         const v = this.#view(e.sessionId);
         v.busy = true;
         v.busySince = Date.now(); // the tail line's zero: the operator's send, not the first token
+        v.lastAgentTextAt = null; // a new turn starts in 「处理中」, not the previous turn's wrap-up
         v.lastAt = Date.now();
         v.trace = e.trace ?? null;
         // A queued prompt that reached `turn-start` HAS landed: it is a real message in the transcript
@@ -2737,6 +2744,7 @@ export class Cockpit {
         // rail's timestamp still says what happened while they were away.
         if (e.sessionId !== this.activeId) this.markUnread(e.sessionId);
         v.busySince = null; // a finished turn has no elapsed time; a later frame must not inherit it
+        v.lastAgentTextAt = null;
         // `notes` deliberately SURVIVE turn-end: 「压缩花了多久」 is most useful one second after the
         // turn stops, and they are dropped by a refresh anyway (in memory only).
         // Close the block that was still arriving — a data change, so the transcript re-renders THAT

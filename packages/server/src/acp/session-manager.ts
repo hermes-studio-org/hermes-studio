@@ -32,7 +32,7 @@ import {
   clipBody, isFallbackConclusion, payloadText, receiptSourceTitle, replyBodyMax, sameDeliveredBody, truncationTail,
 } from "./reply-body.js";
 import { completionSurface, type StudioSurfaceMeta } from "./surface.js";
-import { thinkingOptionOf, voiceAppliesToPrompt, voiceSurfaceMeta } from "./voice-mode.js";
+import { thinkingOptionOf, voiceAppliesToPrompt, voiceSurfaceMeta, VOICE_STEADY_TEXT } from "./voice-mode.js";
 import {
   byActivity,
   coldPage as pageCold,
@@ -186,7 +186,16 @@ const TURN_SETTLE_TIMEOUT_MS = Number(process.env.HERMES_STUDIO_SETTLE_TIMEOUT_M
 // （「⏩ Steer queued for the active turn: …」）再回 PromptResponse —— 那是命令回执，不是模型的话。
 // 等这帧的最长时间：超过就当作插话没被接受（话不落库，抛错让调用方还给操作员）。
 const STEER_ACK_PREFIX = "⏩ Steer queued for the active turn";
-const STEER_ACK_TIMEOUT_MS = Number(process.env.HERMES_STUDIO_STEER_TIMEOUT_MS || 5_000);
+// 5s was too tight: a loaded gateway (or one still writing the previous turn's completion into a
+// multi-GB state.db) can answer the ack frame tens of seconds late. Timing out at 5s turned a
+// delivered steer into a false 「插话没有被 agent 接受」 and requeued the same words.
+const STEER_ACK_TIMEOUT_MS = Number(process.env.HERMES_STUDIO_STEER_TIMEOUT_MS || 15_000);
+// After the ack window expires, keep listening for the receipt (a late ack frame or the `/steer`
+// PromptResponse) and recheck the transcript before deciding. An idle `/steer` is downgraded by the
+// gateway into a normal prompt and therefore sends NO ack frame; its words are only provable through
+// the PromptResponse / the new turn's rows. A steer that truly landed must never be reported failed
+// (the client would requeue it and the agent would see it twice).
+const STEER_RECHECK_MS = Number(process.env.HERMES_STUDIO_STEER_RECHECK_MS || 15_000);
 
 /** How long a close/archive waits for a slot's in-flight handshake before killing it anyway.
  *
@@ -1513,24 +1522,34 @@ export class SessionManager {
    *  Returns `{ settle, surface }`: the settle callback is called once the turn has been dispatched
    *  (before that point the boundary is still owed, so a failed send does not burn it — review m1),
    *  and `surface` is the model-bound call state sent via ACP `_meta` instead of a fake user block. */
-  #applyVoiceMode(s: LiveSession, opts: { operator: boolean }): { settle: () => void; surface?: StudioSurfaceMeta } {
+  #applyVoiceMode(s: LiveSession, opts: { operator: boolean; spoken?: boolean }): { settle: () => void; surface?: StudioSurfaceMeta } {
     // A background-completion wake is not a spoken turn: letting it consume the boundary injected
     // "the call is over" into a synthetic turn nobody reads, so the operator's next real message
     // never learned it, and each wake inflated the turn count (review M1).
     if (!opts.operator) return { settle: () => { /* nothing owed to a synthetic turn */ } };
     const live = this.#callLive();
     let v = this.#store.getVoiceMode(s.info.id);
-    // Converge on the ONE authority (presence) in both directions: a page that closed mid-call never
-    // reports a hang-up, so the exit boundary must be derived here or the model stays on a call for
-    // ever; and a call that started while this slot was cold has no enter boundary recorded.
-    if (v.inCall && live !== s.info.id) {
+    // #171: a prompt that explicitly comes from a live call (via=live-call) is spoken evidence in
+    // its own right. Presence is an async browser POST and can lag behind the first delegated
+    // prompt (or still name another session), which used to converge inCall to false and send no
+    // voice surface at all. Trust the explicit caller, and log the mismatch so it stays visible.
+    const explicitLive = Boolean(opts.spoken) && live !== s.info.id;
+    if (explicitLive) {
+      const who = live ? `session ${live}` : "no session";
+      console.warn(`[hermes-studio] voice: live-call prompt for ${s.info.id} while presence says ${who}; using explicit spoken surface`);
+    }
+    const effectiveLive = explicitLive ? s.info.id : live;
+    // Converge on presence in both directions: a page that closed mid-call never reports a hang-up,
+    // so the exit boundary must be derived here or the model stays on a call for ever; and a call
+    // that started while this slot was cold has no enter boundary recorded.
+    if (v.inCall && effectiveLive !== s.info.id) {
       const owed = v.turns > 0;
       v = this.#store.upsertVoiceMode(s.info.id, { inCall: false, boundary: owed ? "exit" : null, ...(owed ? {} : { turns: 0 }) });
       // On the SAME chain as every other transition: a fire-and-forget restore could finish after a
       // new call had already pressed the level down, clear the snapshot, and strand the session on
       // the call level (review round 2, A-M2).
       this.#queueRestore(s.info.id);
-    } else if (!v.inCall && live === s.info.id) {
+    } else if (!v.inCall && effectiveLive === s.info.id) {
       v = this.#store.upsertVoiceMode(s.info.id, { inCall: true, boundary: v.boundary ?? "enter", turns: 0 });
     }
     const surface = voiceSurfaceMeta(s.info.id, { inCall: v.inCall, boundary: v.boundary, turns: v.turns }) ?? undefined;
@@ -2989,10 +3008,12 @@ export class SessionManager {
    * · 对话形状：网关的 `_steer` 在命令被本地应答时先发一帧 `agent_message_chunk`
    *   （「⏩ Steer queued for the active turn: …」）再回 PromptResponse —— 那是命令回执不是模型的
    *   话，#onSessionUpdate 把它吃掉并叫醒这里，否则它会粘进正在流的那条回答里。
-   * · 成功才落 user 行（payload `steer: true` —— 它不是回合边界，见 web/src/state.ts）；失败
-   *   （超时 / 连接断了）一个字都不写，抛错让调用方把那句话还给操作员。
-   * · prompt 自己回了 end_turn 而回执帧没来过：老网关把 `/steer` 当普通 prompt 排了队（它的注释
-   *   写明这种 fallback）—— 话已经进了 agent，按成功算。
+   * · 成功才落 user 行（payload `steer: true` —— 它不是回合边界，见 web/src/state.ts）；回执超时
+   *   不再急着判失败：先按回执（迟到 ack / PromptResponse）或 transcript 复核，已执行就补落
+   *   user 行并标记 `steerDelivery`（`steered` / `new-message` / `unconfirmed`）。只有收到明确的
+   *   否定回执（PromptResponse 报错且 transcript 也没落地）才抛错让调用方把那句话还给操作员。
+   * · prompt 自己回了 end_turn 而回执帧没来过：老网关把 `/steer` 当普通 prompt 排了队，或者空闲
+   *   网关把它降级成了新回合（无 ack 帧）—— 话已经进了 agent，按成功算并标记 new-message。
    * · 没有 turn-start 可回执：`prompt-steered` 就是这一发的落地证明（携带调用方的 pid）。
    */
   async #steerRunning(
@@ -3012,57 +3033,142 @@ export class SessionManager {
       localText?: string;
     },
   ): Promise<TurnOutcome> {
-    const outcome: { how: "ack" | "sent" | "failed" | "timeout"; failure: unknown } = { how: "timeout", failure: null };
-    await new Promise<void>((resolve) => {
-      let done = false;
-      const waiters = (s.steerAckWaiters ??= []);
-      const onAck = (): void => finish("ack");
-      const timer = setTimeout(() => finish("timeout"), STEER_ACK_TIMEOUT_MS);
-      function finish(how: typeof outcome.how, err?: unknown): void {
-        if (done) return;
-        done = true;
-        clearTimeout(timer);
-        const i = waiters.indexOf(onAck);
-        if (i >= 0) waiters.splice(i, 1);
-        outcome.how = how;
-        if (err !== undefined) outcome.failure = err;
+    const voice = this.#applyVoiceMode(s, { operator: voiceAppliesToPrompt(opts), spoken: opts.via === "live-call" });
+    const promptMeta = voice.surface ? { _meta: { hermesStudio: voice.surface } } : {};
+    if (voice.surface && !s.caps.surfaceV1) throw new Error(SURFACE_UNSUPPORTED);
+    const textForRow = opts.localText ?? text;
+    const startedAt = Date.now();
+    const startSeq = this.#store.maxSeq(sessionId);
+    // Receipt vs transcript verification (see STEER_RECHECK_MS). Three outcomes are honest:
+    //  · steered      — the gateway's ack frame arrived (busy steer, possibly after the ack window);
+    //  · new-message  — no ack, but the `/steer` PromptResponse settled OK, or the transcript shows
+    //                   its answer rows after our own floor was released: the idle gateway ran it as
+    //                   a normal prompt. The operator's words still get a user row (marked);
+    //  · unconfirmed  — no receipt and no negative answer before the recheck window ended. Append
+    //                   the row marked unconfirmed instead of throwing the sentence away: a late
+    //                   PromptResponse/ack will still be honoured, and the operator never loses words.
+    const waiters = (s.steerAckWaiters ??= []);
+    let ackSeen = false;
+    let promptState: "pending" | "sent" | "failed" = "pending";
+    let promptErr: unknown = null;
+    let wake: (() => void) | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const wakeUp = (): void => {
+      const w = wake;
+      wake = null;
+      if (timer) { clearTimeout(timer); timer = null; }
+      w?.();
+    };
+    const onAck = (): void => { ackSeen = true; wakeUp(); };
+    waiters.push(onAck);
+    void s.conn!.prompt({
+      sessionId: s.info.acpSessionId!,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- ContentBlock union, built by hand
+      prompt: [{ type: "text", text: `/steer ${text}` }] as any,
+      ...promptMeta,
+    }).then(() => { promptState = "sent"; wakeUp(); }, (e) => { promptState = "failed"; promptErr = e; wakeUp(); });
+    const waitUntil = (deadline: number): Promise<void> => new Promise<void>((resolve) => {
+      if (ackSeen || promptState !== "pending" || Date.now() >= deadline) { resolve(); return; }
+      let settled = false;
+      const done = (): void => {
+        if (settled) return;
+        settled = true;
+        if (timer) { clearTimeout(timer); timer = null; }
+        if (wake === done) wake = null;
         resolve();
+      };
+      wake = done;
+      timer = setTimeout(done, Math.max(1, deadline - Date.now()));
+    });
+    let delivery: "steered" | "new-message" | "unconfirmed" = "steered";
+    let evidence: "none" | "recorded" | "running" = "none";
+    try {
+      await waitUntil(startedAt + STEER_ACK_TIMEOUT_MS);
+      if (!ackSeen && promptState === "pending") {
+        const deadline = Date.now() + STEER_RECHECK_MS;
+        while (!ackSeen && promptState === "pending" && Date.now() < deadline) {
+          evidence = this.#steerEvidence(s, sessionId, startSeq, startedAt, textForRow);
+          if (evidence !== "none") break;
+          await waitUntil(Math.min(deadline, Date.now() + 250));
+        }
+        if (!ackSeen && promptState === "pending" && evidence === "none") {
+          evidence = this.#steerEvidence(s, sessionId, startSeq, startedAt, textForRow);
+        }
       }
-      waiters.push(onAck);
-      void s.conn!.prompt({
-        sessionId: s.info.acpSessionId!,
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any -- ContentBlock union, built by hand
-        prompt: [{ type: "text", text: `/steer ${text}` }] as any,
-      }).then(() => finish("sent"), (e) => finish("failed", e));
-    });
-    if (outcome.how === "failed" || outcome.how === "timeout") {
-      throw new Error(outcome.how === "timeout"
-        ? "插话没有被 agent 接受（等待确认超时）；请稍后再试，或先停止这一轮"
-        : `插话没有送到：${errMessage(outcome.failure)}`);
+      if ((promptState as string) === "failed") {
+        // A negative PromptResponse is authoritative — unless the transcript proves the words
+        // ran anyway (e.g. the transport died after the gateway had already executed them).
+        const landed = evidence !== "none" ? evidence : this.#steerEvidence(s, sessionId, startSeq, startedAt, textForRow);
+        if (landed === "none") throw new Error(`插话没有送到：${errMessage(promptErr)}`);
+      }
+      if (!ackSeen) {
+        if ((promptState as string) === "sent" || evidence === "running" || evidence === "recorded") delivery = "new-message";
+        else delivery = "unconfirmed";
+      } else {
+        delivery = "steered";
+      }
+      voice.settle();
+      const existing = this.#findSteerRow(sessionId, startSeq, startedAt, textForRow);
+      const msg = existing ?? this.#store.appendMessage({
+        sessionId,
+        kind: "user",
+        payload: {
+          text: textForRow,
+          steer: true,
+          steerDelivery: delivery,
+          ...(delivery === "new-message" ? { steerAsNewMessage: true } : {}),
+          ...(delivery === "unconfirmed" ? { steerUnconfirmed: true } : {}),
+          ...(opts.origin ? { origin: { sessionId: opts.origin.sessionId, title: opts.origin.title ?? null } } : {}),
+          ...(opts.via ? { via: opts.via } : {}),
+        },
+        createdAt: Date.now(),
+      });
+      if (!existing) {
+        this.#touch(s, msg.createdAt);
+        if (opts.origin?.sessionId && opts.originKind) {
+          try { this.#store.recordEdge(opts.origin.sessionId, sessionId, opts.originKind, msg.createdAt); }
+          catch (e) { console.error(`[hermes-studio] recordEdge failed: ${String((e as Error)?.message ?? e)}`); }
+        }
+        this.#emit({ t: "message", message: msg });
+      }
+      // 网关的 cross-session 派活（`session send --reply-on-done --steer`）要靠这一下把回推登记
+      // 绑到**正在跑的**那一轮上：steer 没有新回合，回合号就是这一轮的。
+      try { opts.onSteered?.(); } catch { /* a bookkeeping callback must never break a turn */ }
+      try { opts.onTurnStarted?.(s.turnSeq); } catch { /* a bookkeeping callback must never break a turn */ }
+      if (opts.pid) this.#emit({ t: "prompt-steered", sessionId, pid: opts.pid });
+      return { stopReason: null, steered: true };
+    } finally {
+      const i = waiters.indexOf(onAck);
+      if (i >= 0) waiters.splice(i, 1);
+      wakeUp();
     }
-    const msg = this.#store.appendMessage({
-      sessionId,
-      kind: "user",
-      payload: {
-        text: opts.localText ?? text,
-        steer: true,
-        ...(opts.origin ? { origin: { sessionId: opts.origin.sessionId, title: opts.origin.title ?? null } } : {}),
-        ...(opts.via ? { via: opts.via } : {}),
-      },
-      createdAt: Date.now(),
-    });
-    this.#touch(s, msg.createdAt);
-    if (opts.origin?.sessionId && opts.originKind) {
-      try { this.#store.recordEdge(opts.origin.sessionId, sessionId, opts.originKind, msg.createdAt); }
-      catch (e) { console.error(`[hermes-studio] recordEdge failed: ${String((e as Error)?.message ?? e)}`); }
+  }
+
+  /** A user row this exact steer already wrote (recheck path must not log the words twice). */
+  #findSteerRow(sessionId: string, startSeq: number, startedAt: number, text: string) {
+    try {
+      return this.#store.messagesAfter(sessionId, startSeq, 200).find((r) => r.kind === "user"
+        && r.createdAt >= startedAt && String((r.payload as { text?: unknown } | undefined)?.text ?? "").trim() === text.trim()) ?? null;
+    } catch {
+      return null;
     }
-    this.#emit({ t: "message", message: msg });
-    // 网关的 cross-session 派活（`session send --reply-on-done --steer`）要靠这一下把回推登记
-    // 绑到**正在跑的**那一轮上：steer 没有新回合，回合号就是这一轮的。
-    try { opts.onSteered?.(); } catch { /* a bookkeeping callback must never break a turn */ }
-    try { opts.onTurnStarted?.(s.turnSeq); } catch { /* a bookkeeping callback must never break a turn */ }
-    if (opts.pid) this.#emit({ t: "prompt-steered", sessionId, pid: opts.pid });
-    return { stopReason: null, steered: true };
+  }
+
+  /**
+   * Transcript evidence for a steer whose receipt did not arrive: a user row already recorded, or a
+   * new turn's rows landing after OUR floor was released while `/steer` still awaits its reply (the
+   * idle gateway downgraded `/steer` to a normal prompt). Kept conservative: while our own turn is
+   * still busy, fresh chunks may be its normal output and prove nothing.
+   */
+  #steerEvidence(s: LiveSession, sessionId: string, startSeq: number, startedAt: number, text: string): "none" | "recorded" | "running" {
+    try {
+      const rows = this.#store.messagesAfter(sessionId, startSeq, 200);
+      if (rows.some((r) => r.kind === "user" && r.createdAt >= startedAt
+        && String((r.payload as { text?: unknown } | undefined)?.text ?? "").trim() === text.trim())) return "recorded";
+      if (!s.busy && !s.foreignBusy && rows.some((r) => (r.kind === "agent" || r.kind === "thought" || r.kind === "tool")
+        && r.createdAt >= startedAt)) return "running";
+    } catch { /* transcript is advisory; a read error must not hide the operator's words */ }
+    return "none";
   }
 
   async prompt(
@@ -3215,8 +3321,11 @@ export class SessionManager {
     // are still refused — we never send a blank turn just to wake an agent. Compute the voice
     // surface BEFORE the guard: `voice.surface` can legitimately carry an ASR turn with no words,
     // and throwing before #applyVoiceMode would leave a pending call boundary unsettled.
-    const voice = this.#applyVoiceMode(s, { operator: voiceAppliesToPrompt(opts) });
+    const voice = this.#applyVoiceMode(s, { operator: voiceAppliesToPrompt(opts), spoken: opts.via === "live-call" });
     const surface = opts.surface ?? voice.surface;
+    if (opts.via === "live-call" && voiceAppliesToPrompt(opts) && !voice.surface) {
+      console.warn(`[hermes-studio] voice: live-call prompt for ${sessionId} carried no spoken surface`);
+    }
     if (surface && !s.caps.surfaceV1) throw new Error(SURFACE_UNSUPPORTED);
     if (!blocks.length && surface?.surface !== "studio-completion" && !voice.surface) throw new Error("empty prompt");
     // 计划提示 / 驾驶舱 CLI 现在都由别处承载，这里一次都不注入：
@@ -3489,6 +3598,8 @@ export class SessionManager {
       // issue #120: the notice is a model-bound surface note, not a user turn. Studio keeps it in its
       // own transcript via localText; Hermes persists an empty user row and skips title/memory.
       const origin = item.origin ?? { sessionId: "background", title: "后台任务完成" };
+      const v = this.#store.getVoiceMode(s.info.id);
+      const onCall = this.#callLive() === s.info.id || v.inCall;
       await this.prompt(s.info.id, "", [], {
         origin,
         localText: item.text,
@@ -3500,7 +3611,7 @@ export class SessionManager {
           doneWhen: item.completion.doneWhen,
           bodyChars: item.completion.bodyChars,
           truncated: item.completion.truncated,
-        } : undefined),
+        } : undefined, onCall ? { spokenNote: VOICE_STEADY_TEXT } : {}),
         ...(item.completion ? { completion: item.completion } : {}),
       });
     } catch (err) {
@@ -5234,8 +5345,10 @@ export class SessionManager {
     }
     // 0.55.0 忙时插话（Hermes steer）：`/steer` 命令的回执帧（「⏩ Steer queued for the active turn: …」）
     // 是命令的输出，不是模型的话 —— 吃掉它（不落库、不当成回答的一部分流出去），并叫醒等它的 #steerRunning。
-    if (st === "agent_message_chunk" && textOf(u).startsWith(STEER_ACK_PREFIX) && live.steerAckWaiters?.length) {
-      live.steerAckWaiters.shift()?.();
+    if (st === "agent_message_chunk" && textOf(u).startsWith(STEER_ACK_PREFIX)) {
+      // Swallow the ack even when nobody is waiting: a late ack arriving after the recheck window
+      // must not leak into the transcript as an agent sentence.
+      live.steerAckWaiters?.shift()?.();
       return;
     }
     // Issue #70 step 1: 只有真正在流的正文算速度。重放帧在上面就返回了（会二次算一遍历史），

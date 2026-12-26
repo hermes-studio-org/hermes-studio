@@ -16,6 +16,7 @@ import {
   quietHoursRemaining, reminderText, terminalText, type QuietHours,
 } from "./routing.js";
 import { nextRunAtForSchedule, validateSchedule } from "./schedule.js";
+import { OBSERVER_HARD_DEFAULT_MS } from "./observer.js";
 
 export const WATCH_EVENT_KINDS: WatchEventKind[] = ["liveness", "progress", "attention", "terminal"];
 export const WATCH_SUMMARY_MAX = 800;
@@ -23,7 +24,22 @@ export const WATCH_TITLE_MAX = 200;
 const DIGEST_MS_DEFAULT = 60_000;
 const TICK_MS_DEFAULT = 5_000;
 const ESCALATE_MS_DEFAULT = 30 * 60_000;
-const STALE_MS_DEFAULT = 5 * 60_000;
+export const STALE_MS_DEFAULT = 5 * 60_000;
+
+/** Effective stale threshold for a watch.
+ * Explicit per-watch/env thresholds always win. Otherwise a healthy patrol must be allowed to
+ * miss at least two cadences (interval or idle backoff, whichever is longer) plus the observer
+ * hard cap before it is called dead — a 300s threshold cannot police a 300s patrol. */
+export function watchStaleAfterMs(w: WatchView): number {
+  if (w.staleAfterMs != null) return w.staleAfterMs;
+  const envRaw = Number(process.env.HERMES_STUDIO_WATCH_STALE_MS ?? "");
+  if (Number.isFinite(envRaw) && envRaw > 0) return envRaw;
+  if (w.patrol?.enabled) {
+    const cadence = Math.max(w.patrol.intervalMs, w.patrol.idleBackoffMs);
+    if (cadence > 0) return Math.max(STALE_MS_DEFAULT, cadence * 2 + OBSERVER_HARD_DEFAULT_MS);
+  }
+  return STALE_MS_DEFAULT;
+}
 const OUTBOX_BUSY_RETRY_MS = 500;
 const MAX_DIGEST_LINES = 8;
 
@@ -597,6 +613,9 @@ export class WatchService {
       throw Object.assign(new Error("cannot resume a terminal watch"), { field: "state" });
     }
     const now = this.#now();
+    const staleOpen = cur.attentions.filter((a) => a.fingerprint === "stale");
+    store.resolveWatchAttentions(id, "stale", now);
+    for (const a of staleOpen) if (a.notifiedAt != null) this.#dismissAttention(cur, a.fingerprint);
     let state: WatchState = "active";
     let nextRunAt: number | null = now;
     if ((cur.dependsOn ?? []).length && !dependenciesSatisfied(store, cur.dependsOn!)) {
@@ -616,10 +635,28 @@ export class WatchService {
       nextRunAt = due;
     }
     store.updateWatch(id, {
-      state, nextRunAt, updatedAt: now,
+      state, nextRunAt, updatedAt: now, staleAt: null,
       wakeNoInteraction: 0, wakePaused: false,
     });
     store.setWatchSensorStatus(id, "active", now);
+    return this.#emitWatch(id).watch;
+  }
+
+  /** A real heartbeat (successful patrol look / sensor tick) revives a stale watch and clears
+   * its stale attention instead of leaving it stuck in `stale` forever. */
+  reviveStale(id: string, at: number = this.#now()): WatchView | null {
+    const store = this.#deps.store;
+    const cur = store.getWatch(id);
+    if (!cur) return null;
+    if (isTerminalWatchState(cur.state) || cur.state === "paused" || cur.state === "waiting") return cur;
+    const staleOpen = cur.attentions.filter((a) => a.fingerprint === "stale");
+    if (cur.state !== "stale" && !staleOpen.length) return cur;
+    store.resolveWatchAttentions(id, "stale", at);
+    for (const a of staleOpen) if (a.notifiedAt != null) this.#dismissAttention(cur, a.fingerprint);
+    store.updateWatch(id, {
+      ...(cur.state === "stale" ? { state: "active" as WatchState } : {}),
+      staleAt: null, updatedAt: at,
+    });
     return this.#emitWatch(id).watch;
   }
 
@@ -754,7 +791,7 @@ export class WatchService {
     // 1) stale / watcher death detection (one attention, not silently swallowed)
     for (const w of store.listWatches()) {
       if (w.state !== "active") continue;
-      const staleAfter = w.staleAfterMs ?? envMs("HERMES_STUDIO_WATCH_STALE_MS", STALE_MS_DEFAULT);
+      const staleAfter = watchStaleAfterMs(w);
       const last = Math.max(w.lastEventAt ?? 0, w.lastTickAt ?? 0, w.lastLookAt ?? 0, w.createdAt);
       if (now - last <= staleAfter) continue;
       if (w.attentions.some((a) => a.fingerprint === "stale")) continue;

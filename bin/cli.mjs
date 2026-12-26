@@ -757,7 +757,7 @@ if (cmd === "capabilities") {
     const data = await watchJson("GET", `${W}/${q(id)}`);
     out({ success: true, data, meta: { schema_version: 1 } });
   } else if (verb === "create") {
-    const { flags } = parseFlags(wargs, new Set(["title", "goal", "instruction", "mode", "session", "session-id", "owner", "level", "every", "at", "cron", "timezone", "patrol-interval-ms", "patrol-idle-backoff-ms", "patrol-max-checks", "no-change-after", "wake-mode", "cooldown-ms", "merge-ms", "max-per-hour", "max-per-day", "depends-on", "deadline", "until", "key", "json"]), new Set(["no-patrol", "continue-on-failure"]));
+    const { flags } = parseFlags(wargs, new Set(["title", "goal", "instruction", "mode", "session", "session-id", "owner", "level", "every", "at", "cron", "timezone", "patrol-interval-ms", "patrol-idle-backoff-ms", "patrol-max-checks", "no-change-after", "stale-after-ms", "wake-mode", "cooldown-ms", "merge-ms", "max-per-hour", "max-per-day", "depends-on", "deadline", "until", "key", "json"]), new Set(["no-patrol", "continue-on-failure"]));
     let body = {};
     if (flags.json) { try { body = JSON.parse(flags.json); } catch { fail("bad_request", "--json must be valid JSON"); } }
     if (flags.title) body.title = flags.title;
@@ -773,6 +773,7 @@ if (cmd === "capabilities") {
     if (flags.session || flags["session-id"]) body.sessionId = flags.session || flags["session-id"];
     if (flags.until) body.until = flags.until;
     if (flags.deadline) body.deadline = Number(flags.deadline);
+    if (flags["stale-after-ms"] !== undefined) body.staleAfterMs = Number(flags["stale-after-ms"]);
     if (flags["depends-on"]) body.dependsOn = String(flags["depends-on"]).split(",").map((s) => s.trim()).filter(Boolean);
     if (flags["continue-on-failure"]) body.continueOnFailure = true;
     if (flags.every || flags.at || flags.cron) {
@@ -806,7 +807,7 @@ if (cmd === "capabilities") {
   } else if (verb === "update") {
     const id = wargs[0];
     if (!id) fail("bad_request", "usage: hermes-studio watch update <id> --json <body> | --title … --instruction …");
-    const { flags } = parseFlags(wargs.slice(1), new Set(["title", "goal", "instruction", "wake-mode", "json", "next-run-at"]), new Set([]));
+    const { flags } = parseFlags(wargs.slice(1), new Set(["title", "goal", "instruction", "wake-mode", "json", "next-run-at", "stale-after-ms"]), new Set([]));
     let body = {};
     if (flags.json) { try { body = JSON.parse(flags.json); } catch { fail("bad_request", "--json must be valid JSON"); } }
     if (flags.title) body.title = flags.title;
@@ -814,6 +815,7 @@ if (cmd === "capabilities") {
     if (flags.instruction) body.instruction = flags.instruction;
     if (flags["wake-mode"]) body.wakePolicy = { mode: flags["wake-mode"] };
     if (flags["next-run-at"]) body.nextRunAt = Number(flags["next-run-at"]);
+    if (flags["stale-after-ms"] !== undefined) body.staleAfterMs = Number(flags["stale-after-ms"]);
     const data = await watchJson("PATCH", `${W}/${q(id)}`, body);
     out({ success: true, data, meta: { schema_version: 1 } });
   } else if (verb === "pause" || verb === "resume" || verb === "stop") {

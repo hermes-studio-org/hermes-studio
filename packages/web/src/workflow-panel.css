@@ -187,3 +187,29 @@
 .wfp-gate-actions.three .wfp-btn { padding: 6px 4px; font-size: 11px; }
 .wfp-btn.warn { color: #e0a23c; border-color: #e0a23c; }
 .wfp-instance-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px; }
+
+/* Phone: the template editor is a two-pane desktop layout (272px list + fluid canvas).
+   A 320–430px viewport cannot hold both columns: the canvas used to shrink to ~48px and the
+   toolbar inputs/buttons spilled off the right edge with no way to reach them. Stack the list
+   above the editor and let the whole panel scroll. Also hide the minimap on phones — it sat on
+   top of the React Flow zoom controls (same bottom-right corner), so elementFromPoint hit the
+   minimap instead of the buttons. */
+@media (max-width: 720px) {
+  .wfp-head { gap: 8px; padding: 8px 10px; flex-wrap: wrap; }
+  .wfp-head h2 { font-size: 14px; }
+  .wfp-tabs button { padding: 6px 9px; font-size: 12px; }
+  .wfp-close { min-width: 36px; min-height: 36px; padding: 8px; }
+  .wfp-layout { flex-direction: column; overflow-y: auto; }
+  .wfp-list {
+    width: auto; flex: 0 0 auto; max-height: 38vh;
+    border-right: 0; border-bottom: 1px solid var(--line);
+  }
+  .wfp-content { flex: 1 0 auto; min-height: 360px; }
+  .wfp-canvas-wrap { height: auto; }
+  .wfp-canvas { height: 260px; min-height: 260px; flex: 0 0 260px; }
+  .wfp-config { max-height: none; }
+  .wfp-instance { height: auto; min-height: 420px; }
+  .wfp-instance-body { min-height: 320px; }
+  .wfp-detail { max-width: 60%; }
+  .wfp-canvas .react-flow__minimap { display: none; }
+}

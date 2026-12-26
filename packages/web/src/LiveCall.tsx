@@ -12,7 +12,7 @@ import { busyNow, cockpit, type MsgView } from "./state";
 import { setCallActive } from "./voice";
 import { TusFace } from "./TusFace";
 import { activityOf, substateOf, deriveEmotion, stripEmoTags, TUS_MOOD_LABELS, type TusMood, type ToolSubstate } from "./tusMood";
-import { cleanForSpeech, speechChunks } from "./liveSpeech";
+import { speechPlan, wrapUpInstruction } from "./liveSpeech";
 import { IconClose, IconKeyboard, IconMic, IconMicOff, IconPhone, IconPhoneDown, IconSettings } from "./Icons";
 import { INTERRUPT_MODES, patchCallSettings, useCallSettings, type CallSettings } from "./callSettings";
 import { LiveSession, type LivePhase } from "./liveSession";
@@ -161,10 +161,18 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
   const speakResult = (text: string): void => {
     const session = liveRef.current;
     // 念回的文字要剥掉 `[emo:xxx]`（标记是控制信号，不是内容 —— 前台按 word-for-word 会把它念出来），
-    // 并把逐句表情带进 say 队列，让脸随这一句开播切换（#147）。长答案的截断也在这条链里（liveSpeech）。
-    const chunks = speechChunks(text);
-    if (!chunks.length) { session?.say("完成了。"); return; }
-    for (const chunk of chunks) session?.say(chunk.text, chunk.mood);
+    // 并把逐句表情带进 say 队列，让脸随这一句开播切换（#147）。
+    // #171: 长答案不再把实质内容整段丢掉只剩指针：先念开头，剩余部分交给前台模型 ≤2 句概括，
+    // 说完再念指针；模型不可用/没有剩余时退回确定性头尾切片（liveSpeech 已保证不为 0 实质）。
+    const plan = speechPlan(text);
+    if (!plan.chunks.length) { session?.say("完成了。"); return; }
+    if (plan.truncated && session && plan.headChunks.length && plan.remainder.trim()) {
+      for (const chunk of plan.headChunks) session.say(chunk.text, chunk.mood);
+      session.wrapUp(wrapUpInstruction(plan.remainder, plan.headText, plan.language));
+      session.say(plan.pointer);
+    } else {
+      for (const chunk of plan.chunks) session?.say(chunk.text, chunk.mood);
+    }
     session?.note(liveFinishedNote());
   };
 
@@ -326,6 +334,7 @@ export function LiveCall({ sessionId, onClose, onKeyboard, renderTranscript, pen
       (window as unknown as { __liveCall?: unknown }).__liveCall = {
         model: () => session,
         sendText: (text: string) => session.sendText(text),
+        speakResult: (text: string) => speakResult(text),
       };
     }
     void session.start().catch((e) => {

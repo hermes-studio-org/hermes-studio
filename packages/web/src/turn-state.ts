@@ -52,3 +52,21 @@ export function turnPulseState(lastAt: number, now: number): TurnPulseState {
       : "agent 正在工作（有输出就会重置这个计时）",
   };
 }
+
+/** How long after the last visible answer text the tail line may still say 「处理中」 before it
+ *  switches to 「收尾中」. The answer itself is finished once the text stops, while the turn may
+ *  still be open for seconds (message.complete waits behind the gateway's settling write — measured
+ *  33–62s on a multi-GB state.db). Two seconds tells those two states apart without stealing the
+ *  first calm beat between sentences in a working turn. */
+export const FINISHING_AFTER_MS = 2_000;
+
+export type TurnLinePhase = "working" | "finishing";
+
+export function turnLinePhase(lastAgentTextAt: number | null | undefined, now: number): TurnLinePhase {
+  if (lastAgentTextAt == null) return "working";
+  return Math.max(0, now - lastAgentTextAt) >= FINISHING_AFTER_MS ? "finishing" : "working";
+}
+
+export function turnLineLabel(phase: TurnLinePhase): string {
+  return phase === "finishing" ? "收尾中" : "处理中";
+}

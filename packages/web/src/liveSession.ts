@@ -38,7 +38,7 @@ export interface LiveHandlers {
   onClosed(reason: string): void;
 }
 
-interface PendingSpeech { kind: "say" | "create"; text?: string; mood?: TusMood | null; }
+interface PendingSpeech { kind: "say" | "create" | "wrap"; text?: string; mood?: TusMood | null; }
 
 const INPUT_RATE = 16000;
 const OUTPUT_RATE = 24000;
@@ -418,6 +418,15 @@ export class LiveSession {
     this.wsSend({ type: "response.create" });
   }
 
+  /** Long-answer wrap-up: a system note asking the voice model to summarize the rest in <=2
+   *  short spoken sentences (answer is marked relayed like a verbatim result). */
+  wrapUp(instruction: string): void {
+    const clean = instruction.trim();
+    if (!clean) return;
+    this.speechQueue.push({ kind: "wrap", text: clean });
+    this.pump();
+  }
+
   /** Quiet internal note (visible to the model, not spoken, no response). */
   note(text: string): void {
     if (!text.trim()) return;
@@ -444,10 +453,16 @@ export class LiveSession {
     if (this.closed || !this.ready || this.responding) return;
     const next = this.speechQueue.shift();
     if (!next) return;
-    this.nextRelayed = next.kind === "say";
+    this.nextRelayed = next.kind === "say" || next.kind === "wrap";
     this.nextMood = next.kind === "say" ? (next.mood ?? null) : null;
     if (next.kind === "say") {
       const text = `<system>Say this to the user now, word for word, then stop: ${next.text}</system>`;
+      this.wsSend({
+        type: "conversation.item.create",
+        item: { type: "message", role: "user", content: [{ type: "input_text", text }] },
+      });
+    } else if (next.kind === "wrap") {
+      const text = `<system>${next.text}</system>`;
       this.wsSend({
         type: "conversation.item.create",
         item: { type: "message", role: "user", content: [{ type: "input_text", text }] },
