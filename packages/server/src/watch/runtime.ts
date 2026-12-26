@@ -423,7 +423,7 @@ export class WatchRuntime {
 
   #forWatchesTargeting(sid: string, mode?: string): WatchView[] {
     return this.#deps.store.listWatches().filter((w) =>
-      w.state === "active" && (!mode || w.mode === mode) &&
+      (w.state === "active" || w.state === "stale") && (!mode || w.mode === mode) &&
       w.targets.some((t) => t.id === sid && (t.kind === "session" || t.kind == null)));
   }
 
@@ -437,7 +437,7 @@ export class WatchRuntime {
     const recent = this.#evidenceFor(sid, 3);
     const summary = (recent.split("\n").at(-1) || this.#lastActivity.get(sid)?.lastText || "目标会话已完成本轮").slice(0, 500);
     for (const w of watches) {
-      if (isTerminalWatchState(w.state) || w.state !== "active") continue;
+      if (isTerminalWatchState(w.state) || (w.state !== "active" && w.state !== "stale")) continue;
       const sourceKey = `sensor:turn-done:${sid}:${maxSeq}`;
       const ev = this.#deps.service.emitEvent(w.id, {
         kind: "terminal", summary: `${w.title} 完成：${summary}`, sourceKey,
@@ -516,7 +516,7 @@ export class WatchRuntime {
         }
         continue;
       }
-      if (w.state !== "active") continue;
+      if (w.state !== "active" && w.state !== "stale") continue;
       // Patrol check due for supervise/patrol (scheduled watches are handled by #checkSchedules).
       if (w.mode !== "scheduled" && w.patrol?.enabled && w.nextRunAt != null && w.nextRunAt <= now) {
         this.#startPatrol(w, now);
@@ -536,7 +536,7 @@ export class WatchRuntime {
 
   #checkSchedules(now: number): void {
     for (const w of this.#deps.store.listWatches()) {
-      if (w.state !== "active" || w.mode !== "scheduled" || !w.schedule) continue;
+      if ((w.state !== "active" && w.state !== "stale") || w.mode !== "scheduled" || !w.schedule) continue;
       const due = w.nextRunAt;
       if (due == null || due > now) continue;
       const s = w.schedule;
@@ -579,7 +579,7 @@ export class WatchRuntime {
       }
     }
     for (const w of this.#deps.store.listWatches()) {
-      if (w.state !== "active" || w.mode !== "supervise") continue;
+      if ((w.state !== "active" && w.state !== "stale") || w.mode !== "supervise") continue;
       const sessions = w.targets.filter((t) => t.kind === "session" || t.kind == null).map((t) => t.id);
       for (const sid of sessions) {
         // Pending approval older than the watch threshold → attention (with the request reference).
@@ -615,6 +615,7 @@ export class WatchRuntime {
         // Heartbeat: liveness tick keeps stale detection honest without writing digest notes.
         this.#deps.store.bindWatchSensor(w.id, sid, now);
         this.#deps.store.updateWatch(w.id, { lastTickAt: now, updatedAt: now });
+        if (w.state === "stale") this.#deps.service.reviveStale(w.id, now);
       }
     }
   }
@@ -672,6 +673,7 @@ export class WatchRuntime {
     } else {
       // Only a successful look advances the heartbeat; watchdog/hard-cap failures keep the old
       // lastLookAt so stale detection eventually fires after repeated failures (#161 path).
+      this.#deps.service.reviveStale(w.id, at);
       this.#deps.service.runtimeUpdate(w.id, { lastLookAt: at });
       if (cur.runtimeNote?.startsWith("degraded:")) {
         this.#deps.service.runtimeUpdate(w.id, { sensorLive: null });

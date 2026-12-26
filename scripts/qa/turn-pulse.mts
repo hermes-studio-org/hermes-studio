@@ -11,7 +11,7 @@ import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BACKEND_MARK, markOf } from "../../packages/web/src/agents.ts";
-import { durationWords, SILENT_AFTER_MS, turnPulseState } from "../../packages/web/src/turn-state.ts";
+import { durationWords, FINISHING_AFTER_MS, SILENT_AFTER_MS, turnLineLabel, turnLinePhase, turnPulseState } from "../../packages/web/src/turn-state.ts";
 
 let ok = 0;
 let failed = 0;
@@ -68,6 +68,18 @@ const at = (msAgo: number) => turnPulseState(T - msAgo, T);
   check("a backwards clock never prints a negative wait", durationWords(-5_000) === "0 秒", durationWords(-5_000));
   check("the head's quiet wording reuses it (one number, one set of words)",
     turnPulseState(T - 90_000, T).said.includes(durationWords(90_000)), turnPulseState(T - 90_000, T).said);
+}
+
+// ---- answer finished vs turn wrap-up: text quiet 2s reads 收尾中, not an endless 处理中 -----------
+{
+  check("the finishing boundary is 2s", FINISHING_AFTER_MS === 2_000, String(FINISHING_AFTER_MS));
+  check("no answer text yet stays 处理中", turnLinePhase(null, T) === "working");
+  check("freshly arrived answer text stays 处理中", turnLinePhase(T - 1_000, T) === "working");
+  check("just under 2s stays 处理中", turnLinePhase(T - (FINISHING_AFTER_MS - 1), T) === "working");
+  check("exactly 2s after the last answer text flips to 收尾中", turnLinePhase(T - FINISHING_AFTER_MS, T) === "finishing");
+  check("…a clock that jumped backwards is not 收尾中", turnLinePhase(T + 5_000, T) === "working");
+  check("the two phases have distinct operator words", turnLineLabel("working") === "处理中" && turnLineLabel("finishing") === "收尾中",
+    `${turnLineLabel("working")} / ${turnLineLabel("finishing")}`);
 }
 
 // ---- who an agent IS: the table the rail row and the transcript label both draw from -------------

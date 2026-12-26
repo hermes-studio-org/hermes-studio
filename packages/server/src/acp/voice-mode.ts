@@ -39,7 +39,7 @@ export const VOICE_ENTER_TEXT = [
 
 /** 通话中每一轮都带：单轮指令会被后续对话冲淡，也会被压缩摘要吃掉。 */
 export const VOICE_STEADY_TEXT =
-  "（仍在语音通话中：继续用口语短句回答，不要表格、代码块、列表符号。）" + emoTagHint();
+  "（仍在语音通话中：你的回复会被朗读出来，继续用口语短句回答，不要表格、代码块、列表符号和 Markdown 标记。）" + emoTagHint();
 
 /** 退出通话：不只说「结束了」，还要解释刚才那段的性质 —— 否则模型会接着用通话腔回文字提问。 */
 export function voiceExitText(turns: number): string {

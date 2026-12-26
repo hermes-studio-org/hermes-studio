@@ -636,14 +636,23 @@ const agent = () => ({
     // as a plain prompt, exactly like the gateway's fallback (`acp_adapter/gateway_commands._steer`).
     if (/^\/steer(\s|$)/.test(text.trim())) {
       const arg = text.trim().replace(/^\/steer\s*/, "");
-      if ((s.activeTurns || 0) > 1) {
+      // QA markers: slow-ack reproduces a loaded gateway answering the steer ack after Studio's ack
+      // window; idle-fallback reproduces the gateway treating `/steer` as a plain prompt (no ack).
+      const slowAck = /\[\[steer:slow-ack:(\d+)\]\]/.exec(arg);
+      const idleFallback = /\[\[steer:idle-fallback:(\d+)\]\]/.exec(arg);
+      if ((s.activeTurns || 0) > 1 && !idleFallback) {
+        if (slowAck) await sleep(Math.min(10_000, Math.max(0, Number(slowAck[1]) || 0)));
         await send(agent._conn, sessionId, {
           sessionUpdate: "agent_message_chunk",
           content: { type: "text", text: `⏩ Steer queued for the active turn: ${arg.slice(0, 80)}${arg.length > 80 ? "..." : ""}\n` },
         });
         s.steers = [...(s.steers || []), arg];
+        // QA (#171): record the steer prompt's Studio surface so the running turn can report what
+        // actually arrived over ACP (the real fork also sees this _meta payload).
+        if (_meta?.hermesStudio) s.steerSurface = _meta.hermesStudio;
         return { stopReason: "end_turn" };
       }
+      if (idleFallback) await sleep(Math.min(10_000, Math.max(0, Number(idleFallback[1]) || 0)));
       text = arg;
     }
 
@@ -1628,6 +1637,17 @@ const agent = () => ({
         messageId,
         content: { type: "text", text: `\nSTEERED: ${joinedSteers}\n` },
       });
+      if (s.steerSurface) {
+        const surf = s.steerSurface;
+        s.steerSurface = null;
+        let text = "";
+        try { text = String(JSON.parse(String(surf.studio_context ?? "{}"))?.text ?? ""); } catch { /* keep empty */ }
+        await send(agent._conn, sessionId, {
+          sessionUpdate: "agent_message_chunk",
+          messageId,
+          content: { type: "text", text: `\nSTEER_SURFACE: ${JSON.stringify({ surface: surf.surface ?? null, text })}\n` },
+        });
+      }
     }
     // A markdown sample: the cockpit renders replies as markdown (headings, lists,
     // tables, quotes, code with highlighting), so the mock emits all of it — offline QA

@@ -49,14 +49,21 @@ export function dispatchSurface(
  *  budget (6000 chars for `studio_context`), not the 4000 used by one-line provenance. `summary`
  *  is the structured receipt WITHOUT the body — the body is already in `text`; sending it twice
  *  would spend the whole budget on a duplicate and get the note cut mid-sentence. */
-export function completionSurface(text: string, origin: StudioOrigin, summary?: Record<string, unknown>): StudioSurfaceMeta {
+export function completionSurface(
+  text: string,
+  origin: StudioOrigin,
+  summary?: Record<string, unknown>,
+  opts: { spokenNote?: string } = {},
+): StudioSurfaceMeta {
+  const spokenNote = opts.spokenNote?.trim();
   return {
     surface: "studio-completion",
     studio_context: context({
       kind: "completion",
       sourceSessionId: origin.sessionId,
       sourceTitle: origin.title ?? null,
-      text: clip(text, 5600),
+      ...(spokenNote ? { spoken: true } : {}),
+      text: clip(spokenNote ? `${spokenNote}\n${text}` : text, 5600),
       ...(summary ? { receipt: summary } : {}),
     }),
   };

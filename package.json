@@ -121,6 +121,7 @@
     "idle-grace-gap": "node scripts/qa/idle-grace-gap.mjs",
     "busy-refusal-0444": "node scripts/qa/busy-refusal-0444.mjs",
     "steer-busy": "node scripts/qa/steer-busy.mjs",
+    "steer-recovery": "node scripts/qa/steer-timeout-recovery.mjs",
     "turn-usage": "tsx scripts/qa/turn-usage.mts",
     "turn-usage-sweep": "node scripts/qa/turn-usage-sweep.mjs",
     "tts-stream-units": "tsx scripts/qa/tts-stream-units.mts",
@@ -172,7 +173,11 @@
     "asr-stop-early": "node scripts/qa/asr-stop-early.mjs",
     "memory-units": "tsx scripts/qa/memory-units.mts",
     "memory-board-dom": "node scripts/qa/memory-board-dom.mjs",
-    "call-caption-face": "node scripts/qa/call-caption-face.mjs"
+    "call-caption-face": "node scripts/qa/call-caption-face.mjs",
+    "watch-patrol-stale": "tsx scripts/qa/watch-patrol-stale-recovery.mts",
+    "live-delegation-return": "tsx scripts/qa/live-delegation-return.mts",
+    "live-surface-sweep": "node scripts/qa/live-surface-sweep.mjs",
+    "mobile-hit-sweep": "node scripts/qa/mobile-hit-sweep.mjs"
   },
   "engines": {
     "node": ">=22.5"

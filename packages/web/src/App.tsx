@@ -15,7 +15,7 @@ import { SessionWatchPanel } from "./SessionWatchPanel";
 import { MemoryPanel } from "./MemoryPanel";
 import { WorkflowPanel } from "./WorkflowPanel";
 import { clockHM, messageTime, relTime, stamp } from "./time";
-import { durationWords, turnPulseState } from "./turn-state";
+import { durationWords, turnLineLabel, turnLinePhase, turnPulseState } from "./turn-state";
 import { backendChoices, markOf } from "./agents";
 import { CallMode } from "./CallMode";
 import { LiveCall } from "./LiveCall";
@@ -2572,7 +2572,7 @@ const TurnPulse = memo(function TurnPulse({ busy, lastAt }: { busy: boolean; las
  *
  *  The clock lives in HERE, for the reason the deleted `Busy` also owned its own: a ticking second
  *  must not drag the transcript's rows into a re-render. */
-const TurnLine = memo(function TurnLine({ busy, since, tps }: { busy: boolean; since: number | null; tps?: { tps: number; at: number } | null }): JSX.Element | null {
+const TurnLine = memo(function TurnLine({ busy, since, tps, lastAgentTextAt }: { busy: boolean; since: number | null; tps?: { tps: number; at: number } | null; lastAgentTextAt?: number | null }): JSX.Element | null {
   // Re-stamped on every (busy, since) change, so a SECOND message sent into a running turn restarts
   // the clock — the operator asked for the count from the send. A page that loaded MID-turn has no
   // `turn-start` for this turn: it anchors on first sight, which undercounts instead of inventing a
@@ -2588,10 +2588,13 @@ const TurnLine = memo(function TurnLine({ busy, since, tps }: { busy: boolean; s
   }, [busy, since]);
   if (!busy) return null;
   const startedAt = anchor ?? since;
+  // Text stopped but the turn has not closed yet: say 「收尾中」 instead of an endless 「处理中」
+  // (a slow settling write after the answer is not a hung agent). Pure boundary in turn-state.ts.
+  const phase = turnLinePhase(lastAgentTextAt, now);
   return (
-    <div className="stream-hint" role="status" data-anchor={startedAt ?? undefined}>
+    <div className={`stream-hint${phase === "finishing" ? " finishing" : ""}`} role="status" data-anchor={startedAt ?? undefined} data-phase={phase}>
       <span className="stream-spin" aria-hidden="true" />
-      <span>处理中</span>
+      <span>{turnLineLabel(phase)}</span>
       {startedAt != null ? <span className="elapsed">({durationWords(now - startedAt)})</span> : null}
       {/* Issue #70 step 1: 流式测速。三条规矩 ——
           ① 是 token/秒（操作员要的就是这个），但**按字符估的**：ACP 的流里没有 usage，真实 token
@@ -3218,7 +3221,7 @@ function Stream({ v }: { v: SessionView }): JSX.Element {
             <div className="load-earlier"><span className="load-earlier-end">已到开头</span></div>
           ) : null}
           <TranscriptRows msgs={v.msgs} notes={v.notes} sid={v.info.id} backend={v.info.backend} busy={busyNow(v)} base={v.info.workspace || v.info.cwd} />
-          <TurnLine busy={busyNow(v)} since={v.busySince} tps={v.tps ?? null} />
+          <TurnLine busy={busyNow(v)} since={v.busySince} tps={v.tps ?? null} lastAgentTextAt={v.lastAgentTextAt ?? null} />
           {/* A request belongs NEXT TO the turn that is waiting on it — at the tail, where the
               eye already is. Rendering it above the whole transcript (the old place) put it
               thousands of pixels out of sight in any conversation longer than a screen: the
