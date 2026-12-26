@@ -64,11 +64,13 @@ version and `+build<N>` say exactly which baseline and which fork build this is.
 `studio/vX.Y.Z/...` format used a fork-build counter that could be mistaken for an upstream
 version, so it is retired. `N` counts fork builds of that upstream baseline; a new upstream release starts again at `build1`. The timestamp in the last segment sorts, so "newest" is a `sort -V`.
 
-**Current integration build: `studio/hermes-1.1.1+build1/merge-20261226-1502`** — the newest tag on the fork,
+**Current integration build: `studio/hermes-1.1.1+build3/merge-20261227-0135`** — the newest tag on the fork,
 built on Hermes `v1.1.1`. It rebases the fork's ACP patches onto upstream v1.1.1 and adds truthful
-compaction lifecycle reporting (#165) plus native Responses compaction when safe, with a local
-`llm_summary` fallback (#168). It also carries structured `statusKind` values on status frames and logs
-unknown toolset names requested by a cockpit; both replace silent prose/name guessing in older builds.
+compaction lifecycle reporting (#165), native Responses compaction when safe with a local `llm_summary`
+fallback (#168), a self-reported client label on HTTP API steers (#169), background-task snapshots on
+ACP sessions, and early completion frames when settlement writes are slow. It also carries structured
+`statusKind` values on status frames and logs unknown toolset names requested by a cockpit; both replace
+silent prose/name guessing in older builds.
 This line is for orientation only, not the source of truth: the
 `TAG=$(…)` step below resolves the newest one on every run, so read it there if this sentence
 ever looks stale.
