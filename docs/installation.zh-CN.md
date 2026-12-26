@@ -51,12 +51,12 @@ studio/hermes-<上游版本>+build<N>/merge-<YYYYMMDD-HHMM>
 ```
 
 用 tag 而不是分支是刻意的：同名分支（在 `yl-dev/` 下）是工作面、会被重建，而 tag 永不移动 —— 所以钉
-tag。`studio/` 这个前缀也把它和上游自己的 tag（`v1.0.3`、`v1.0.3+canary.*`）分开；名字里带上游版本和
+tag。`studio/` 这个前缀也把它和上游自己的 tag（`v1.1.1`、`v1.1.1+canary.*`）分开；名字里带上游版本和
 `+build<N>`，一眼能看出基座与第几个 fork 构建。旧的 `studio/vX.Y.Z/...` 把 fork 构建序号写成了像上游版本
 的样子，容易混淆，已停用。`N` 是这一上游基座下的第几个 fork 构建；上游发新版本后重新从 `build1` 起算。最后一段是时间戳，可排序，所以「最新」就是一次 `sort -V`。
 
-**当前集成构建：`studio/hermes-1.0.3+build5/merge-20261219-0037`** —— fork 上最新的那个 tag，基座 Hermes
-`v1.0.3`。它携带结构化的 `statusKind` 状态帧，并对驾驶舱传来的未知 toolset 名打日志；两者都取代了旧构建里靠散文和写死名字猜测的静默行为。
+**当前集成构建：`studio/hermes-1.1.1+build1/merge-20261226-1502`** —— fork 上最新的那个 tag，基座 Hermes
+`v1.1.1`。它把 fork 的 ACP 补丁重新落到上游 v1.1.1 基座上，并加入真实的压缩生命周期上报（#165），以及安全时优先原生 Responses 压缩、不可用时回退本地 `llm_summary`（#168）。它还携带结构化的 `statusKind` 状态帧，并对驾驶舱传来的未知 toolset 名打日志；两者都取代了旧构建里靠散文和写死名字猜测的静默行为。
 这行只为一眼看个大概，不是权威：下面的 `TAG=$(…)` 每次都会自己解析出最新，觉得这行过期就
 以它为准。
 
@@ -113,7 +113,8 @@ PYTHONPATH=~/Project/hermes-agent hermes acp --check     # → Hermes ACP check 
 （`hermes`）就是一份纯安装，所以 fork 是升级项、不是必须项。
 
 换到更新的构建只是在那棵树里 fetch + checkout（`git fetch --depth=1 origin tag <tag> && git checkout <tag>`），
-不用重装；正在跑的槽位会在下次重启时用上。
+不用重装；正在跑的槽位会在下次重启时用上。如果新 tag 换到了更新的上游基座（例如 Hermes `v1.0.3` →
+`v1.1.1`），先更新装好的 Hermes 运行时（`hermes update` 或重跑安装脚本），让 Python 依赖匹配新基座，再切换 fork checkout。
 
 ### 从跑过 Hermes 0.22 或更早的构建升上来
 

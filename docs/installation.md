@@ -59,13 +59,15 @@ studio/hermes-<upstream version>+build<N>/merge-<YYYYMMDD-HHMM>
 
 A tag and not a branch, on purpose: the branch of the same name (under `yl-dev/`) is the working
 ref and gets rebuilt, while a tag never moves — so pin the tag. The `studio/` prefix also keeps
-ours apart from upstream's own tags (`v1.0.3`, `v1.0.3+canary.*`), while the embedded upstream
+ours apart from upstream's own tags (`v1.1.1`, `v1.1.1+canary.*`), while the embedded upstream
 version and `+build<N>` say exactly which baseline and which fork build this is. The old
 `studio/vX.Y.Z/...` format used a fork-build counter that could be mistaken for an upstream
 version, so it is retired. `N` counts fork builds of that upstream baseline; a new upstream release starts again at `build1`. The timestamp in the last segment sorts, so "newest" is a `sort -V`.
 
-**Current integration build: `studio/hermes-1.0.3+build5/merge-20261219-0037`** — the newest tag on the fork,
-built on Hermes `v1.0.3`. It carries structured `statusKind` values on status frames and logs
+**Current integration build: `studio/hermes-1.1.1+build1/merge-20261226-1502`** — the newest tag on the fork,
+built on Hermes `v1.1.1`. It rebases the fork's ACP patches onto upstream v1.1.1 and adds truthful
+compaction lifecycle reporting (#165) plus native Responses compaction when safe, with a local
+`llm_summary` fallback (#168). It also carries structured `statusKind` values on status frames and logs
 unknown toolset names requested by a cockpit; both replace silent prose/name guessing in older builds.
 This line is for orientation only, not the source of truth: the
 `TAG=$(…)` step below resolves the newest one on every run, so read it there if this sentence
@@ -132,7 +134,9 @@ the fork is an upgrade, never a requirement.
 
 Moving to a newer build is a fetch + checkout in that same tree — `git fetch --depth=1 origin tag
 <tag> && git checkout <tag>` — not a reinstall; a running slot picks it up the next time it
-restarts.
+restarts. When the new tag moves to a newer upstream baseline (for example Hermes `v1.0.3` →
+`v1.1.1`), update the installed Hermes runtime first (`hermes update`, or re-run the installer) so
+the Python dependencies match the new baseline before switching the fork checkout.
 
 ### Coming from a build that ran on Hermes 0.22 or older
 
