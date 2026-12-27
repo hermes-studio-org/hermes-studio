@@ -109,29 +109,117 @@ export function baseName(path: string): string {
   return i >= 0 ? path.slice(i + 1) : path;
 }
 
-/** 从一段 unified diff 文本里读 path 与增删行数。
+/** 一段 unified diff 文本 → 每个文件的真实增删行数（只看 `@@` hunk 内）。
  *
  *  为什么要有这一条：Hermes 的 diff 内容是 `{type:"diff", path, oldText, newText}`，但 ACP
  *  只规定「content 里可能有 diff」，别的后端（qoder 一类）常常把 `git diff` 的**文本**放进
  *  一个 text block。只看 oldText/newText 会让那些后端一条变更都读不出来 —— 而它们恰恰是
- *  这个面板最需要覆盖的场景（没有审批卡可以翻）。 */
-export function parseUnifiedDiff(text: string): { path: string; insertions: number; deletions: number } | null {
-  if (!text || !/^(\+\+\+|---) /m.test(text)) return null;
-  let path = "";
-  let insertions = 0;
-  let deletions = 0;
-  for (const line of text.split("\n")) {
-    if (line.startsWith("+++ ")) {
-      const p = line.slice(4).trim().replace(/^b\//, "").replace(/\t.*$/, "");
-      if (p && p !== "/dev/null") path = p;
+ *  这个面板最需要覆盖的场景（没有审批卡可以翻）。
+ *
+ *  terminal 输出里的 Markdown 列表也长着 `- `，以前整段乱数成删除行；这里只在 hunk 内计数，
+ *  hunk 行数与头不一致（截断）/没有 hunk/带截断标记一律返回空，宁可没有也不画假数字。 */
+export interface ParsedDiffFile {
+  path: string;
+  insertions: number;
+  deletions: number;
+}
+
+function diffPathHeader(raw: string): string {
+  const p = raw.trim().split("\t")[0].trim();
+  return p.replace(/^[ab]\//, "");
+}
+
+export function parseUnifiedDiffs(text: string): ParsedDiffFile[] {
+  if (!text || /(?:^|\n)(?:\.\.\.|…)\s*(?:\[?truncated|\(\d+ more chars)/i.test(text)) return [];
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const files: ParsedDiffFile[] = [];
+  let current: (ParsedDiffFile & { hunks: number }) | null = null;
+  let pendingOld = "";
+  let hunk: { oldCount: number; newCount: number; oldSeen: number; newSeen: number } | null = null;
+  const finishHunk = (): boolean => {
+    if (!hunk) return true;
+    const ok = hunk.oldSeen === hunk.oldCount && hunk.newSeen === hunk.newCount;
+    hunk = null;
+    return ok;
+  };
+  const finishFile = (): void => {
+    if (current && current.hunks > 0 && current.path) {
+      files.push({ path: current.path, insertions: current.insertions, deletions: current.deletions });
+    }
+  };
+  for (const line of lines) {
+    if (hunk) {
+      if (line.startsWith("@@")) {
+        if (!finishHunk()) return [];
+        // fall through to parse the new hunk header below
+      } else if (line.startsWith("\\ No newline")) {
+        continue;
+      } else if (line.startsWith(" ")) {
+        hunk.oldSeen++; hunk.newSeen++;
+      } else if (line.startsWith("-")) {
+        hunk.oldSeen++; if (current) current.deletions++;
+      } else if (line.startsWith("+")) {
+        hunk.newSeen++; if (current) current.insertions++;
+      } else if (line === "") {
+        // split() leaves one trailing empty string after the final newline; a real empty
+        // line inside a hunk is invalid unified diff (context lines are " "), so it only
+        // means truncation unless the hunk already reached its declared line counts.
+        if (!finishHunk()) return [];
+        continue;
+      } else {
+        return [];
+      }
+      if (hunk) {
+        if (hunk.oldSeen > hunk.oldCount || hunk.newSeen > hunk.newCount) return [];
+        if (hunk.oldSeen === hunk.oldCount && hunk.newSeen === hunk.newCount) hunk = null;
+        continue;
+      }
+    }
+    if (line.startsWith("diff --git ")) {
+      if (hunk && !finishHunk()) return [];
+      finishFile();
+      const m = /^diff --git a\/(.+) b\/(.+)$/.exec(line);
+      current = { path: m ? m[2] : "", insertions: 0, deletions: 0, hunks: 0 };
+      pendingOld = "";
       continue;
     }
-    if (line.startsWith("--- ")) continue;
-    if (line.startsWith("+")) insertions++;
-    else if (line.startsWith("-")) deletions++;
+    if (line.startsWith("--- ")) {
+      if (hunk && !finishHunk()) return [];
+      // A new file section starts after a previous hunk/file; the pair below sets the path.
+      if (current && (current.hunks > 0 || current.path)) {
+        finishFile();
+        current = null;
+      }
+      pendingOld = diffPathHeader(line.slice(4));
+      continue;
+    }
+    if (line.startsWith("+++ ")) {
+      if (hunk && !finishHunk()) return [];
+      const p = diffPathHeader(line.slice(4));
+      const path = p && p !== "/dev/null" ? p : pendingOld;
+      if (!current) current = { path: path ?? "", insertions: 0, deletions: 0, hunks: 0 };
+      else if (path) current.path = path;
+      continue;
+    }
+    if (line.startsWith("@@ ")) {
+      if (hunk && !finishHunk()) return [];
+      const m = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+      if (!m) return [];
+      if (!current) current = { path: pendingOld, insertions: 0, deletions: 0, hunks: 0 };
+      current.hunks++;
+      hunk = { oldCount: m[2] === undefined ? 1 : Number(m[2]), newCount: m[4] === undefined ? 1 : Number(m[4]), oldSeen: 0, newSeen: 0 };
+      continue;
+    }
+    // Header lines (index, similarity, binary notices) are ignored until a hunk starts; any
+    // other prose stays ignored just like before, but never contributes fake counts.
   }
-  if (!path) return null;
-  return { path, insertions, deletions };
+  if (hunk && !finishHunk()) return [];
+  finishFile();
+  return files.filter((f) => f.path);
+}
+
+export function parseUnifiedDiff(text: string): ParsedDiffFile | null {
+  return parseUnifiedDiffs(text)[0] ?? null;
 }
 
 type Block = {
@@ -145,16 +233,17 @@ type Block = {
 
 /** 一个 tool payload（`tool_call` 或 `tool_call_update`，可能已经合并过）→ 变更列表。
  *
- *  三种来源，按可靠性排序：
- *  1. `{type:"diff", path, oldText, newText}` —— Hermes 的形状，能量出真正的 diff；
- *  2. `{path, oldText|newText}` 但不带 type —— 同义写法；
- *  3. text block 里的一段 unified diff —— 只有计数，看不了逐行（够画 `+N/-M`）。
+ *  只认两类证据：
+ *  1. 结构化的 `{type:"diff", path, oldText, newText}`（或 edit 类工具的同义写法）；
+ *  2. edit 类工具的 text block 里一段真正的 unified diff（别的后端才这么发）。
  *
- *  没有 path 的调用（bash、搜索、读文件）一条都不产出：它们改了什么是另一回事，
- *  这里只回答「哪些文件变了」。 */
+ *  terminal / execute 的文本输出（`- **output:**`、`git diff` 之类）一律不推变更 ——
+ *  命令改了什么是另一回事，这里只回答「哪些文件变了」，不能从 Markdown 列表里数假行。 */
 export function changesOfTool(payload: unknown): ToolChange[] {
-  const p = (payload ?? {}) as { content?: unknown };
+  const p = (payload ?? {}) as { content?: unknown; kind?: unknown; toolKind?: unknown };
   const blocks = Array.isArray(p.content) ? (p.content as Block[]) : [];
+  const kind = isStr(p.kind) ? p.kind.toLowerCase() : isStr(p.toolKind) ? p.toolKind.toLowerCase() : "";
+  const editTool = kind === "edit" || kind === "write" || kind === "delete";
   const out: ToolChange[] = [];
   const seen = new Set<string>();
   const push = (c: ToolChange): void => {
@@ -164,14 +253,19 @@ export function changesOfTool(payload: unknown): ToolChange[] {
   };
   for (const b of blocks) {
     if (!b || typeof b !== "object") continue;
-    if (isStr(b.path) && b.path && (b.oldText != null || b.newText != null || b.type === "diff")) {
-      push({ path: b.path, oldText: b.oldText ?? "", newText: b.newText ?? "" });
+    const structured = isStr(b.path) && b.path && (b.oldText != null || b.newText != null);
+    if (b.type === "diff" && structured) {
+      push({ path: b.path!, oldText: b.oldText ?? "", newText: b.newText ?? "" });
+      continue;
+    }
+    if (!editTool) continue;
+    if (structured) {
+      push({ path: b.path!, oldText: b.oldText ?? "", newText: b.newText ?? "" });
       continue;
     }
     const text = isStr(b.text) ? b.text : isStr(b.content?.text) ? b.content.text : "";
     if (!text) continue;
-    const parsed = parseUnifiedDiff(text);
-    if (parsed) push({ path: parsed.path, diffText: text });
+    for (const parsed of parseUnifiedDiffs(text)) push({ path: parsed.path, diffText: text });
   }
   return out;
 }

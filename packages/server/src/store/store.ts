@@ -36,6 +36,32 @@ function normalizeText(s: string): string {
   return s.replace(/\s+/g, "");
 }
 
+/** ACP `tool_diff_content` block: the conversation's only durable copy of an edit's diff. */
+function isDiffBlock(v: unknown): v is Record<string, unknown> {
+  return Boolean(v && typeof v === "object" && (v as { type?: unknown }).type === "diff");
+}
+
+function diffBlockKey(block: Record<string, unknown>): string {
+  return JSON.stringify([block.path ?? "", block.oldText ?? "", block.newText ?? ""]);
+}
+
+/** Shallow merge for `tool_call_update`, except `content`: a completion frame often carries
+ *  result prose only, and shallow-spreading it used to drop the diff block the start frame
+ *  sent — so a refresh/history replay lost the real diff. Keep any diff blocks the update did
+ *  not restate, appended after the new content. */
+function mergeToolPayload(previous: Record<string, unknown>, incoming: Record<string, unknown>): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...previous, ...incoming };
+  const prevContent = Array.isArray(previous.content) ? previous.content : [];
+  const prevDiffs = prevContent.filter(isDiffBlock);
+  if (!prevDiffs.length || !("content" in incoming)) return merged;
+  if (incoming.content != null && !Array.isArray(incoming.content)) return merged;
+  const nextContent = Array.isArray(incoming.content) ? incoming.content : [];
+  const nextKeys = new Set(nextContent.filter(isDiffBlock).map(diffBlockKey));
+  const missing = prevDiffs.filter((d) => !nextKeys.has(diffBlockKey(d)));
+  if (missing.length) merged.content = [...nextContent, ...missing];
+  return merged;
+}
+
 /** Below this, an id-less frame is a fragment, not a re-sent message — see `reemissionTarget`. */
 const ANON_MIN = 24;
 /** …and it has to cover this much of the block it matches, or it is a coincidence, not a re-send. */
@@ -2286,7 +2312,7 @@ export class Store {
     if (!exist) return null;
     let merged: Record<string, unknown> = {};
     try {
-      merged = { ...(JSON.parse(exist.payload) as object), ...(payload as object) };
+      merged = mergeToolPayload(JSON.parse(exist.payload) as Record<string, unknown>, payload as Record<string, unknown>);
     } catch {
       merged = payload as Record<string, unknown>;
     }

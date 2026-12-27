@@ -35,13 +35,20 @@ export interface DirListing {
 
 const MAX_ENTRIES = 300;
 
-/** `~`, `~/x`, relative and absolute all land on an absolute path. */
-export function expandPath(input: string | null | undefined): string {
+/** `~`, `~/x`, relative and absolute all land on an absolute path.
+ *  A relative path resolves against *base* (the session workspace) — never the Studio server's
+ *  own process cwd, which is a different directory from the one the session is working in. */
+export function expandPath(input: string | null | undefined, base?: string | null): string {
   const raw = String(input ?? "").trim();
   if (!raw) return homedir();
   if (raw === "~") return homedir();
   if (raw.startsWith("~/")) return path.resolve(path.join(homedir(), raw.slice(2)));
-  return path.resolve(raw);
+  if (path.isAbsolute(raw)) return path.resolve(raw);
+  if (base) return path.resolve(base, raw);
+  throw new FsError(
+    `relative path needs sessionId or base (the Studio server cwd is not used): ${raw}`,
+    "bad_path",
+  );
 }
 
 export class FsError extends Error {
@@ -50,8 +57,8 @@ export class FsError extends Error {
   }
 }
 
-export function listDirs(input: string | null | undefined, opts: { includeFiles?: boolean } = {}): DirListing {
-  const target = expandPath(input);
+export function listDirs(input: string | null | undefined, opts: { includeFiles?: boolean; base?: string | null } = {}): DirListing {
+  const target = expandPath(input, opts.base);
   let st: fs.Stats;
   try {
     st = fs.statSync(target); // stat (not lstat): a symlinked workspace should work
@@ -251,8 +258,8 @@ export function fileHash(target: string): string {
 }
 
 /** Everything the panel needs to decide HOW to draw a file, without reading its bytes. */
-export function statFile(input: string | null | undefined): FileStatInfo {
-  const target = expandPath(input);
+export function statFile(input: string | null | undefined, opts: { base?: string | null } = {}): FileStatInfo {
+  const target = expandPath(input, opts.base);
   const st = statOrThrow(target);
   if (st.isDirectory()) throw new FsError(`not a file: ${target}`, "not_a_file");
   const kind = fileKind(target);
@@ -291,9 +298,9 @@ const MAX_WRITE_BYTES = 8 * 1024 * 1024;
 export function writeTextFile(
   input: string | null | undefined,
   content: string,
-  opts: { ifHash?: string } = {},
+  opts: { ifHash?: string; base?: string | null } = {},
 ): WriteResult {
-  const target = expandPath(input);
+  const target = expandPath(input, opts.base);
   const st = statOrThrow(target);
   if (st.isDirectory()) throw new FsError(`not a file: ${target}`, "not_a_file");
   const kind = fileKind(target);
@@ -344,8 +351,8 @@ const DEFAULT_PREVIEW_BYTES = 256 * 1024;
  *  the read now also reports what the panel needs to EDIT safely (`hash`, `editable`), and
  *  `writeTextFile` below does the saving. Reading is still capped and still refuses to guess at
  *  binaries. */
-export function readTextFile(input: string, opts: { maxBytes?: number } = {}): FilePreview {
-  const target = expandPath(input);
+export function readTextFile(input: string, opts: { maxBytes?: number; base?: string | null } = {}): FilePreview {
+  const target = expandPath(input, opts.base);
   const maxBytes = Math.max(1024, opts.maxBytes ?? DEFAULT_PREVIEW_BYTES);
   let st: fs.Stats;
   try {

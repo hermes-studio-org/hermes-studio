@@ -411,6 +411,24 @@ function sessionRoot(sessionId: string): { path: string; workspace: string | nul
   return { path: row.workspace || row.cwd, workspace: row.workspace ?? null };
 }
 
+/** `/api/fs/*` resolves a relative path against the session workspace (or explicit base),
+ *  never the Studio server's own cwd. Unknown sessions are a typed bad_path, not a silent miss. */
+function fsBaseFrom(sessionId: string | null | undefined, base: string | null | undefined): string | null {
+  const rawBase = String(base ?? "").trim();
+  if (rawBase) {
+    if (rawBase === "~") return homedir();
+    if (rawBase.startsWith("~/")) return path.resolve(path.join(homedir(), rawBase.slice(2)));
+    if (!path.isAbsolute(rawBase)) throw new FsError(`base must be an absolute path or ~: ${rawBase}`, "bad_path");
+    return path.resolve(rawBase);
+  }
+  if (sessionId) {
+    const root = sessionRoot(sessionId);
+    if (!root) throw new FsError(`unknown session: ${sessionId}`, "bad_path");
+    return root.path;
+  }
+  return null;
+}
+
 /** v0.61.0 Watch Runtime (Sensors/Patrol/Wake). Declared before emit so the event stream can feed
  *  the deterministic Sensor; assigned after the WatchService/ObserverEngine are constructed. */
 const runtimeRef: { current: WatchRuntime | null } = { current: null };
@@ -3220,13 +3238,15 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
     // Directory browser for the new-slot workspace picker (dirs only, one level).
     if (url.pathname === "/api/fs/dirs" && req.method === "GET") {
       try {
-        // `sessionId` resolves the slot's workspace; `path` wins when both are given
-        // (clicking through the tree is not a workspace change).
-        const sessionId = url.searchParams.get("sessionId");
-        const explicit = url.searchParams.get("path");
+        // `sessionId` / `base` resolves relative paths (and the default listing) against the
+        // slot's workspace; `path` wins when both are given, still relative to that base.
+        const sp = url.searchParams;
+        const sessionId = sp.get("sessionId");
+        const explicit = sp.get("path");
+        const base = fsBaseFrom(sessionId, sp.get("base"));
         const root = sessionId ? sessionRoot(sessionId) : null;
-        const listing = listDirs(explicit ?? root?.path ?? null, { includeFiles: url.searchParams.get("files") === "1" });
-        return send(res, 200, { ...listing, root: root?.path ?? null, recent: store.recentCwds(8) });
+        const listing = listDirs(explicit ?? base ?? null, { includeFiles: sp.get("files") === "1", base });
+        return send(res, 200, { ...listing, root: root?.path ?? base, recent: store.recentCwds(8) });
       } catch (e) {
         if (e instanceof FsError) {
           return send(res, e.code === "not_found" ? 404 : 400, { error: e.message, code: e.code });
@@ -3239,8 +3259,9 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
       try {
         const req0 = url.searchParams.get("path");
         if (!req0) return send(res, 400, { error: "path is required", code: "bad_path" });
+        const base = fsBaseFrom(url.searchParams.get("sessionId"), url.searchParams.get("base"));
         const maxBytes = Number(url.searchParams.get("maxBytes") || 0) || undefined;
-        return send(res, 200, readTextFile(req0, { maxBytes }));
+        return send(res, 200, readTextFile(req0, { maxBytes, base }));
       } catch (e) {
         if (e instanceof FsError) {
           return send(res, e.code === "not_found" ? 404 : 400, { error: e.message, code: e.code });
@@ -3253,7 +3274,8 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
     // and whether an editor is offered. Cheap: a stat plus a hash, no bytes decoded.
     if (url.pathname === "/api/fs/stat" && req.method === "GET") {
       try {
-        return send(res, 200, statFile(url.searchParams.get("path")));
+        const base = fsBaseFrom(url.searchParams.get("sessionId"), url.searchParams.get("base"));
+        return send(res, 200, statFile(url.searchParams.get("path"), { base }));
       } catch (e) {
         if (e instanceof FsError) {
           return send(res, e.code === "not_found" ? 404 : 400, { error: e.message, code: e.code });
@@ -3273,7 +3295,8 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
       try {
         const req0 = url.searchParams.get("path");
         if (!req0) return send(res, 400, { error: "path is required", code: "bad_path" });
-        const info = statFile(req0);
+        const base = fsBaseFrom(url.searchParams.get("sessionId"), url.searchParams.get("base"));
+        const info = statFile(req0, { base });
         // `?download=1` means "save this, do not show it". Without the mode the route is inline on
         // purpose: the panel's <img>/<iframe>/<audio> viewers and every `![](shot.png)` in a reply
         // fetch the same URL and must render, not hand the operator a file dialog.
@@ -3305,9 +3328,13 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
       try {
         const path0 = typeof body.path === "string" ? body.path : "";
         if (!path0) return send(res, 400, { error: "path is required", code: "bad_path" });
+        const base = fsBaseFrom(
+          typeof body.sessionId === "string" ? body.sessionId : null,
+          typeof body.base === "string" ? body.base : null,
+        );
         const content = typeof body.content === "string" ? body.content : "";
         const ifHash = typeof body.ifHash === "string" ? body.ifHash : undefined;
-        return send(res, 200, { ok: true, ...writeTextFile(path0, content, { ifHash }) });
+        return send(res, 200, { ok: true, ...writeTextFile(path0, content, { ifHash, base }) });
       } catch (e) {
         if (e instanceof ChangedOnDiskError) {
           return send(res, 409, {

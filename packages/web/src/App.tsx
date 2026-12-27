@@ -1979,7 +1979,8 @@ function Main({ onMenu, settingsOpen, onCloseSettings, onLogout, onPermClick, pa
   const [panelFocus, setPanelFocus] = useState<PanelTarget | null>(null);
   useEffect(() => onOpenLocalFile((req) => {
     setPanelOpen(true);
-    setPanelFocus({ ...req });
+    const sid = req.sessionId ?? cockpit.activeId ?? undefined;
+    setPanelFocus({ ...req, ...(sid ? { sessionId: sid } : {}) });
   }), []);
   const [pickWorkspace, setPickWorkspace] = useState(false);
   // The call overlay is launched from the HEAD (it is a way of talking to the session,
@@ -2882,7 +2883,7 @@ function TranscriptRows({ msgs, sid, backend, busy, base, notes = [], speaking =
     const turn = turnOf(row);
     if (row.kind === "work") {
       emit(<WorkRun key={row.key} items={row.items} />, turn);
-      emit(<FileChangesPanel key={`fc-${row.key}`} msgs={row.items} />, turn);
+      emit(<FileChangesPanel key={`fc-${row.key}`} msgs={row.items} sid={sid} />, turn);
     } else if (row.m.kind === "note") {
       // 落库的状态行：它本来就是一条消息行（kind `note`），位置由 seq 定，所以直接画在这一行上，
       // 不需要 `afterKey` 锚点那套（那套是给内存里、没有 seq 的临时状态行用的）。
@@ -2904,7 +2905,7 @@ function TranscriptRows({ msgs, sid, backend, busy, base, notes = [], speaking =
     } else {
       emit(<Bubble key={row.m.key} m={row.m} sid={sid} backend={backend} busy={busy} last={row.tail} live={row.live} base={base} />, turn);
       // 不折叠的单条工具消息（夹在气泡之间、够不上一段）也把它的文件变更挂在自己下面。
-      if (row.m.kind === "tool") emit(<FileChangesPanel key={`fc-${row.m.key}`} msgs={[row.m]} />, turn);
+      if (row.m.kind === "tool") emit(<FileChangesPanel key={`fc-${row.m.key}`} msgs={[row.m]} sid={sid} />, turn);
     }
     const keys = new Set<string>(row.kind === "msg" ? [row.m.key] : row.items.map((i) => i.key));
     for (let cand = notes[n]; cand && cand.afterKey !== null && keys.has(cand.afterKey); cand = notes[n]) {
@@ -4582,10 +4583,13 @@ function PermChanges({ diff }: { diff: PermissionDiff }): JSX.Element {
  *
  *  与审批无关：这里不看 permission、不看权限模式。`accept_edits` 模式下 agent 不问就写，
  *  那种回合根本没有审批卡可翻 —— 恰恰最需要这一块。 */
-function FileChangeRow({ f }: { f: FileChange }): JSX.Element {
+function FileChangeRow({ f, sid }: { f: FileChange; sid?: string }): JSX.Element {
   const [open, setOpen] = useState(false);
   const isNew = f.oldText.length === 0 && f.newText.length > 0;
   const canDiff = isNew || f.oldText.length > 0 || f.newText.length > 0;
+  const diffOnly = Boolean(f.diffText) && f.oldText.length === 0 && f.newText.length === 0;
+  const countsTitle = canDiff ? `${open ? "收起" : "查看"} ${f.path} 的变更`
+    : diffOnly ? "agent 只给了 diff 文本，无法展开逐行查看" : "没有可展开的 diff";
   const lines = useMemo(() => (canDiff ? diffLines(f.oldText, f.newText) : []), [canDiff, f.oldText, f.newText]);
   // 目录单独一格、去掉末尾分隔符：直接拼在文件名后面会读成「app.ts/repo/src/」，像一条坏路径
   const dir = f.path === f.name ? "" : f.path.slice(0, f.path.length - f.name.length).replace(/[\\/]+$/, "");
@@ -4597,7 +4601,7 @@ function FileChangeRow({ f }: { f: FileChange }): JSX.Element {
           type="button"
           className="fc-name"
           title={`在右侧面板打开 ${f.path}`}
-          onClick={() => openLocalFile({ path: f.path })}
+          onClick={() => openLocalFile({ path: f.path, ...(sid ? { sessionId: sid } : {}) })}
         >
           {f.name}
           {dir ? <span className="fc-dir">{dir}</span> : null}
@@ -4607,7 +4611,8 @@ function FileChangeRow({ f }: { f: FileChange }): JSX.Element {
           type="button"
           className="fc-counts"
           aria-expanded={open}
-          aria-label={`${open ? "收起" : "查看"} ${f.path} 的变更`}
+          aria-label={countsTitle}
+          title={countsTitle}
           disabled={!canDiff}
           onClick={() => setOpen((o) => !o)}
         >
@@ -4615,6 +4620,7 @@ function FileChangeRow({ f }: { f: FileChange }): JSX.Element {
             <>
               <span className="add">+{f.insertions}</span>
               <span className="del">−{f.deletions}</span>
+              {diffOnly ? <span className="fc-hint">仅计数</span> : null}
             </>
           )}
         </button>
@@ -4626,7 +4632,7 @@ function FileChangeRow({ f }: { f: FileChange }): JSX.Element {
 
 /** 回合末尾那块：「N 个文件变更」。1 个文件就是一行（对齐 AionUi 的单文件形态），
  *  ≥2 个文件才有一个可折叠的标题行 —— 一个文件还多画一个头，只是多一层点击。 */
-function FileChangesPanel({ msgs }: { msgs: MsgView[] }): JSX.Element | null {
+function FileChangesPanel({ msgs, sid }: { msgs: MsgView[]; sid?: string }): JSX.Element | null {
   const files = useMemo(() => {
     const list: ToolChange[] = [];
     for (const m of msgs) if (m.kind === "tool" && m.changes?.length) list.push(...m.changes);
@@ -4637,7 +4643,7 @@ function FileChangesPanel({ msgs }: { msgs: MsgView[] }): JSX.Element | null {
   if (files.length === 1) {
     return (
       <div className="file-changes one">
-        <FileChangeRow f={files[0]} />
+        <FileChangeRow f={files[0]} sid={sid} />
       </div>
     );
   }
@@ -4660,7 +4666,7 @@ function FileChangesPanel({ msgs }: { msgs: MsgView[] }): JSX.Element | null {
         </span>
         <span className="perm-caret" aria-hidden="true">{open ? "▾" : "▸"}</span>
       </button>
-      {open ? files.map((f) => <FileChangeRow key={f.path} f={f} />) : null}
+      {open ? files.map((f) => <FileChangeRow key={f.path} f={f} sid={sid} />) : null}
     </div>
   );
 }
