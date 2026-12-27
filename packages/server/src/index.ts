@@ -15,6 +15,7 @@ import { Store, textOf } from "./store/store.js";
 import { createLiveGrant, historyBriefOf, LiveError } from "./realtime.js";
 import { routeForModel, type SpeechRoute } from "./speech/route.js";
 import { createGatewayController } from "./gateway.js";
+import { createAccountUsageService, ACCOUNT_USAGE_PROVIDERS, type AccountUsageTarget } from "./account-usage.js";
 import { readIncidents, readJobs, readRuns, isCronVerb, runCronVerb, type CronTarget } from "./cron/jobs.js";
 import { exportFilename, renderJson, renderMarkdown, type ExportSessionHeader } from "./store/export.js";
 import { IMAGE_UNSUPPORTED, SURFACE_UNSUPPORTED, SessionManager, SessionUnavailable, briefOf, COCKPIT_BIN, MAIN_BOT_AGENTS_MD, MAIN_BOT_PRESET_DATE, MAIN_BOT_PRESET_VERSION } from "./acp/session-manager.js";
@@ -3384,6 +3385,20 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
     if (url.pathname === "/api/model-usage" && req.method === "GET") {
       return send(res, 200, { usage: modelUsage() });
     }
+    // Read-only provider quotas/balance (issue #175): Codex windows + DeepSeek balance. The
+    // runtime owns credential resolution (`hermes usage --provider … --json`); this endpoint only
+    // targets the right backend home/profile/env, caches briefly and fails silently for providers
+    // that have no credential or data. The UI hides any provider absent from `providers`.
+    if (url.pathname === "/api/account-usage" && req.method === "GET") {
+      const target = accountUsageTargetOf(url);
+      if (!target) {
+        return send(res, 200, { backend: url.searchParams.get("backend") ?? "", at: Date.now(), providers: {} });
+      }
+      const requested = (url.searchParams.get("providers") ?? "")
+        .split(",").map((s) => s.trim()).filter(Boolean);
+      const providers = requested.length ? requested : [...ACCOUNT_USAGE_PROVIDERS];
+      return send(res, 200, await accountUsage.get(target, providers));
+    }
     // 语音通话 live 档：server 铸千问临时 key + 拼好 session.update，浏览器拿 grant 直连厂商 WS。
     // key 不出服务器（临时 key 有效期 3 分钟，只用于握手）；历史摘要由 server 从会话库里取。
     if (url.pathname === "/api/call/live/session" && req.method === "POST") {
@@ -4402,6 +4417,26 @@ function cronTargetOf(url: URL): CronTarget | null {
     cmd: (row.cmd ?? "").trim() || "hermes",
   };
 }
+
+/** Account usage uses the SAME backend row semantics as cron (home/profile/cmd) plus the row's
+ *  env, because credential resolution happens in the runtime CLI and a row may point PYTHONPATH
+ *  at a custom fork tree. A non-hermes backend (mock/qoder) has no Hermes account usage → null. */
+function accountUsageTargetOf(url: URL): AccountUsageTarget | null {
+  const rows = store.listBackends();
+  const want = url.searchParams.get("backend");
+  const row = want ? rows.find((r) => r.id === want) : rows.find((r) => r.kind === "hermes");
+  if (!row || row.kind !== "hermes") return null;
+  const plan = planFor(row);
+  return {
+    backend: row.id,
+    home: plan.home || HERMES_DEFAULT_HOME,
+    profile: (row.profile ?? "").trim() || null,
+    cmd: (row.cmd ?? "").trim() || "hermes",
+    env: { ...(row.env ?? {}) },
+  };
+}
+
+const accountUsage = createAccountUsageService();
 
 const httpServer = createServer(handleRequest);
 

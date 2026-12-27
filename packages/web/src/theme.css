@@ -23,6 +23,7 @@
   --accent-rgb: 74, 172, 223;
   --accent-dim: #295f7b;
   --ok: #4ec9a0;
+  --warn: #e0a84a;
   --err: #e57373;
   --err-rgb: 229, 115, 115;
   --thought: #8f7bd7;
@@ -68,6 +69,7 @@
   --accent-rgb: 74, 172, 223;
   --accent-dim: #9bd1ed;
   --ok: #1f9d75;
+  --warn: #9a6400;
   --err: #c2453f;
   --err-rgb: 194, 69, 63;
   --thought: #6d5bc4;
@@ -102,6 +104,7 @@
     --accent-rgb: 74, 172, 223;
     --accent-dim: #9bd1ed;
     --ok: #1f9d75;
+    --warn: #9a6400;
     --err: #c2453f;
   --err-rgb: 194, 69, 63;
     --thought: #6d5bc4;
@@ -2459,17 +2462,68 @@ body.pane-dragging-row * { cursor: row-resize !important; }
 .tb-group { border-top: 1px solid var(--line); }
 .tb-group:first-of-type { border-top: none; }
 .tb-group-head {
-  display: flex; align-items: center; gap: 5px; width: 100%; text-align: left;
-  background: transparent; border: none; color: var(--text-dim); cursor: pointer;
-  font-family: inherit; font-size: 11px; letter-spacing: 0.03em; text-transform: uppercase;
-  padding: 5px 6px; border-radius: 6px;
+  display: flex; align-items: center; gap: 2px; width: 100%; text-align: left;
+  background: transparent; color: var(--text-dim);
+  padding: 0; border-radius: 6px;
 }
-.tb-group-head:hover { background: var(--bg-panel); color: var(--text); }
-.tb-group-chev { transition: transform 0.12s ease; }
+.tb-group-fold {
+  display: flex; align-items: center; gap: 5px; flex: 1 1 auto; min-width: 0;
+  background: transparent; border: none; color: inherit; cursor: pointer;
+  font-family: inherit; font-size: 11px; letter-spacing: 0.03em; text-transform: uppercase;
+  padding: 5px 6px; border-radius: 6px; text-align: left;
+}
+.tb-group-fold:hover { background: var(--bg-panel); color: var(--text); }
+.tb-group-chev { transition: transform 0.12s ease; flex: 0 0 auto; }
 .tb-group-chev.open { transform: rotate(90deg); }
 .tb-group-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tb-group-count { font-size: 10px; color: var(--text-dim); }
+.tb-group-count { font-size: 10px; color: var(--text-dim); flex: 0 0 auto; }
+/* #175: quota / balance summary lives INSIDE the provider group header; click opens details below
+   it. No separate chip and no nested popover — the parent model list is already a sheet. */
+.tb-group-usage {
+  flex: 0 1 auto; max-width: 58%; min-width: 0; display: inline-flex; align-items: center;
+  background: rgba(var(--accent-rgb), 0.08); border: 1px solid rgba(var(--accent-rgb), 0.22);
+  color: var(--accent-text); border-radius: 6px; padding: 3px 6px; cursor: pointer;
+  font-family: inherit; font-size: 10.5px; letter-spacing: 0; text-transform: none;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.tb-group-usage:hover, .tb-group-usage.open { background: rgba(var(--accent-rgb), 0.15); }
+.tb-group-usage.warn {
+  color: var(--warn); border-color: rgba(192, 122, 18, 0.45); background: rgba(192, 122, 18, 0.08);
+}
+.tb-group-usage.warn:hover, .tb-group-usage.warn.open { background: rgba(192, 122, 18, 0.15); }
+.tb-group-usage.crit {
+  color: var(--err); border-color: rgba(var(--err-rgb), 0.55); background: rgba(var(--err-rgb), 0.10);
+}
+.tb-group-usage.crit:hover, .tb-group-usage.crit.open { background: rgba(var(--err-rgb), 0.16); }
 .tb-group-body { padding: 0 0 4px 8px; }
+.tb-usage-detail {
+  margin: 2px 4px 6px 6px; padding: 7px 8px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--bg); color: var(--text-dim); font-size: 11px; line-height: 1.4;
+}
+.tb-usage-plan { color: var(--text); margin-bottom: 5px; }
+.tb-usage-window { margin-top: 7px; }
+.tb-usage-window:first-of-type { margin-top: 0; }
+.tb-usage-window-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.tb-usage-window-label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-dim); }
+.tb-usage-window-left { font-weight: 600; color: var(--text); white-space: nowrap; }
+.tb-usage-window-left.warn { color: var(--warn); }
+.tb-usage-window-left.crit { color: var(--err); }
+.tb-usage-meter { height: 4px; margin: 4px 0 3px; border-radius: 99px; background: var(--line); overflow: hidden; }
+.tb-usage-meter > i { display: block; height: 100%; border-radius: 99px; background: var(--ok); }
+.tb-usage-meter > i.warn { background: var(--warn); }
+.tb-usage-meter > i.crit { background: var(--err); }
+.tb-usage-window-meta { display: flex; flex-wrap: wrap; gap: 2px 8px; font-size: 10px; color: var(--text-dim); }
+.tb-usage-credit { margin-top: 6px; color: var(--text); }
+.tb-usage-credit b { color: var(--accent-text); font-weight: 600; }
+.tb-usage-balance { margin-top: 6px; }
+.tb-usage-balance-head { font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-dim); }
+.tb-usage-balance-row { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; margin-top: 2px; }
+.tb-usage-balance-row b { color: var(--text); font-size: 14px; }
+.tb-usage-balance-row span { font-size: 10px; color: var(--text-dim); }
+.tb-usage-notes { margin-top: 4px; font-size: 10px; color: var(--text-dim); overflow-wrap: anywhere; }
+.tb-usage-crit { color: var(--err); margin-left: 4px; }
+.tb-opt.quota-out { opacity: 0.55; }
+.tb-opt.quota-out.sel { opacity: 0.78; }
 
 @media (max-width: 720px) {
   /* On a phone every control must fit one 390px row with the send button on screen:
