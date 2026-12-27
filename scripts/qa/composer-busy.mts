@@ -2,15 +2,17 @@
 // sentence dies (2026-10-17).
 //
 // Three separate truths are guarded here, because all three had to be wrong at once for the incident:
-//   1. WHAT THE OPERATOR SEES — a session whose turn is running must show STOP, even on a page that never
-//      saw the `turn-start` frame (the operator's page was open across a cockpit restart, so it did not).
+//   1. WHAT THE OPERATOR SEES — a busy session is recognised from the server's `status` even when the
+//      page never saw `turn-start`; with an EMPTY box the single button is STOP, with text it becomes
+//      SEND (enqueue, never cancel), and a cold/resuming slot's SEND is enabled as soon as there is text.
 //   2. WHAT A BLIND PAGE SENDS — a prompt pressed while the socket is down must be FILED, not replayed
 //      verbatim on reconnect: the replay cannot know the agent has since started working.
 //   3. WHERE THE WORDS GO WHEN THE SERVER STILL REFUSES — the refusal carries them back, and the client
 //      puts them in line for the next turn instead of leaving them in a red bubble.
 //
 //   npx tsx scripts/qa/composer-busy.mts
-import { busyNow, cockpit as store } from "../../packages/web/src/state";
+//   Live DOM half: node scripts/qa/composer-busy-dom.mjs (needs CDP browser + dev :8901)
+import { busyNow, composerButtonState, cockpit as store } from "../../packages/web/src/state";
 
 // The store touches localStorage for the queue/active session; node has none.
 (globalThis as unknown as { localStorage: Storage }).localStorage ??= {
@@ -34,6 +36,35 @@ check("our own turn-start still counts before the status frame lands",
   busyNow({ busy: true, info: { status: "ready" } }) === true);
 check("an idle session is not busy", busyNow({ busy: false, info: { status: "ready" } }) === false);
 check("a view that does not exist yet is not busy", busyNow(null) === false);
+
+// ---- 1b. one adaptive button: state + disabled are decided by a pure function ----
+const view = (status: string, extra: { busy?: boolean; cold?: boolean; resuming?: boolean; foreignBusy?: boolean } = {}) => ({
+  busy: extra.busy ?? false,
+  resuming: extra.resuming ?? false,
+  info: { status, cold: extra.cold ?? false, foreignBusy: extra.foreignBusy ?? false },
+});
+const enabledSend = (s: { kind: string; disabled: boolean }) => s.kind === "send" && s.disabled === false;
+check("cold + resuming + text → send is enabled (click wakes/enqueues)",
+  enabledSend(composerButtonState(view("cold", { cold: true, resuming: true }), true)),
+  JSON.stringify(composerButtonState(view("cold", { cold: true, resuming: true }), true)));
+check("cold + resuming + empty → send is disabled",
+  composerButtonState(view("cold", { cold: true, resuming: true }), false).kind === "send"
+    && composerButtonState(view("cold", { cold: true, resuming: true }), false).disabled === true);
+check("non-ready starting status + text → send is enabled",
+  enabledSend(composerButtonState(view("starting"), true)));
+check("busy + text → the same button is SEND (never cancel the running turn)",
+  composerButtonState(view("running", { busy: true }), true).kind === "send"
+    && composerButtonState(view("running", { busy: true }), true).disabled === false);
+check("busy + empty → the button is STOP and enabled",
+  composerButtonState(view("running", { busy: true }), false).kind === "stop"
+    && composerButtonState(view("running", { busy: true }), false).disabled === false);
+check("foreign busy + empty → STOP",
+  composerButtonState(view("ready", { foreignBusy: true }), false).kind === "stop");
+check("ready + text → send is enabled",
+  enabledSend(composerButtonState(view("ready"), true)));
+check("ready + empty → send is disabled",
+  composerButtonState(view("ready"), false).kind === "send"
+    && composerButtonState(view("ready"), false).disabled === true);
 
 // ---- 2. a prompt pressed with the socket down is filed, not replayed ----
 store.apply({ t: "sessions", sessions: [info("running")], cold: [], archived: [], pending: [] } as never);
@@ -82,6 +113,22 @@ check("…without inventing a second copy when the same block re-arrives (resync
     } as never);
     return true;
   })() && (store.getSnapshot().active?.queue ?? []).length >= before + 1);
+
+// ---- 4. cold sendToCold files ONCE (same text, within the 5 s retry window) and wakes ----
+const COLD = "sess-cold-qa";
+store.apply({
+  t: "sessions", sessions: [],
+  cold: [{ id: COLD, title: "cold probe", backend: "mock", status: "cold", cwd: "/tmp", cold: true }],
+  archived: [], pending: [],
+} as never);
+store.setActive(COLD);
+store.sendToCold(COLD, "冷会话按钮排队", []);
+store.sendToCold(COLD, "冷会话按钮排队", []);
+await tick();
+const coldQueue = store.getSnapshot().active?.queue ?? [];
+check("cold click files the text in the queue exactly once within 5 s",
+  coldQueue.length === 1 && coldQueue[0]?.text === "冷会话按钮排队",
+  JSON.stringify(coldQueue.map((q) => q.text)));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

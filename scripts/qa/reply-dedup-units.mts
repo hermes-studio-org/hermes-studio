@@ -34,7 +34,7 @@ check("R1: fallback delivery consults latestSelfDelivery before quoting",
 check("R1: self-push detection excludes platform completion notices",
   store.includes("json_extract(payload, '$.completion') is null"));
 check("R1/R2: suppressed deliveries attach no body and keep the first fingerprint",
-  sm.includes("finalBody = suppressed ? \"\" : body") && sm.includes("if (e.id && !suppressed)"));
+  sm.includes("finalBody = suppressed ? \"\" : body") && sm.includes("if (!suppressed)") && sm.includes("for (const id of groupIds)"));
 check("R2: neutral and timeout/done deliveries all pass dedupe:true",
   (sm.match(/dedupe: true/g) ?? []).length >= 3);
 check("R3: neutral note carries the duplicate-check sentence",

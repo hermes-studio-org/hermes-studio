@@ -5,7 +5,7 @@ import { UsageToolsPanel } from "./UsageToolsPanel";
 import { ModelList } from "./ModelList";
 import { modelProvider, shortModelName, startModelValue } from "./modelNames";
 import { noteModelUse, useModelUsage } from "./modelUsage";
-import { busyNow, cockpit, type BackendView, type BlockedSlot, type MsgView, type SessionView, type SetupPick, type StatusNote } from "./state";
+import { busyNow, cockpit, composerButtonState, type BackendView, type BlockedSlot, type MsgView, type SessionView, type SetupPick, type StatusNote } from "./state";
 import { Markdown } from "./Markdown";
 import { SettingsPage } from "./SettingsPage";
 import { TopologyBoard } from "./TopologyBoard";
@@ -6343,6 +6343,7 @@ function Composer({ v, call, onCloseCall }: { v: SessionView; call: boolean; onC
   const modelName = shortModelName(modelFullName, currentModel);
   const effortName = effortCfg?.options?.find((o) => String(o.value) === String(effortCfg.currentValue ?? ""))?.name ?? "";
   const effort = effortCfg ? effortStyle(String(effortCfg.currentValue ?? ""), effortCfg.options ?? []) : null;
+  const sendBtn = composerButtonState(v, Boolean(text.trim() || drafts.length));
 
   return (
     <div
@@ -6952,26 +6953,29 @@ function Composer({ v, call, onCloseCall }: { v: SessionView; call: boolean; onC
                 />
               )
             ) : null}
-            {busyNow(v) ? (
-              <button
-                className="send-btn stop"
-                title="stop this turn"
-                aria-label="stop this turn"
-                onClick={() => cockpit.send({ t: "cancel", sessionId: v.info.id })}
-              >
-                <IconStop size={14} />
-              </button>
-            ) : (
-              <button
-                className="send-btn"
-                onClick={send}
-                disabled={(!text.trim() && !drafts.length) || v.resuming || (!v.info.cold && v.info.status !== "ready")}
-                title={v.resuming ? "正在唤醒 agent 进程…" : v.info.cold ? "唤醒会话 (Enter)" : "send (Enter)"}
-                aria-label="send"
-              >
-                <IconSend size={16} />
-              </button>
-            )}
+            <button
+              type="button"
+              className={`send-btn${sendBtn.kind === "stop" ? " stop" : ""}`}
+              data-action={sendBtn.kind}
+              disabled={sendBtn.disabled}
+              title={sendBtn.kind === "stop"
+                ? "stop this turn"
+                : v.resuming
+                  ? "正在唤醒 agent 进程…（点击排队）"
+                  : v.info.cold
+                    ? "唤醒会话 (Enter)"
+                    : "send (Enter)"}
+              aria-label={sendBtn.kind === "stop" ? "stop this turn" : "send"}
+              onClick={() => {
+                if (sendBtn.kind === "stop") {
+                  cockpit.send({ t: "cancel", sessionId: v.info.id });
+                  return;
+                }
+                send();
+              }}
+            >
+              {sendBtn.kind === "stop" ? <IconStop size={14} /> : <IconSend size={16} />}
+            </button>
           </div>
         </div>
       </div>

@@ -3335,6 +3335,25 @@ export function busyNow(v: { busy: boolean; info: { status: string; foreignBusy?
   return Boolean(v && (v.busy || v.info.foreignBusy || v.info.status === "running"));
 }
 
+/** Single adaptive composer button: one button, one state.
+ *
+ *  - busy AND empty → STOP (click cancels the running turn);
+ *  - busy AND text → SEND (click calls the same send() as Enter, i.e. enqueuePrompt and wait for the
+ *    turn-end drain — it must NOT cancel the running turn);
+ *  - idle / cold / resuming / any non-ready status → SEND, enabled whenever there is text (or an
+ *    attachment), because send() already knows how to wake a cold slot and file the prompt;
+ *  - empty input outside a busy turn → SEND, disabled.
+ *
+ *  Kept pure so the decision can be unit-tested without a browser; the JSX only reads `kind` and
+ *  `disabled`. */
+export function composerButtonState(
+  v: { busy: boolean; resuming?: boolean; info: { status: string; cold?: boolean; foreignBusy?: boolean } } | null | undefined,
+  hasContent: boolean,
+): { kind: "send" | "stop"; disabled: boolean } {
+  if (busyNow(v)) return hasContent ? { kind: "send", disabled: false } : { kind: "stop", disabled: false };
+  return { kind: "send", disabled: !hasContent };
+}
+
 /** The URL that serves a local file's raw bytes (auth rides on the session cookie, same as
  *  every other /api call). Used by the panel's image/PDF/audio viewers AND by the markdown
  *  renderer, so an `![](/Users/…/shot.png)` an agent wrote actually shows the picture.

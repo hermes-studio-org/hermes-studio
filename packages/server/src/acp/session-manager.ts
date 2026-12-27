@@ -464,6 +464,94 @@ export function briefOf(text: string, max = 50): string {
   return flat.length > max ? `${flat.slice(0, max)}…` : flat;
 }
 
+/** Identity of one turn's reply receipt: origin → target → turn. Multiple registrations with this
+ *  same key (repeated `--reply-on-done`, including `--steer` supplements) are one watch and one
+ *  delivery, not separate rows. TurnSeq is required — without a real turn number we cannot tell
+ *  which turn a receipt describes. */
+export function replyMergeKey(
+  origin: string, target: string, turnSeq: number | null | undefined,
+): string | null {
+  return turnSeq == null ? null : `${origin}\u0000${target}\u0000${turnSeq}`;
+}
+
+/** Merge the briefs of two registrations on the same turn without repeating an identical one.
+ *  The receipt line still says what the job was; a steer supplement adds its own words. */
+export function mergeReplyBriefs(a: string, b: string, max = 120): string {
+  const first = String(a ?? "").trim() || "（空消息）";
+  const next = String(b ?? "").trim();
+  if (!next || first === next || first.includes(next)) return first;
+  if (next.includes(first)) return next;
+  const joined = `${first}；${next}`;
+  return joined.length > max ? `${joined.slice(0, max - 1)}…` : joined;
+}
+
+/** Group delivery entries by one origin→target→turn key so duplicates become a single notice. */
+export function groupTurnReplyEntriesByKey<T extends { origin: string; turnSeq: number | null }>(
+  entries: T[], target: string,
+): T[][] {
+  const groups: T[][] = [];
+  const byKey = new Map<string, number>();
+  for (const entry of entries) {
+    const key = replyMergeKey(entry.origin, target, entry.turnSeq);
+    if (!key) { groups.push([entry]); continue; }
+    const at = byKey.get(key);
+    if (at == null) { byKey.set(key, groups.length); groups.push([entry]); }
+    else groups[at].push(entry);
+  }
+  return groups;
+}
+
+/** Collapse queued receipts sharing a mergeKey into one normal item; other keys stay independent. */
+export function coalescePendingCompletions(items: PendingCompletion[]): PendingCompletion[] {
+  const out: PendingCompletion[] = [];
+  const keyed = new Map<string, number>();
+  for (const item of items) {
+    const key = item.mergeKey ?? null;
+    if (key && keyed.has(key)) {
+      const i = keyed.get(key)!;
+      out[i] = mergeSameTurnCompletions([out[i], item]);
+      continue;
+    }
+    if (key) keyed.set(key, out.length);
+    out.push(item);
+  }
+  return out;
+}
+
+export function mergeSameTurnCompletions(items: PendingCompletion[]): PendingCompletion {
+  if (!items.length) throw new Error("mergeSameTurnCompletions needs at least one item");
+  if (items.length === 1) return items[0];
+  const base = items[items.length - 1];
+  const lines = [...new Set(items.map((i) => i.line).filter((x): x is string => Boolean(x)))];
+  const mergedLine = lines.length <= 1 ? lines[0] : lines.join(" / ");
+  let text = base.text;
+  if (lines.length > 1 && base.line && mergedLine && mergedLine !== base.line) {
+    for (const head of ["【完成回推】", "【终止回推】"]) {
+      const from = `${head}${base.line}`;
+      if (text.startsWith(from)) { text = `${head}${mergedLine}${text.slice(from.length)}`; break; }
+    }
+  }
+  // Same body on every copy (the normal duplicate case) stays once — base already carries it
+  // (including its original bodyChars, so a truncated body keeps the real character count).
+  const bodies = [...new Set(items.map((i) => (i.completion?.body ?? "").trim()).filter(Boolean))];
+  const finalBody = bodies.length ? bodies[bodies.length - 1] : null;
+  const completion = base.completion
+    ? {
+        ...base.completion,
+        // Final answer wins if a late copy somehow carries a different body; identical copies stay one.
+        ...(finalBody && finalBody !== (base.completion.body ?? "").trim()
+          ? { body: finalBody, bodyChars: finalBody.length }
+          : {}),
+      }
+    : base.completion;
+  return {
+    ...base,
+    ...(base.line && mergedLine ? { line: mergedLine } : {}),
+    ...(completion ? { completion } : {}),
+    text,
+  };
+}
+
 /** Local wall-clock HH:MM for “the target already delivered this itself at …” (#164 R1). */
 function clockOf(ms: number): string {
   const d = new Date(ms);
@@ -473,7 +561,7 @@ function clockOf(ms: number): string {
 /** A queued "wake this session with a notice" item. Two kinds share the queue but not the rules:
  *  `background` is the operator's 「后台任务完成唤醒」 noise, `reply` is the receipt another session
  *  is actively waiting for. */
-interface PendingCompletion {
+export interface PendingCompletion {
   text: string;
   kind: "background" | "reply";
   origin?: { sessionId: string; title: string | null };
@@ -482,6 +570,9 @@ interface PendingCompletion {
   line?: string;
   /** The session this completion is about — appended to `line` in a batch. */
   target?: string;
+  /** Same origin→target→turn key: pending receipts that describe the same turn are one notice,
+   *  never "one single + one ×N". Null for background notices and receipts with no turn number. */
+  mergeKey?: string | null;
   /** #133: the structured receipt the page renders as a folding card. Absent on background
    *  notices (they have no turn to report on) and on rows written before this release. */
   completion?: CompletionBlock;
@@ -1134,11 +1225,34 @@ export class SessionManager {
     target: string,
     r: { origin: string; originTitle?: string | null; turnSeq?: number | null; brief?: string; doneWhen?: string | null },
   ): string {
-    const id = `reply-${++this.#replySeq}`;
     const now = Date.now();
+    const incomingBrief = r.brief?.trim() || target.slice(0, 8);
+    // One origin→target→turn has ONE watch: repeated --reply-on-done (including --steer
+    // supplements that bind to the same running turn) update the existing registration instead
+    // of adding a second row. Keep its id/at/phase/armAt/timers/body untouched — the lifecycle
+    // already runs and must not be reset, or the caller loses its receipt.
+    const existingRows = this.#turnReplies.get(target);
+    if (r.turnSeq != null && existingRows) {
+      for (const [existingId, existing] of existingRows) {
+        if (existing.origin !== r.origin || existing.turnSeq !== r.turnSeq) continue;
+        const mergedBrief = mergeReplyBriefs(existing.brief, incomingBrief);
+        const mergedDoneWhen = r.doneWhen?.trim() || existing.doneWhen || null;
+        const mergedOriginTitle = r.originTitle ?? existing.originTitle;
+        existing.brief = mergedBrief;
+        existing.doneWhen = mergedDoneWhen;
+        existing.originTitle = mergedOriginTitle;
+        try {
+          this.#store.patchTurnReply(existingId, {
+            brief: mergedBrief, done_when: mergedDoneWhen, origin_title: mergedOriginTitle,
+          });
+        } catch { /* in-memory entry is authoritative for the live watch */ }
+        return existingId;
+      }
+    }
+    const id = `reply-${++this.#replySeq}`;
     const entry: TurnReply = {
       origin: r.origin, originTitle: r.originTitle ?? null,
-      brief: r.brief?.trim() || target.slice(0, 8),
+      brief: incomingBrief,
       at: now, turnSeq: r.turnSeq ?? null,
       phase: "waiting-turn", armAt: null, durationMs: null, stopReason: null,
       lastActivityAt: now, neutralAt: null, deliveredAt: null, cancelledAt: null,
@@ -3556,6 +3670,29 @@ export class SessionManager {
     }
   }
 
+  /** Hold a completion until the turn boundary, coalescing any already-held receipt for the same
+   *  origin→target→turn instead of stacking duplicates (the queue-level half of the fallback). */
+  #enqueuePendingCompletion(s: LiveSession, item: PendingCompletion): void {
+    if (item.mergeKey) {
+      const i = s.pendingCompletions.findIndex((p) => p.mergeKey === item.mergeKey);
+      if (i >= 0) {
+        s.pendingCompletions[i] = mergeSameTurnCompletions([s.pendingCompletions[i], item]);
+        return;
+      }
+    }
+    s.pendingCompletions.push(item);
+  }
+
+  /** If an older copy of this same turn is already waiting in the queue, take it out and merge it
+   *  into the item about to be delivered — otherwise it would be delivered again on the next turn. */
+  #absorbPendingSameKey(s: LiveSession, item: PendingCompletion): PendingCompletion {
+    if (!item.mergeKey) return item;
+    const i = s.pendingCompletions.findIndex((p) => p.mergeKey === item.mergeKey);
+    if (i < 0) return item;
+    const [older] = s.pendingCompletions.splice(i, 1);
+    return mergeSameTurnCompletions([older, item]);
+  }
+
   /** Wake the agent for one finished background process, or hold it until the turn ends.
    *
    *  The gateway does exactly this (``_inject_watch_notification``): the completion is *for the agent* —
@@ -3575,7 +3712,7 @@ export class SessionManager {
     if (s.busy || s.foreignBusy) {
       // A foreign turn (admitted by the gateway owner) still holds the floor — injecting a completion
       // now would race it. Hold until the watchdog sees the lease drop and drains us.
-      s.pendingCompletions.push(item);
+      this.#enqueuePendingCompletion(s, item);
       return;
     }
     if (!s.handshakeDone || s.info.status === "starting") {
@@ -3583,10 +3720,10 @@ export class SessionManager {
       // close the replay window while historical frames are still arriving, and they would be
       // persisted as a brand-new answer (six turns concatenated). Hold the completion until the
       // handshake lands; resume/startup drains pendingCompletions at that boundary.
-      s.pendingCompletions.push(item);
+      this.#enqueuePendingCompletion(s, item);
       return;
     }
-    void this.#wakeWithCompletion(s, item);
+    void this.#wakeWithCompletion(s, this.#absorbPendingSameKey(s, item));
   }
 
   async #wakeWithCompletion(s: LiveSession, item: PendingCompletion, batch?: PendingCompletion[]): Promise<void> {
@@ -3640,7 +3777,20 @@ export class SessionManager {
   ): Promise<void> {
     if (!entries.length) return;
     const secs = outcome.durationMs ? Math.round(outcome.durationMs / 1000) : null;
-    for (const e of entries) {
+    // Delivery fallback: duplicate registrations for one origin→target→turn (legacy rows, a race
+    // before the registration merge, restored rows) collapse into ONE notice here. Never emit
+    // one single push followed by a ×2 bundle for three copies of the same turn.
+    const groups = groupTurnReplyEntriesByKey(entries, target);
+    for (const group of groups) {
+      const groupIds = group.map((x) => x.id).filter((x): x is string => Boolean(x));
+      const e: TurnReply & { id?: string } = group.length > 1
+        ? {
+            ...group[0],
+            brief: group.reduce((acc, x) => mergeReplyBriefs(acc, x.brief), group[0].brief),
+            doneWhen: [...group].reverse().find((x) => x.doneWhen)?.doneWhen ?? group[0].doneWhen ?? null,
+            at: group.reduce((min, x) => Math.min(min, x.at), group[0].at),
+          }
+        : group[0];
       // 自己发给自己的那种派活不回推：那就是一次普通发言，回一条「你跑完了」会变成乒乓。
       if (e.origin === target) continue;
       // #93-3：取消的回执只送给**没参与这次打断**的等待者 —— 自己抢的话头，自己不必被告知。
@@ -3678,11 +3828,11 @@ export class SessionManager {
           text: promptText, kind: "reply",
           origin: { sessionId: target, title: e.brief },
           line: `『${e.brief}』${byCard}（${secStr} 秒）`,
-          target, completion,
+          target, completion, mergeKey: replyMergeKey(e.origin, target, e.turnSeq),
         };
-        if (e.id) {
+        for (const id of groupIds) {
           try {
-            this.#store.patchTurnReply(e.id, { body, body_truncated: truncated ? 1 : null });
+            this.#store.patchTurnReply(id, { body, body_truncated: truncated ? 1 : null });
           } catch { /* best effort: the in-memory entry already carries it */ }
         }
         const liveOrigin = this.#sessions.get(e.origin);
@@ -3728,7 +3878,7 @@ export class SessionManager {
       // (`turn_replies.body`, reused — no new column) so neutral → timeout → done never repeat the
       // same body. Both degrade to a one-line status notice, never a second copy of the body.
       const priorBody = outcome.dedupe
-        ? (this.#store.getTurnReply(e.id ?? "")?.body ?? e.body ?? null)
+        ? (group.map((g) => this.#store.getTurnReply(g.id ?? "")?.body ?? g.body ?? null).find(Boolean) ?? null)
         : null;
       const selfAt = outcome.dedupe
         ? this.#store.latestSelfDelivery(e.origin, target, e.at)
@@ -3777,18 +3927,21 @@ export class SessionManager {
           : `【完成回推】${line}。${finalBody ? `\n\n${finalBody}${tail}` : tail}`;
       const item: PendingCompletion = {
         text, kind: "reply", origin: { sessionId: target, title: e.brief }, line, target, completion,
+        mergeKey: replyMergeKey(e.origin, target, e.turnSeq),
       };
       // The body is frozen on the row as well: a restart between settle and delivery must not
       // deliver a card that lost its text (the registration outlives the process). A suppressed
       // delivery leaves the fingerprint of the FIRST attached body untouched (#164 R2).
-      if (e.id && !suppressed) {
-        try {
-          this.#store.patchTurnReply(e.id, { body, body_truncated: truncated ? 1 : null });
-        } catch { /* best effort: the in-memory entry already carries it */ }
-        const liveRow = this.#turnReplies.get(target)?.get(e.id);
-        if (liveRow) {
-          liveRow.body = body;
-          liveRow.bodyTruncated = truncated;
+      if (!suppressed) {
+        for (const id of groupIds) {
+          try {
+            this.#store.patchTurnReply(id, { body, body_truncated: truncated ? 1 : null });
+          } catch { /* best effort: the in-memory entry already carries it */ }
+          const liveRow = this.#turnReplies.get(target)?.get(id);
+          if (liveRow) {
+            liveRow.body = body;
+            liveRow.bodyTruncated = truncated;
+          }
         }
       }
       const live = this.#sessions.get(e.origin);
@@ -4032,12 +4185,15 @@ export class SessionManager {
     if (!s.pendingCompletions.length || s.busy || s.foreignBusy) return;
     if (!s.handshakeDone || s.info.status === "starting") return;
     const kind = s.pendingCompletions[0].kind;
-    const batch: PendingCompletion[] = [];
+    const rawBatch: PendingCompletion[] = [];
     while (s.pendingCompletions.length && s.pendingCompletions[0].kind === kind) {
-      batch.push(s.pendingCompletions.shift()!);
+      rawBatch.push(s.pendingCompletions.shift()!);
     }
-    if (!batch.length) return;
+    if (!rawBatch.length) return;
+    const batch = coalescePendingCompletions(rawBatch);
     const item = batch.length > 1 ? this.#mergeCompletions(batch) : batch[0];
+    // Keep the ORIGINAL batch for retry: a failed wake restores every queued receipt, and the
+    // next drain coalesces them again (never losing one mid-merge).
     setTimeout(() => void this.#wakeWithCompletion(s, item, batch), 0).unref?.();
   }
 
