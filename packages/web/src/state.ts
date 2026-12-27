@@ -5,6 +5,7 @@ import type {
   BackgroundTask,
   BgDoneTask,
   ClientCommand,
+  ModelSwitchScope,
   PermissionDecision,
   PermissionRequestView,
   PlanSnapshot,
@@ -1838,10 +1839,14 @@ export class Cockpit {
 
   /** Switch the model of a live slot (ACP `session/set_model`).
    *
+   *  #176 scope: "global" (plain click) also writes the profile default; "session" only changes
+   *  this session. The returned SessionInfo carries `modelSwitch` — the receipt with applied /
+   *  pending / globalSaved / globalError — which the caller turns into the toast.
+   *
    *  Returns the server's session info: on a COLD slot the server only parks the choice as
    *  `pendingModelId` (no agent to talk to), so the caller has to tell "it took effect" from
    *  "it is queued" — `models.currentModelId === modelId` is that difference. */
-  async setModel(id: string, modelId: string): Promise<SessionInfo> {
+  async setModel(id: string, modelId: string, scope: ModelSwitchScope = "global"): Promise<SessionInfo> {
     // The agent may re-init its provider client when the model changes (Hermes rebuilds
     // the session), which takes a while — a short timeout here shows a bogus "network
     // degraded" banner for a switch that is actually in flight. No retry: a retry would
@@ -1849,7 +1854,7 @@ export class Cockpit {
     const info = await this.#req<SessionInfo>(`/api/sessions/${id}/model`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ modelId }),
+      body: JSON.stringify({ modelId, scope }),
     }, { timeoutMs: 90_000, retry: false });
     const view = this.byId.get(id);
     if (view) view.info = { ...view.info, ...info };
@@ -1857,6 +1862,27 @@ export class Cockpit {
     if (i >= 0) this.sessions[i] = { ...this.sessions[i], ...info };
     this.bump();
     return info;
+  }
+
+  /** #176: the profile's persisted default model (read with no session; the settings Agent card
+   *  and the picker's "Default" badge read this). */
+  async modelDefault(backend?: string): Promise<{
+    backend: string; profile: string | null; model: string | null; provider: string | null;
+    file: string | null; availableModels: { modelId: string; name: string | null; description: string | null }[];
+  }> {
+    const qs = backend ? `?backend=${encodeURIComponent(backend)}` : "";
+    return await this.#req(`/api/model-default${qs}`);
+  }
+
+  /** #176: set the profile default without touching any session (settings Agent card). */
+  async setModelDefault(modelId: string, backend?: string): Promise<{
+    ok: boolean; model: string | null; provider: string | null; reason?: string;
+  }> {
+    return await this.#req(`/api/model-default`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ modelId, ...(backend ? { backend } : {}) }),
+    }, { retry: false });
   }
 
   /** The operator's context-window override (null = whatever the agent reports). */

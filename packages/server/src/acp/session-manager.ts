@@ -16,7 +16,7 @@ import type {
   RequestPermissionResponse,
 } from "@agentclientprotocol/sdk";
 import { applyContextWindow, BACKENDS, buildSpawnEnv, nativePlanSourceOf, type BackendSpec } from "./backends.js";
-import { providerFromDescription, writeModelDefault } from "../model-default.js";
+import { providerFromDescription, readModelDefault, sanitizeModelState, writeModelDefault } from "../model-default.js";
 import {
   agentConfigPath,
   contextWriteKey,
@@ -56,6 +56,8 @@ import type {
   BackgroundTask,
   BackendId,
   ConfigOptionView,
+  ModelSwitchResult,
+  ModelSwitchScope,
   PermissionDecision,
   PermissionDiff,
   PermissionRequestView,
@@ -2094,12 +2096,12 @@ export class SessionManager {
     if (this.#foreignBusyTimer) return;
     const any = [...this.#sessions.values()].some((s) => s.caps.gatewayOwned && !s.tornDown);
     if (!any) return;
-    const timer = setInterval(() => this.#foreignBusyTick(), 1000);
+    const timer = setInterval(() => { void this.#foreignBusyTick(); }, 1000);
     timer.unref?.();
     this.#foreignBusyTimer = timer;
   }
 
-  #foreignBusyTick(): void {
+  async #foreignBusyTick(): Promise<void> {
     let anyGatewayOwned = false;
     for (const s of [...this.#sessions.values()]) {
       if (!s.caps.gatewayOwned || s.tornDown) continue;
@@ -2141,6 +2143,9 @@ export class SessionManager {
           s.foreignBusy = false;
           s.info.foreignBusy = false;
           this.#updateSession(s);
+          // #176: the foreign turn is over — apply a model switch queued while it ran, before the
+          // work below can open the next turn.
+          await this.#replayPendingModel(s.info.id);
           // A completion that arrived during the foreign turn was held (see #queueOrWakeCompletion).
           // Now that the floor is free, hand it back — otherwise that background result is lost.
           this.#drainHeldCompletion(s);
@@ -2939,9 +2944,15 @@ export class SessionManager {
    *  **现读 store，不用 resume 开头那个快照**：resume 从读行到 status=ready 要 10–40 秒，这期间
    *  操作者完全可能在界面上再点一个模型（走冷分支写进 pending）。快照重放会把新的那个覆盖掉，
    *  而且重放成功后 pending 被清空 —— 新选择就静默消失了。 */
+  /** Sessions whose pending model is being replayed right now (#176): the turn boundary and the
+   *  foreign-busy watchdog can both reach the apply point, and the queued switch must land ONCE. */
+  #replayInFlight = new Set<string>();
+
   async #replayPendingModel(id: string): Promise<void> {
+    if (this.#replayInFlight.has(id)) return;
     const pending = this.#store.getSession(id)?.pendingModelId ?? null;
     if (!pending) return;
+    this.#replayInFlight.add(id);
     try {
       await this.setModel(id, pending, { fromReplay: true });
     } catch (e) {
@@ -2954,13 +2965,15 @@ export class SessionManager {
         if (live) live.info.pendingModelId = null;
       }
       console.log(`[hermes-studio] pending model ${pending} for ${id} was refused: ${msg}`);
+    } finally {
+      this.#replayInFlight.delete(id);
     }
   }
 
-  #writeBackModelDefault(info: SessionInfo, modelId: string): void {
+  #writeBackModelDefault(info: SessionInfo, modelId: string): { ok: boolean; changed: boolean; reason?: string; provider?: string | null } {
     try {
       const shape = this.#spawnShape(info.backend);
-      if (!shape) return;
+      if (!shape) return { ok: false, changed: false, reason: `no backend shape for ${info.backend}` };
       const home = buildSpawnEnv(shape.spec).home;
       const desc = (info.models?.availableModels ?? []).find((m) => m.modelId === modelId)?.description ?? null;
       const r = writeModelDefault(info.backend, home, modelId, {
@@ -2977,9 +2990,78 @@ export class SessionManager {
       else if (r.changed) {
         console.log(`[hermes-studio] model default → ${r.model ?? modelId}${r.provider ? ` (provider ${r.provider})` : ""} for ${info.backend} (picked ${modelId})`);
       }
+      return { ok: r.ok, changed: r.changed, reason: r.reason, provider: r.provider };
     } catch (e) {
       console.log(`[hermes-studio] model default write-back failed: ${errMessage(e)}`);
+      return { ok: false, changed: false, reason: errMessage(e) };
     }
+  }
+
+  /** #176: read the profile's persisted default model for a backend row (Agent settings + CLI). */
+  modelDefaultOf(
+    backend: string,
+    opts: { profile?: string | null } = {},
+  ): { backend: string; profile: string | null; model: string | null; provider: string | null; base_url: string | null; api_mode: string | null; file: string | null; availableModels: { modelId: string; name: string | null; description: string | null }[] } {
+    const shape = this.#spawnShape(backend);
+    if (!shape) throw new Error(`no such backend: ${backend}`);
+    const home = buildSpawnEnv(shape.spec).home;
+    const profile = opts.profile !== undefined ? (String(opts.profile).trim() || null) : (shape.spec.profile ?? null);
+    const read = readModelDefault(backend, home, profile);
+    const row = this.#store.getBackend(backend);
+    const models = (row?.handshake?.models?.available ?? []).map((id) => ({
+      modelId: id,
+      name: row?.handshake?.models?.names?.[id] ?? id,
+      description: row?.handshake?.models?.descriptions?.[id] ?? null,
+    }));
+    return {
+      backend,
+      profile,
+      model: read.model,
+      provider: read.provider,
+      base_url: read.base_url,
+      api_mode: read.api_mode,
+      file: read.file,
+      availableModels: models,
+    };
+  }
+
+  /** #176: set the profile default without touching any session. Atomic through writeModelDefault;
+   *  the previous valid value stays in place when the write refuses. */
+  setModelDefault(
+    backend: string,
+    modelId: string,
+    opts: { profile?: string | null } = {},
+  ): { backend: string; profile: string | null; ok: boolean; changed: boolean; model: string | null; provider: string | null; reason?: string; file: string | null } {
+    const shape = this.#spawnShape(backend);
+    if (!shape) throw new Error(`no such backend: ${backend}`);
+    const home = buildSpawnEnv(shape.spec).home;
+    const profile = opts.profile !== undefined ? (String(opts.profile).trim() || null) : (shape.spec.profile ?? null);
+    const current = readModelDefault(backend, home, profile);
+    // Keep the current provider as the weak hint for a bare model id; a qualified id carries its
+    // own provider and splitChoiceId lets that prefix win.
+    const hint = current.provider && !modelId.includes(":") ? current.provider : null;
+    const r = writeModelDefault(backend, home, modelId, { provider: hint, profile });
+    if (r.ok) {
+      const row = this.#store.getBackend(backend);
+      if (row) {
+        this.#store.recordHandshakeModels(backend, {
+          currentModelId: `${r.provider ?? current.provider ?? ""}${r.provider || current.provider ? ":" : ""}${r.model ?? modelId}`,
+          available: row.handshake?.models?.available ?? [],
+          ...(row.handshake?.models?.names ? { names: row.handshake.models.names } : {}),
+          ...(row.handshake?.models?.descriptions ? { descriptions: row.handshake.models.descriptions } : {}),
+        });
+      }
+      console.log(`[hermes-studio] model default (profile ${profile ?? "default"}) → ${r.model ?? modelId}${r.provider ? ` (provider ${r.provider})` : ""} for ${backend}`);
+    } else {
+      console.warn(`[hermes-studio] model default write refused for ${backend} (picked ${modelId}): ${r.reason}`);
+    }
+    const after = readModelDefault(backend, home, profile);
+    return {
+      backend, profile, ok: r.ok, changed: r.changed,
+      model: after.model, provider: after.provider,
+      ...(r.ok ? {} : { reason: r.reason }),
+      file: after.file,
+    };
   }
 
   /** The context-window config option (Hermes advertises `context_budget`, values auto/256K/…).
@@ -3083,7 +3165,7 @@ export class SessionManager {
     return {
       id: r.id, backend: r.backend, acpSessionId: r.acpSessionId, cwd: r.cwd,
       workspace: r.workspace ?? null,
-      models: (r.models ?? null) as SessionInfo["models"],
+      models: sanitizeModelState((r.models ?? null) as SessionInfo["models"]),
       contextLimit: r.contextLimit ?? null,
       pendingModelId: r.pendingModelId ?? null,
       title: r.title, autoTitle: r.autoTitle ?? null, titleBy: r.titleBy ?? null, status: r.status, pid: null,
@@ -3627,6 +3709,9 @@ export class SessionManager {
         s.info.status = "ready";
         this.#updateSession(s);
       }
+      // #176: a model switch queued while this turn was running lands here — awaited, so the very
+      // next turn (held completion, operator message) already runs on the new model.
+      await this.#replayPendingModel(s.info.id);
       // A completion that arrived mid-turn was held, not dropped (#22). Hand the first one back now —
       // scheduled rather than awaited so this prompt's own teardown finishes first, and only one at a
       // time because each opens its own turn.
@@ -6267,14 +6352,42 @@ export class SessionManager {
   /** Switch the model for a live session. ACP method `session/set_model` — not in the
    *  SDK's typed surface, so it goes through the generic request() overload (verified
    *  against hermes acp, which implements set_session_model). A cold slot has no agent
-   *  to switch: resume it first, then pick (same rule as modes). */
-  async setModel(id: string, modelId: string, opts: { fromReplay?: boolean; remember?: boolean } = {}): Promise<SessionInfo> {
+   *  to switch: resume it first, then pick (same rule as modes).
+   *
+   *  #176 scope: `scope` is a property of THIS action, never a mode toggle.
+   *   · "global" (plain web click, CLI --remember): switch the session AND sync this profile's
+   *     persisted default (one atomic write; a refusal leaves the old default in place and is
+   *     reported in `modelSwitch.globalError`, the session switch still stands);
+   *   · "session" (scope menu / CLI default): switch THIS session only — no config write, no
+   *     handshake-cache or usage-counter touch, so new sessions, other sessions and other
+   *     profiles cannot inherit it.
+   *  A BUSY session is never refused and never interrupted: the pick is queued as `pendingModelId`
+   *  and replayed at the turn boundary (prompt finally / the foreign-busy watchdog), reported as
+   *  pending until that happens. */
+  async setModel(
+    id: string,
+    modelId: string,
+    opts: { fromReplay?: boolean; scope?: ModelSwitchScope } = {},
+  ): Promise<SessionInfo> {
+    // A replay applies an earlier pick: its cache/config effects already happened (or were
+    // deliberately skipped) when the operator made it, so replaying is always session-only.
+    const scope: ModelSwitchScope = opts.fromReplay ? "session" : (opts.scope === "session" ? "session" : "global");
     const live = this.#sessions.get(id);
     // 「能不能真的发出去」不是"map 里有没有这一条"，而是**进程还活着**：崩掉的槽位仍在 map 里、
     // conn 也还挂着，对它发请求只会得到 `ACP connection closed`。所以先问进程。
     const hot = Boolean(live && live.conn && live.info.acpSessionId && live.child
       && live.child.exitCode === null && live.child.signalCode === null
       && (live.info.status === "ready" || live.info.status === "running"));
+
+    /** The global half of a switch: write the profile default and, only when it was accepted,
+     *  refresh the cached handshake so the next start dialog shows the same pick. */
+    const globalHalf = (info: SessionInfo): { globalSaved: boolean | null; globalError: string | null } => {
+      if (scope !== "global" || opts.fromReplay) return { globalSaved: null, globalError: null };
+      const wb = this.#writeBackModelDefault(info, modelId);
+      if (wb.ok) this.#rememberGlobalChoice(info.backend, modelId);
+      return { globalSaved: wb.ok, globalError: wb.ok ? null : (wb.reason ?? "profile default write failed") };
+    };
+
     // #62-2 冷会话：没有 agent 可以发 session/set_model —— 但"打开会话前先把它要用的模型定好"
     // 恰恰是最常见的时机（夜里回收一批，早上逐个指定再开工）。所以把意图停在行上，resume 时重放；
     // 以前这里第一行就 throw "session not ready — resume it first"，等于逼操作者先花 10–40 秒唤醒。
@@ -6289,8 +6402,15 @@ export class SessionManager {
         throw new Error(`unknown model: ${modelId}`);
       }
       if (!this.#store.setPendingModel(id, modelId)) throw new Error(`no such session: ${id}`);
+      const coldNow = this.#coldInfo(id);
+      const { globalSaved, globalError } = globalHalf(coldNow);
+      // The operator's pick is counted HERE, not when resume replays it: a replay is not a second
+      // use, and a session-only pick never feeds the cross-session heat (#176).
+      if (scope === "global" && !opts.fromReplay) bumpModelUsage(`${coldNow.backend}|${modelId}`);
       this.#emitSessions();
-      return this.#coldInfo(id);
+      const out = this.#coldInfo(id);
+      out.modelSwitch = { scope, modelId, applied: false, pending: true, globalSaved, globalError };
+      return out;
     }
     const s = live as NonNullable<typeof live>;
     const conn = s.conn;
@@ -6307,6 +6427,17 @@ export class SessionManager {
         return s.info;
       }
       throw new Error(`unknown model: ${modelId}`);
+    }
+    // #176 mid-turn: the turn is NOT interrupted and the pick is NOT refused. Park it on the row
+    // exactly like a cold slot; the turn boundary replays it once before the next turn can start.
+    if (!opts.fromReplay && this.isBusy(id)) {
+      const { globalSaved, globalError } = globalHalf(s.info);
+      if (!this.#store.setPendingModel(id, modelId)) throw new Error(`no such session: ${id}`);
+      s.info.pendingModelId = modelId;
+      if (scope === "global") bumpModelUsage(`${s.info.backend}|${modelId}`);
+      this.#updateSession(s);
+      this.#emitSessions();
+      return { ...s.info, modelSwitch: { scope, modelId, applied: false, pending: true, globalSaved, globalError } };
     }
     // issue #132: a new session has two legitimate writers in its first second (this startup
     // sequence and the page's start-dialog replay), and the agent fences both with the same
@@ -6352,32 +6483,49 @@ export class SessionManager {
     // 显示（并且把）切换前的那个 id 当中文默认值。活会话手里有完整清单，顺手把两份都刷新。
     // 以**活会话**为准：agent 可能在回复里规范化了 id（或表示"没变"），那时缓存的默认值必须跟它走，
     // 否则对话框显示的、重放的，都是槽位没在跑的那个 id（MINOR 4）。
-    this.#store.recordHandshakeModels(s.info.backend, {
-      currentModelId: s.info.models?.currentModelId ?? modelId,
-      available: (s.info.models?.availableModels ?? []).map((m) => m.modelId).filter(Boolean),
-      ...modelNameMaps(s.info.models?.availableModels),
-    });
+    // #176: ONLY a global pick may touch this cache — a session-only pick must not leak into the
+    // next new session through it. A replay also stays clear of it (its pick was handled already).
+    if (scope === "global" && !opts.fromReplay) {
+      this.#store.recordHandshakeModels(s.info.backend, {
+        currentModelId: s.info.models?.currentModelId ?? modelId,
+        available: (s.info.models?.availableModels ?? []).map((m) => m.modelId).filter(Boolean),
+        ...modelNameMaps(s.info.models?.availableModels),
+      });
+    }
     if (s.info.pendingModelId) s.info.pendingModelId = null;
     this.#store.setPendingModel(id, null);
     // #62-1: 只有 agent **接受**过的切换才计数 —— 被拒的条目永不加分，于是"广告了但实际不可用"
     // 的模型会自己沉到列表底部，不需要任何端点探活。
     // 重放（新建会话时把对话框里的选择下发）不是操作者的切换动作：既不该改写全局默认，也不该给
     // 「常用模型」加分，否则排序量的是"起了多少会话"，不是"选了哪个模型"（#72 review MINOR 6）。
-    if (!opts.fromReplay) bumpModelUsage(`${s.info.backend}|${modelId}`);
-    // #62-3：选定即成为 agent 的全局默认（设置里可关）。同样只在这一行之后 —— 被拒的模型不落盘。
-    // **重放不算**：冷槽上留下的意图可能被一次无人值守的 completion 唤醒带上（resume <-
-    // `this.resume(e.origin)`），那时代码里没有"操作者在选模型"这件事，不该改全局配置。
-    // #125: `remember` 是 CLI 显式要求的网页点选语义（写进模型记忆 / agent 配置）。不传时仍按全局
-    // 开关走，网页与其它既有调用方的行为一个字都没变。
-    const writeBack = opts.remember === true || (opts.remember === undefined && agentSettings().modelWriteBack);
-    if (!opts.fromReplay && writeBack) this.#writeBackModelDefault(s.info, modelId);
+    // #176: a session-only pick does not feed the cross-session heat counter either — that counter
+    // is a recent-selection channel the picker sorts by.
+    if (!opts.fromReplay && scope === "global") bumpModelUsage(`${s.info.backend}|${modelId}`);
+    // #62-3 / #176: a global pick also becomes the profile default (one atomic write, refusal
+    // reported without undoing the session switch). A replay never writes: the cold intent may be
+    // honoured by an unattended completion wake, where no operator picked anything.
+    const { globalSaved, globalError } = globalHalf(s.info);
     // #112: a manual switch to a model that has a remembered window applies it right away, so the
     // usage row follows the model (each model keeps its own value). Replay is excluded — create()
     // applies the remembered window once, after the pending-model replay settles.
     if (!opts.fromReplay) await this.#applyRememberedContext(s);
+    s.info.modelSwitch = { scope, modelId, applied: true, pending: false, globalSaved, globalError };
     this.#updateSession(s);
     this.#emitSessions();
     return s.info;
+  }
+
+  /** #176: keep the cached handshake in step with a global pick made on a slot that has no live
+   *  agent (cold pick, `model default`). Only the current id moves; the list keeps its shape. */
+  #rememberGlobalChoice(backend: string, modelId: string): void {
+    const hs = this.#store.getBackend(backend)?.handshake?.models;
+    if (!hs) return;
+    this.#store.recordHandshakeModels(backend, {
+      currentModelId: modelId,
+      available: hs.available ?? [],
+      ...(hs.names ? { names: hs.names } : {}),
+      ...(hs.descriptions ? { descriptions: hs.descriptions } : {}),
+    });
   }
 
   /** Declare (or clear) the context window the gauge measures against. ACP has no
@@ -6439,7 +6587,9 @@ export class SessionManager {
     return {
       ...this.#infoFromRow(r),
       // the one difference from the list path: the model's own window, which the resume card prints
-      modelContextLimit: this.#store.getModelLimit(((r.models ?? null) as SessionInfo["models"])?.currentModelId ?? null),
+      modelContextLimit: this.#store.getModelLimit(
+        sanitizeModelState((r.models ?? null) as SessionInfo["models"])?.currentModelId ?? null,
+      ),
     };
   }
 
@@ -6947,7 +7097,10 @@ function readModels(res: unknown): SessionInfo["models"] {
     })
     .filter((o) => o.modelId);
   if (!availableModels.length) return null;
-  return { currentModelId: m.currentModelId == null ? null : String(m.currentModelId), availableModels };
+  return sanitizeModelState({
+    currentModelId: m.currentModelId == null ? null : String(m.currentModelId),
+    availableModels,
+  });
 }
 
 /** Rows written before commands carried descriptions hold plain strings — normalize,

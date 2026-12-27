@@ -19,6 +19,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { BACKENDS, buildSpawnEnv, expandHome, DEFAULT_NATIVE_PLAN_SOURCE, type BackendSpec, type NativePlanSource } from "./backends.js";
+import { sanitizeModelState } from "../model-default.js";
 
 const run = promisify(execFile);
 
@@ -639,14 +640,14 @@ export function handshakeFrom(
     .map((m) => ({ id: m.modelId ?? m.id ?? "", name: m.name ?? null, description: m.description ?? null }))
     .filter((m) => m.id);
   const models = s.models
-    ? {
+    ? sanitizeModelState({
         currentModelId: s.models.currentModelId ?? null,
         available: modelRows.map((m) => m.id),
         names: Object.fromEntries(modelRows.map((m) => [m.id, m.name || m.id])),
         descriptions: Object.fromEntries(
           modelRows.filter((m) => m.description).map((m) => [m.id, m.description as string]),
         ),
-      }
+      })
     : null;
   return {
     at: now,

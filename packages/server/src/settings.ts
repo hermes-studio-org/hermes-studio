@@ -347,9 +347,6 @@ export interface AgentSettings {
    *  (`context`/`messages`/`plan`) is NOT gated: it cannot change anything, and it is what the
    *  工作播报 observer runs on. */
   cockpitSend: boolean;
-  /** #62-3：选定模型后回写 agent 自己的配置文件（`model.default`）。默认开 —— 一人一环境里
-   *  "我最近选的模型就是我想要的默认"是正确语义；留这个开关只是为了能关掉别动别人的配置。 */
-  modelWriteBack: boolean;
   /** Let a finished background process wake the agent with its own result (issue #22). ON by default:
    *  this is what the CLI and the gateway already do, and the failure it prevents is the silent one —
    *  a session that looks finished while a build is still running, whose result nobody ever reads. */
@@ -371,7 +368,7 @@ export interface AgentSettings {
 }
 
 export const AGENT_DEFAULT: AgentSettings = {
-  idleKillMin: 5, warmSlots: 5, warmTtlHours: 24, cockpitSend: true, completionWake: true, modelWriteBack: true,
+  idleKillMin: 5, warmSlots: 5, warmTtlHours: 24, cockpitSend: true, completionWake: true,
   showSilentBackground: false, recallItemChars: 400, recallTotalChars: 12000,
 };
 
@@ -798,7 +795,6 @@ function pickAgent(raw: unknown): AgentSettings {
     take("recallItemChars", AGENT_RECALL_ITEM_RANGE);
     take("recallTotalChars", AGENT_RECALL_TOTAL_RANGE);
     if (typeof r.cockpitSend === "boolean") out.cockpitSend = r.cockpitSend;
-    if (typeof r.modelWriteBack === "boolean") out.modelWriteBack = r.modelWriteBack;
     if (typeof r.completionWake === "boolean") out.completionWake = r.completionWake;
     if (typeof r.showSilentBackground === "boolean") out.showSilentBackground = r.showSilentBackground;
   }
@@ -1224,10 +1220,6 @@ export function saveAgent(patch: Record<string, unknown>): Settings {
   if ("cockpitSend" in patch) {
     if (typeof patch.cockpitSend !== "boolean") throw new Error("invalid cockpitSend: expected true or false");
     a.cockpitSend = patch.cockpitSend;
-  }
-  if ("modelWriteBack" in patch) {
-    if (typeof patch.modelWriteBack !== "boolean") throw new Error("invalid modelWriteBack: expected true or false");
-    a.modelWriteBack = patch.modelWriteBack;
   }
   if ("completionWake" in patch) {
     if (typeof patch.completionWake !== "boolean") throw new Error("invalid completionWake: expected true or false");

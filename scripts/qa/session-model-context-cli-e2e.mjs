@@ -48,21 +48,28 @@ console.log("== Issue #125 — session model / context CLI E2E ==");
 console.log(`base=${BASE} data=${DATA}`);
 
 let log = "";
-const server = spawn(TSX, [SERVER], {
-  detached: true,
-  cwd: ROOT,
-  env: {
-    ...process.env, NODE_ENV: "development", HOME, HERMES_HOME: HOME,
-    HERMES_STUDIO_PORT: String(PORT), HERMES_STUDIO_DATA: DATA,
-    MOCK_SLOW_MS: "20",
-  },
-  stdio: ["ignore", "pipe", "pipe"],
-});
-server.stdout.on("data", (d) => { log += String(d); });
-server.stderr.on("data", (d) => { log += String(d); });
+const procs = [];
+const spawnServer = () => {
+  const p = spawn(TSX, [SERVER], {
+    detached: true,
+    cwd: ROOT,
+    env: {
+      ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/COCKPIT|HERMES_SESSION|STUDIO_SESSION/.test(k))),
+      NODE_ENV: "development", HOME, HERMES_HOME: HOME,
+      HERMES_STUDIO_PORT: String(PORT), HERMES_STUDIO_DATA: DATA,
+      MOCK_SLOW_MS: "20",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  p.stdout.on("data", (d) => { log += String(d); });
+  p.stderr.on("data", (d) => { log += String(d); });
+  procs.push(p);
+  return p;
+};
+const server = spawnServer();
 
 const shutdown = () => {
-  try { process.kill(-server.pid, "SIGKILL"); } catch { /* already gone */ }
+  for (const p of procs) { try { process.kill(-p.pid, "SIGKILL"); } catch { /* already gone */ } }
 };
 process.on("exit", shutdown);
 
@@ -218,27 +225,45 @@ check("raw REST caller also gets bad_budget (server-side guard)",
   rawBad.status === 400 && rawBad.body?.error === "bad_budget", JSON.stringify(rawBad.body));
 check("the refused budget did not change the session", ok(["session", "context-window", ID]).context_limit === null);
 
-// --- busy => target_busy, no queue ---------------------------------------------
-console.log("\n[busy => target_busy]");
+// --- #176: busy => queued (pending), applied at the turn boundary --------------------------
+console.log("\n[#176 busy => pending, applied next turn]");
 ok(["session", "context-window", ID, "--256k"]);
 const beforeBusy = ok(["session", "model", ID]);
 check("pre-busy baseline is mock:vision / 262144",
   beforeBusy.model === "mock:vision" && beforeBusy.context_budget === 262144, JSON.stringify(beforeBusy));
-await api(`/api/sessions/${ID}/prompt`, { method: "POST", body: JSON.stringify({ text: "[slow] 我在忙" }) });
-await sleep(1400);
-const busyErr = cli(["session", "model", ID, "mock:fast"]).json?.error;
-check("model switch on a busy session => target_busy", busyErr?.code === "target_busy");
-check("busy hint never suggests a nonexistent --interrupt flag", !/--interrupt/.test(JSON.stringify(busyErr ?? {})), JSON.stringify(busyErr));
-check("context write on a busy session => target_busy", codeOf(["session", "context-window", ID, "--1m"]) === "target_busy");
+// `[hold:<ms>]` is a silent in-flight turn we control: the switch below MUST NOT interrupt it.
+await api(`/api/sessions/${ID}/prompt`, { method: "POST", body: JSON.stringify({ text: "[hold:2600] 我在忙" }) });
+await sleep(900);
+const busyPick = cli(["session", "model", ID, "mock:fast"]);
+check("model switch on a busy session is accepted, NOT target_busy",
+  busyPick.json?.success === true && busyPick.json?.error?.code !== "target_busy",
+  JSON.stringify(busyPick.json?.error ?? busyPick.json?.data));
+check("…reports pending (applied=false, pending=true) and session scope",
+  busyPick.json?.data?.model_switch?.pending === true && busyPick.json?.data?.model_switch?.applied === false
+    && busyPick.json?.data?.model_switch?.scope === "session",
+  JSON.stringify(busyPick.json?.data?.model_switch));
+check("…and the pending model is reported distinctly from the current model",
+  busyPick.json?.data?.pending_model === "mock:fast" && busyPick.json?.data?.model === "mock:vision",
+  JSON.stringify({ model: busyPick.json?.data?.model, pending_model: busyPick.json?.data?.pending_model }));
+check("context write on a busy session is still target_busy",
+  codeOf(["session", "context-window", ID, "--1m"]) === "target_busy");
 const during = ok(["session", "model", ID]);
-check("nothing changed while busy", during.model === "mock:vision" && during.context_budget === 262144, JSON.stringify(during));
-// Explicitly settle the turn, then confirm no deferred write fired: that is the "no new queue" proof.
-ok(["session", "stop", ID]);
-await sleep(700);
-const after = ok(["session", "model", ID]);
-check("no queued write fires after the turn ends", after.model === "mock:vision" && after.context_budget === 262144,
-  JSON.stringify(after));
-check("idle session accepts a write again", ok(["session", "model", ID, "mock:fast"]).model === "mock:fast");
+check("while the turn runs nothing changed yet: current mock:vision, pending mock:fast",
+  during.model === "mock:vision" && during.pending_model === "mock:fast" && during.context_budget === 262144,
+  JSON.stringify(during));
+// Let the turn finish on its own (do NOT stop it): the queued switch must land exactly once.
+let after = during;
+for (let i = 0; i < 60; i++) {
+  await sleep(200);
+  after = ok(["session", "model", ID]);
+  if (after.model === "mock:fast") break;
+}
+check("the queued switch applies when the turn ends (no interrupt was sent)",
+  after.model === "mock:fast" && (after.pending_model ?? null) === null, JSON.stringify(after));
+const stable = ok(["session", "model", ID]);
+check("…and is replayed exactly once (stable on re-read)", stable.model === "mock:fast" && (stable.pending_model ?? null) === null,
+  JSON.stringify(stable));
+check("idle session accepts a write again", ok(["session", "model", ID, "mock:vision"]).model === "mock:vision");
 
 // --- existing verbs unchanged --------------------------------------------------
 console.log("\n[no regression]");
@@ -319,6 +344,52 @@ check("a plain pick does NOT rewrite the agent config", fs.readFileSync(cfg, "ut
 ok(["session", "model", ID, "mock:vision", "--remember"]);
 check("--remember writes the pick to the model default (web picker semantics)",
   fs.readFileSync(cfg, "utf8").includes("mock:vision"), fs.readFileSync(cfg, "utf8").trim());
+
+// --- #176: `model default` — session-less read/write, profile isolation (acceptance 4) --------
+console.log("\n[model default — session-less]");
+const mdGet = ok(["model", "default", "--backend", "hermes"]);
+check("model default reads the profile default with no session", mdGet.model === "mock:vision", JSON.stringify(mdGet));
+const mdSet = ok(["model", "default", "mock:deep", "--backend", "hermes"]);
+check("model default <id> sets the profile default", mdSet.ok === true && mdSet.model === "mock:deep", JSON.stringify(mdSet));
+check("…and the config file reflects it", fs.readFileSync(cfg, "utf8").includes("mock:deep"), fs.readFileSync(cfg, "utf8").trim());
+const profFile = path.join(HOME, "profiles", "qa1", "config.yaml");
+// A profile is its own config tree; it must already exist — creating profiles is not this verb's job.
+fs.mkdirSync(path.dirname(profFile), { recursive: true });
+fs.writeFileSync(profFile, "model:\n  default: mock:fast\n");
+const mdProf = cli(["model", "default", "mock:vision", "--backend", "hermes", "--profile", "qa1"]);
+check("--profile writes that profile's own config file",
+  mdProf.json?.success === true && String(mdProf.json?.data?.file ?? "").endsWith(profFile), JSON.stringify(mdProf.json?.error ?? mdProf.json?.data));
+check("profile config exists and holds the pick", fs.existsSync(profFile) && fs.readFileSync(profFile, "utf8").includes("mock:vision"));
+check("root config untouched by the profile write",
+  fs.readFileSync(cfg, "utf8").includes("mock:deep") && !fs.readFileSync(cfg, "utf8").includes("mock:vision"), fs.readFileSync(cfg, "utf8").trim());
+const profGet = ok(["model", "default", "--backend", "hermes", "--profile", "qa1"]);
+check("profile default reads back separately (mock:vision)", profGet.model === "mock:vision", JSON.stringify(profGet));
+check("root default still mock:deep after the profile write",
+  ok(["model", "default", "--backend", "hermes"]).model === "mock:deep");
+const refused = cli(["model", "default", "custom:gone:x", "--backend", "hermes"]);
+check("an impossible default is refused with model_default_refused",
+  refused.json?.success === false && refused.json?.error?.code === "model_default_refused", JSON.stringify(refused.json?.error ?? refused.json?.data));
+check("…and the previous default is kept",
+  fs.readFileSync(cfg, "utf8").includes("mock:deep") && ok(["model", "default", "--backend", "hermes"]).model === "mock:deep");
+check("profile default was not touched by the refused root write",
+  ok(["model", "default", "--backend", "hermes", "--profile", "qa1"]).model === "mock:vision");
+
+// --- #177: a consistent cross-provider default survives a restart (acceptance 3) -------------
+console.log("\n[restart persistence]");
+shutdown();
+for (let i = 0; i < 60; i++) { try { await fetch(`${BASE}/healthz`); } catch { break; } await sleep(150); }
+spawnServer();
+let boot2 = false;
+for (let i = 0; i < 240; i++) {
+  try { if ((await fetch(`${BASE}/healthz`)).ok) { boot2 = true; break; } } catch { /* booting */ }
+  await sleep(250);
+}
+check("server came back on the same data/home", boot2);
+const afterRestart = cli(["model", "default", "--backend", "hermes"]);
+check("profile default survives a restart (read back via CLI)",
+  afterRestart.json?.success === true && afterRestart.json?.data?.model === "mock:deep", JSON.stringify(afterRestart.json?.error ?? afterRestart.json?.data));
+const profAfter = cli(["model", "default", "--backend", "hermes", "--profile", "qa1"]);
+check("profile default (qa1) survives a restart too", profAfter.json?.data?.model === "mock:vision", JSON.stringify(profAfter.json?.error ?? profAfter.json?.data));
 
 console.log(`\n== RESULT: ${pass} passed, ${fail} failed ==`);
 shutdown();

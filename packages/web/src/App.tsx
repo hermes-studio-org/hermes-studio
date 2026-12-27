@@ -3,6 +3,8 @@ import { createPortal } from "react-dom";
 import { useDismiss, useEscape, usePopoverFit } from "./useDismiss";
 import { UsageToolsPanel } from "./UsageToolsPanel";
 import { ModelList } from "./ModelList";
+import { Toast, useToast } from "./Toast";
+import type { ModelSwitchScope } from "../../shared/src/index";
 import { modelProvider, shortModelName, startModelValue } from "./modelNames";
 import { noteModelUse, useModelUsage } from "./modelUsage";
 import { useAccountUsage } from "./accountUsage";
@@ -5831,6 +5833,18 @@ function Composer({ v, call, onCloseCall }: { v: SessionView; call: boolean; onC
   const [pop, setPop] = useState<"effort" | "model" | null>(null);
   // #175: fetched only when the model picker is open; failures stay silent.
   const accountUsage = useAccountUsage(v.info.backend, pop === "model");
+  // #176: the profile's persisted default model — the picker's "Default" badge needs it, and it
+  // is read session-less (same endpoint the settings Agent card uses).
+  const [profileDefault, setProfileDefault] = useState<string | null>(null);
+  const { toast: modelToast, show: showToast } = useToast();
+  useEffect(() => {
+    if (pop !== "model") return;
+    let live = true;
+    void cockpit.modelDefault(v.info.backend)
+      .then((d) => { if (live) setProfileDefault(d?.model ?? null); })
+      .catch(() => { /* badge simply stays hidden */ });
+    return () => { live = false; };
+  }, [pop, v.info.backend, v.info.id]);
 
   // Grow with the content on EVERY value change — not only on keystrokes: dictation, the slash
   // palette and a restored draft all set `text` programmatically, and a box frozen at 42px is
@@ -6339,6 +6353,10 @@ function Composer({ v, call, onCloseCall }: { v: SessionView; call: boolean; onC
   const modelCfg = pickConfigOption(v.info.configOptions, "model");
   const models = v.info.models?.availableModels ?? [];
   const currentModel = v.info.models?.currentModelId ?? "";
+  const pendingModel = v.info.pendingModelId ?? null;
+  const pendingModelName = pendingModel
+    ? shortModelName(models.find((m) => m.modelId === pendingModel)?.name ?? "", pendingModel)
+    : "";
   const modelFullName = models.find((m) => m.modelId === currentModel)?.name
     ?? modelCfg?.options?.find((o) => String(o.value) === String(modelCfg.currentValue ?? ""))?.name
     ?? currentModel;
@@ -6375,6 +6393,7 @@ function Composer({ v, call, onCloseCall }: { v: SessionView; call: boolean; onC
       <BackgroundRow v={v} />
       <PlanBar v={v} />
       <UsageRow v={v} />
+      <Toast toast={modelToast} />
       <div className="composer-inner" ref={composerRef}>
         {paletteOpen && (
           <div className="slash-palette" role="listbox" aria-label="slash commands">
@@ -6840,9 +6859,11 @@ function Composer({ v, call, onCloseCall }: { v: SessionView; call: boolean; onC
             {(models.length > 0 || modelCfg) ? (
               <ToolbarSelect
                 label="model"
-                title={`model — currently ${modelName || "unknown"}`}
+                title={pendingModel
+                  ? `model — currently ${modelName || "unknown"} · switch to ${pendingModelName} pending (takes effect next turn)`
+                  : `model — currently ${modelName || "unknown"}`}
                 icon={<IconChip size={15} />}
-                value={switching ? `${modelName} …` : modelName}
+                value={switching ? `${modelName} …` : (pendingModel ? `${modelName} → ${pendingModelName} · next turn` : modelName)}
                 testId="tb-model"
                 open={pop === "model"}
                 onToggle={() => { setSettingsOpen(false); setPop((p) => (p === "model" ? null : "model")); }}
@@ -6851,22 +6872,43 @@ function Composer({ v, call, onCloseCall }: { v: SessionView; call: boolean; onC
                   <ModelList
                     models={models}
                     current={currentModel}
+                    defaultModel={profileDefault}
                     usage={modelHeat}
                     accountUsage={accountUsage}
-                    pending={v.info.pendingModelId ?? null}
+                    pending={pendingModel}
                     bad={modelBad}
                     err={modelErr}
-                    onPick={(modelId) => {
-                      if (modelId === currentModel) { setPop(null); return; }
+                    onPick={(modelId, scope) => {
+                      if (modelId === currentModel && !pendingModel) { setPop(null); return; }
+                      const display = shortModelName(models.find((m) => m.modelId === modelId)?.name ?? "", modelId);
                       setSwitching(true);
                       setModelErr(null);
                       // Not closed up front: a refusal has to be read where the pick was made,
                       // with the list still in front of the operator.
-                      void cockpit.setModel(v.info.id, modelId)
+                      void cockpit.setModel(v.info.id, modelId, scope)
                         .then((info) => {
                           // 冷槽上点选只是"记了个意图"：server 走 pending 分支、不计分，
                           // 前端若在这里 +1，就会让一个 agent 从没接受过的模型排到组首。
                           if (info?.models?.currentModelId === modelId) noteModelUse(v.info.backend, modelId);
+                          // #176: the toast names the model and the ACTUAL scope, and keeps the
+                          // three outcomes apart — applied, pending (next turn), partial failure.
+                          const r = info?.modelSwitch ?? null;
+                          const appliedScope: ModelSwitchScope = r?.scope ?? scope;
+                          if (r?.pending) {
+                            if (appliedScope === "global" && r.globalSaved === false) {
+                              showToast(`${display} will take effect next turn, but saving the profile default failed: ${r.globalError ?? "unknown error"}.`, "warn");
+                            } else if (appliedScope === "global") {
+                              showToast(`${display} will take effect next turn; saved as the profile default.`, "pending");
+                            } else {
+                              showToast(`${display} will take effect next turn (this session only).`, "pending");
+                            }
+                          } else if (appliedScope === "global" && r?.globalSaved === false) {
+                            showToast(`Switched this session to ${display}, but saving the profile default failed: ${r.globalError ?? "unknown error"}.`, "warn");
+                          } else if (appliedScope === "global") {
+                            showToast(`Now using ${display} — also set as the profile default.`, "ok");
+                          } else {
+                            showToast(`Now using ${display} for this session only.`, "ok");
+                          }
                           setPop(null); setModelErr(null); setAttachErr("");
                         })
                         .catch((e) => {
@@ -6874,6 +6916,7 @@ function Composer({ v, call, onCloseCall }: { v: SessionView; call: boolean; onC
                           setModelErr({ id: modelId, text });
                           setModelBad((prev) => ({ ...prev, [modelId]: text }));
                           setAttachErr(`model switch failed: ${text}`);
+                          showToast(`Could not switch to ${display}: ${text}`, "err");
                         })
                         .finally(() => setSwitching(false));
                     }}
@@ -7432,6 +7475,9 @@ function StartPage({ cwd: initialCwd, onClose, onSubmit, showAttachments = true,
                       current={modelValue}
                       usage={startModelHeat}
                       accountUsage={accountUsage}
+                      // #176: the start dialog has no session to scope to — the scope menu only
+                      // makes sense in a chat (the new session simply starts on this pick).
+                      scopeMenu={false}
                       onPick={(id) => { setPickModel(id); setPop(null); }}
                     />
                   </ToolbarSelect>

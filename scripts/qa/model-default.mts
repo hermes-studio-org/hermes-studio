@@ -11,7 +11,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { BACKENDS, buildSpawnEnv } from "../../packages/server/src/acp/backends.js";
 import {
-  namedEndpoints, providerFromDescription, splitChoiceId, writeModelDefault,
+  isPhantomModelId, namedEndpoints, providerFromDescription, readModelDefault, sanitizeModelState,
+  splitChoiceId, writeModelDefault,
 } from "../../packages/server/src/model-default.js";
 import { parse as parseYaml } from "yaml";
 
@@ -479,6 +480,105 @@ providers:
   const tuning = namedEndpoints(parseYaml("providers:\n  deepseek:\n    context_length: 64000\n"));
   check("…and registers no entry for a block that declares no endpoint",
     tuning.byKey.size === 0 && tuning.byAlias.size === 0, JSON.stringify([...tuning.byKey.keys()]));
+}
+
+// ---- 25. #177：内置 provider（含 openai-codex）必须被认出来，而不是当冒号模型名整串写下去
+{
+  const endpoints = namedEndpoints(parseYaml(`providers:
+  lab:
+    api_url: http://127.0.0.1:9000/v1
+`));
+  const shape = (id: string, hint: string | null) => splitChoiceId(id, hint, endpoints);
+  check("openai-codex:<model> splits even with no description hint",
+    JSON.stringify(shape("openai-codex:gpt-6.3-astra", null)) ===
+      JSON.stringify({ model: "gpt-6.3-astra", provider: "openai-codex" }),
+    JSON.stringify(shape("openai-codex:gpt-6.3-astra", null)));
+  check("an alias of a built-in provider is normalised (chatgpt → openai-codex)",
+    JSON.stringify(shape("chatgpt:gpt-6.3-astra", null)) ===
+      JSON.stringify({ model: "gpt-6.3-astra", provider: "openai-codex" }),
+    JSON.stringify(shape("chatgpt:gpt-6.3-astra", null)));
+  check("another built-in provider splits too (deepseek)",
+    JSON.stringify(shape("deepseek:deepseek-flash", null)) ===
+      JSON.stringify({ model: "deepseek-flash", provider: "deepseek" }));
+  check("a local entry with the same display name does not capture a built-in pick",
+    JSON.stringify(shape("openai-codex:gpt-6.3-astra", "chatgpt")) ===
+      JSON.stringify({ model: "gpt-6.3-astra", provider: "openai-codex" }));
+  check("a colon-bearing model name is STILL not split",
+    JSON.stringify(shape("anthropic/claude-3.5-sonnet:beta", null)) ===
+      JSON.stringify({ model: "anthropic/claude-3.5-sonnet:beta", provider: null }));
+}
+
+// ---- 26. #177：跨 provider 的全局写必须自洽（不再出现 qualified default + 旧 provider）
+{
+  const body = `model:
+  default: DeepSeek-Flash
+  provider: custom:lab
+  base_url: http://127.0.0.1:9000/v1
+  api_mode: chat_completions
+providers:
+  lab:
+    api_url: http://127.0.0.1:9000/v1
+`;
+  const { home, file } = mkHome(body);
+  const r = writeModelDefault("hermes", home, "openai-codex:gpt-6.3-astra");
+  const block = modelBlock(readFileSync(file, "utf8"));
+  check("picking a Codex row over a custom provider writes a consistent block",
+    r.ok && block.default === "gpt-6.3-astra" && block.provider === "openai-codex",
+    `${r.reason ?? ""} ${JSON.stringify(block)}`);
+  check("…and drops the custom endpoint keys", noEndpoint(readFileSync(file, "utf8")),
+    JSON.stringify(block));
+  const after = readModelDefault("hermes", home, null);
+  check("readModelDefault reports the consistent pair back",
+    after.ok && after.model === "gpt-6.3-astra" && after.provider === "openai-codex",
+    JSON.stringify(after));
+}
+
+// ---- 27. #177：写不成时保留旧值并给出原因（拒绝 = 文件字节不变，旧默认可读回）
+{
+  const body = `model:
+  default: good-model
+  provider: old-provider
+agent:
+  idleKillMin: 5
+`;
+  const { home, file } = mkHome(body);
+  const r = writeModelDefault("hermes", home, "custom:missing-entry:x");
+  check("an impossible global write is refused with a reason", !r.ok && Boolean(r.reason), r.reason ?? "");
+  check("…the config file is byte-identical", readFileSync(file, "utf8") === body);
+  const after = readModelDefault("hermes", home, null);
+  check("…and the previous valid default is still what reads back",
+    after.ok && after.model === "good-model" && after.provider === "old-provider",
+    JSON.stringify(after));
+}
+
+// ---- 28. #177：幻影行与 sanitizeModelState（picker 不再长 custom:<entry>:<known-provider>:<model>）
+{
+  check("isPhantomModelId flags custom:<entry>:<known-provider>:<model>",
+    isPhantomModelId("custom:lab:openai-codex:gpt-6.3-astra") && isPhantomModelId("custom:sidecar:chatgpt:gpt-6"));
+  check("…and leaves real ids alone",
+    !isPhantomModelId("custom:lab:Fast") && !isPhantomModelId("openai-codex:gpt-6.3-astra")
+      && !isPhantomModelId("mock:fast"));
+  const clean = sanitizeModelState({
+    currentModelId: "custom:lab:chatgpt:gpt-6.3-astra",
+    availableModels: [
+      { modelId: "openai-codex:gpt-6.3-astra" },
+      { modelId: "custom:lab:openai-codex:gpt-6.3-astra" },
+      { modelId: "custom:lab:Fast" },
+      { modelId: "custom:lab:Fast" },
+    ],
+    names: { "custom:lab:openai-codex:gpt-6.3-astra": "phantom", "custom:lab:Fast": "Fast" },
+  });
+  check("sanitizeModelState drops phantom rows and dedupes",
+    clean?.availableModels?.length === 2
+      && !clean.availableModels.some((m) => m.modelId === "custom:lab:openai-codex:gpt-6.3-astra"),
+    JSON.stringify(clean?.availableModels));
+  check("…collapses a phantom current id onto its canonical provider:model",
+    clean?.currentModelId === "openai-codex:gpt-6.3-astra", String(clean?.currentModelId));
+  check("…and strips phantom entries from the name map",
+    Boolean(clean?.names) && !("custom:lab:openai-codex:gpt-6.3-astra" in (clean?.names ?? {}))
+      && clean?.names?.["custom:lab:Fast"] === "Fast",
+    JSON.stringify(clean?.names));
+  check("sanitizeModelState(null) stays null", sanitizeModelState(null) === null);
 }
 
 console.log(`\n${pass} passed / ${fail} failed`);

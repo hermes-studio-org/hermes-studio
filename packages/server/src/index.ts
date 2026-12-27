@@ -1952,6 +1952,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // 网页继续走 WS 与浏览器 REST；这两条 cockpit 路由只做「鉴权 + 投影 + 稳定错误码」，真正改状态
       // 仍然只有 mgr.setModel / mgr.setContextLimit 两个方法。绝不在这里另起状态机。
       const MODEL_ROUTE = "/api/cockpit/session-model";
+      const MODEL_DEFAULT_ROUTE = "/api/cockpit/model-default";
       const CONTEXT_ROUTE = "/api/cockpit/session-context";
       /** The ONLY budgets the web picker offers (issue #125). No "nearest tier" fallback: a caller
        *  that asked for 400k and got 512k would happily believe the wrong number was applied. */
@@ -1964,7 +1965,56 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       /** Both routes read the SAME projection the web panel renders, and both answer the same envelope. */
       const modelContextAnswer = (id: string, info: SessionInfo) => send(res, 200, {
         schema_version: COCKPIT_SCHEMA_VERSION, id, ...modelContextOf(info),
+        // #176: the receipt of THIS switch (scope / applied / pending / globalSaved / globalError) so
+        // the CLI can report "pending until the next turn" or a failed profile save honestly.
+        ...(info.modelSwitch ? { model_switch: info.modelSwitch } : {}),
       });
+      /** #176: which backend row a session-less default query/set targets: the explicit `backend`
+       *  when given (must exist), otherwise the first hermes row — the same fallback the cron and
+       *  account-usage routes use. */
+      const modelDefaultBackendOf = (raw: unknown): string | null => {
+        const want = typeof raw === "string" ? raw.trim() : "";
+        if (want) return (store.getBackend(want) ? want : null);
+        return store.listBackends().find((r) => r.kind === "hermes")?.id ?? null;
+      };
+      if (url.pathname === MODEL_DEFAULT_ROUTE) {
+        if (req.method === "GET") {
+          const backend = modelDefaultBackendOf(url.searchParams.get("backend"));
+          if (!backend) return send(res, 400, { error: COCKPIT_ERRORS.badRequest, message: `unknown backend: ${url.searchParams.get("backend") ?? ""}` });
+          const profile = url.searchParams.has("profile") ? (url.searchParams.get("profile") ?? "") : undefined;
+          try {
+            const d = mgr.modelDefaultOf(backend, profile === undefined ? {} : { profile });
+            return send(res, 200, { schema_version: COCKPIT_SCHEMA_VERSION, ...d });
+          } catch (e) {
+            return send(res, 400, { error: COCKPIT_ERRORS.badRequest, message: describeAcpError(e) });
+          }
+        }
+        if (req.method === "POST") {
+          const body = await readJson(req).catch(() => null);
+          if (!body) return send(res, 400, { error: COCKPIT_ERRORS.badRequest, message: "malformed JSON body" });
+          const modelId = String(body.modelId ?? "").trim();
+          if (!modelId) return send(res, 400, { error: COCKPIT_ERRORS.badRequest, message: "modelId is required" });
+          const backend = modelDefaultBackendOf(body.backend);
+          if (!backend) return send(res, 400, { error: COCKPIT_ERRORS.badRequest, message: `unknown backend: ${String(body.backend ?? "")}` });
+          if (body.profile !== undefined && body.profile !== null && typeof body.profile !== "string") {
+            return send(res, 400, { error: COCKPIT_ERRORS.badRequest, message: "profile must be a string or null" });
+          }
+          try {
+            const r = mgr.setModelDefault(backend, modelId,
+              body.profile === undefined ? {} : { profile: body.profile === null ? "" : String(body.profile) });
+            if (!r.ok) {
+              return send(res, 409, {
+                error: "model_default_refused",
+                message: `profile default not changed (kept ${r.model ?? "unset"}): ${r.reason ?? "refused"}`,
+                schema_version: COCKPIT_SCHEMA_VERSION, ...r,
+              });
+            }
+            return send(res, 200, { schema_version: COCKPIT_SCHEMA_VERSION, ...r });
+          } catch (e) {
+            return send(res, 400, { error: COCKPIT_ERRORS.badRequest, message: describeAcpError(e) });
+          }
+        }
+      }
       if (url.pathname === MODEL_ROUTE && req.method === "GET") {
         const id = url.searchParams.get("id") ?? "";
         if (!rowOf(id)) return refuseScope(id);
@@ -1979,11 +2029,14 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const modelId = String(body.modelId ?? "").trim();
         if (!id || !modelId) return send(res, 400, { error: COCKPIT_ERRORS.badRequest, message: "id and modelId are required" });
         if (!rowOf(id)) return refuseScope(id);
-        // A model switch mid-turn would change the agent underneath a running prompt. Same idle-only
-        // rule as `send`: answer target_busy, never queue the pick for "later".
-        if (mgr.isBusy(id)) return send(res, 409, targetBusyBody(id, false));
+        const scope = body.scope === "global" || body.remember === true ? "global" : "session";
+        if (body.scope !== undefined && body.scope !== "session" && body.scope !== "global") {
+          return send(res, 400, { error: COCKPIT_ERRORS.badRequest, message: `scope must be "session" or "global", got ${JSON.stringify(body.scope)}` });
+        }
+        // #176: a BUSY session no longer answers target_busy — the pick is queued (pending) and
+        // applied at the turn boundary; the answer says so via model_switch / pending_model.
         try {
-          const info = await mgr.setModel(id, modelId, { remember: body.remember === true });
+          const info = await mgr.setModel(id, modelId, { scope });
           return modelContextAnswer(id, info);
         } catch (e) {
           const msg = describeAcpError(e);
@@ -3419,6 +3472,43 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
         throw e;
       }
     }
+    // #176: the profile's persisted default model WITHOUT a session — read and set. The settings
+    // page's Agent card uses this same pair of methods the CLI's `model default` wraps, so the two
+    // surfaces cannot disagree about what "the default" is (or leave a half-written pair behind).
+    if (url.pathname === "/api/model-default" && req.method === "GET") {
+      const want = (url.searchParams.get("backend") ?? "").trim();
+      const backend = want ? (store.getBackend(want) ? want : null)
+        : (store.listBackends().find((r) => r.kind === "hermes")?.id ?? null);
+      if (!backend) return send(res, 400, { error: `unknown backend: ${want}` });
+      try {
+        return send(res, 200, mgr.modelDefaultOf(backend));
+      } catch (e) {
+        return send(res, 400, { error: describeAcpError(e) });
+      }
+    }
+    if (url.pathname === "/api/model-default" && req.method === "POST") {
+      const body = await readJson(req).catch(() => null);
+      if (!body) return send(res, 400, { error: "malformed JSON body" });
+      const modelId = String(body.modelId ?? "").trim();
+      if (!modelId) return send(res, 400, { error: "modelId is required" });
+      const want = String(body.backend ?? "").trim();
+      const backend = want ? (store.getBackend(want) ? want : null)
+        : (store.listBackends().find((r) => r.kind === "hermes")?.id ?? null);
+      if (!backend) return send(res, 400, { error: `unknown backend: ${want}` });
+      try {
+        const r = mgr.setModelDefault(backend, modelId);
+        if (!r.ok) {
+          return send(res, 409, {
+            error: "model_default_refused",
+            message: `profile default not changed (kept ${r.model ?? "unset"}): ${r.reason ?? "refused"}`,
+            ...r,
+          });
+        }
+        return send(res, 200, r);
+      } catch (e) {
+        return send(res, 400, { error: describeAcpError(e) });
+      }
+    }
     if (url.pathname === "/api/settings" && req.method === "GET") {
       return send(res, 200, publicSettings());
     }
@@ -4291,8 +4381,14 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
         const body = await readJson(req);
         const modelId = String(body.modelId ?? "").trim();
         if (!modelId) return send(res, 400, { error: "modelId is required" });
+        // #176: plain web click = switch + set profile default ("global"); the scope menu's
+        // session-only branch sends scope:"session". Busy sessions queue (pending), never 409.
+        if (body.scope !== undefined && body.scope !== "session" && body.scope !== "global") {
+          return send(res, 400, { error: `scope must be "session" or "global", got ${JSON.stringify(body.scope)}` });
+        }
+        const scope = body.scope === "session" ? "session" : "global";
         try {
-          return send(res, 200, await mgr.setModel(id, modelId));
+          return send(res, 200, await mgr.setModel(id, modelId, { scope }));
         } catch (e) {
           const msg = describeAcpError(e);
           // 409: the slot exists but has no live agent to switch (resume first)
@@ -4588,7 +4684,12 @@ wss.on("connection", (ws) => {
           await gate.control(cmd.sessionId, () => mgr.setConfig(cmd.sessionId, cmd.configId, cmd.value));
           break;
         case "set-model":
-          await gate.control(cmd.sessionId, () => mgr.setModel(cmd.sessionId, cmd.modelId, { fromReplay: cmd.fromReplay === true }));
+          await gate.control(cmd.sessionId, () => mgr.setModel(cmd.sessionId, cmd.modelId, {
+            fromReplay: cmd.fromReplay === true,
+            // #176: the picker sends the scope of the action (plain click = global, scope menu's
+            // first item = session); an old client that omits it keeps the #62 global behaviour.
+            scope: cmd.scope === "session" ? "session" : "global",
+          }));
           break;
         case "respond-permission": {
           const applied = mgr.respondPermission(cmd.sessionId, cmd.requestId, cmd.decision, {

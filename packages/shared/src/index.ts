@@ -139,6 +139,23 @@ export function isSessionStage(v: unknown): v is SessionStage {
   return v === "unclassified" || v === "todo" || v === "doing" || v === "done";
 }
 
+/** Which scope a model switch was requested with (#176): only this session, or also the profile
+ *  default persisted to the agent's config. */
+export type ModelSwitchScope = "session" | "global";
+
+/** Receipt for one model switch. Returned alongside SessionInfo; live-only, never persisted. */
+export interface ModelSwitchResult {
+  scope: ModelSwitchScope;
+  modelId: string;
+  /** true = the session is now on this model; false when the switch is pending or failed. */
+  applied: boolean;
+  /** true = the switch is queued for the next turn (running session) or for resume (cold/starting). */
+  pending: boolean;
+  /** null for session-only; true/false for a global request (false = the config write failed). */
+  globalSaved: boolean | null;
+  globalError?: string | null;
+}
+
 export interface SessionInfo {
   id: string; // our own id (browser-facing)
   backend: BackendId;
@@ -192,6 +209,8 @@ export interface SessionInfo {
   /** 冷会话上「下一个模型」（#62-2）：没有 agent 进程可以发 session/set_model，于是把意图存下来，
    *  resume 成功后重放一次并清空。null = 没有待生效的选择。 */
   pendingModelId?: string | null;
+  /** #176: the receipt of the last model switch on this response/row (live-only, not stored). */
+  modelSwitch?: ModelSwitchResult | null;
   /** The window the operator declared for the CURRENT model (remembered per model, the way
    *  hermes-studio stores a context length per provider+model). Precedence for the gauge:
    *  contextLimit (this session) → this → the agent's own usage_update.size. */
@@ -1327,7 +1346,7 @@ export type ClientCommand =
   | { t: "set-config"; sessionId: string; configId: string; value: string | number | boolean }
   /** `fromReplay` = 这条帧是在重放对话框里的选择（新会话建立时那一轮），不是操作者刚点的切换：
    *  写回全局默认与用量计数都只认后者（见 session-manager 的 `#writeBackModelDefault`/`bumpModelUsage`）。 */
-  | { t: "set-model"; sessionId: string; modelId: string; fromReplay?: boolean }
+  | { t: "set-model"; sessionId: string; modelId: string; fromReplay?: boolean; scope?: ModelSwitchScope }
   | {
       t: "respond-permission";
       sessionId: string;

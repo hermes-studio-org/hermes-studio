@@ -75,6 +75,9 @@ Commands (client side — agent verbs use the cockpit identity; OPERATOR ONLY on
   hermes-studio session send <id> <text…>    deliver a message into another session (operator-gated);
                                        add --wake to also start a cold target
   hermes-studio session wake <id>            start a cold session's process (same switch as send)
+  hermes-studio model default [<provider/model|choiceId>] [--backend <id>] [--profile <name>]
+                                   read or set the profile's persisted default model — no session
+                                   involved; atomic write, a refusal keeps the previous default
   hermes-studio capabilities                 the CLI's contract, self-describing
   hermes-studio skill [--path]               the CLI's manual, as shipped in the package
 
@@ -115,7 +118,7 @@ function fail(message) {
 // wrong); `backend` configures a backend row's NEW-session default mode (operator-only, refused for
 // in-session agents); `capabilities` and `skill` sit at the top level because they describe the CLI
 // itself, not a session. `hotwords` is deliberately NOT an alias — it is a brand-new noun with no back-compat.
-const CLIENT_NOUNS = new Set(["session", "backend", "workflow", "voice-hotwords", "capabilities", "skill"]);
+const CLIENT_NOUNS = new Set(["session", "model", "backend", "workflow", "voice-hotwords", "capabilities", "skill"]);
 if (CLIENT_NOUNS.has(process.argv[2])) {
   const child = spawn(process.execPath, [path.join(PKG_ROOT, "bin/cli.mjs"), ...process.argv.slice(2)], {
     stdio: "inherit",
