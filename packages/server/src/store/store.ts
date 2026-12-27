@@ -2454,9 +2454,9 @@ export class Store {
 
   /** Patch just the mutable state of one row. No-op when the id is already gone. */
   patchTurnReply(id: string, fields: Partial<Pick<TurnReplyRow,
-    "phase" | "arm_at" | "duration_ms" | "stop_reason" | "last_activity_at" |
+    "brief" | "origin_title" | "phase" | "arm_at" | "duration_ms" | "stop_reason" | "last_activity_at" |
     "neutral_at" | "delivered_at" | "cancelled_at" | "body" | "body_truncated" | "done_when">>): void {
-    const allowed = ["phase", "arm_at", "duration_ms", "stop_reason", "last_activity_at",
+    const allowed = ["brief", "origin_title", "phase", "arm_at", "duration_ms", "stop_reason", "last_activity_at",
       "neutral_at", "delivered_at", "cancelled_at", "body", "body_truncated", "done_when"] as const;
     const keys = allowed.filter((k) => k in fields);
     if (!keys.length) return;

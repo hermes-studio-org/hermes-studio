@@ -91,6 +91,8 @@
     "call-send-ack": "node scripts/qa/call-send-ack.mjs",
     "call-tail-edit": "node scripts/qa/call-tail-edit.mjs",
     "composer-input": "node scripts/qa/composer-input-sweep.mjs",
+    "composer-busy": "tsx scripts/qa/composer-busy.mts",
+    "composer-busy-dom": "node scripts/qa/composer-busy-dom.mjs",
     "web-notify-sweep": "node scripts/qa/web-notify-sweep.mjs",
     "apk": "bash scripts/build-apk.sh",
     "transcript-fold": "tsx scripts/qa/transcript-fold.mts",

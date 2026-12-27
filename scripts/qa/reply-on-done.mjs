@@ -194,8 +194,9 @@ try {
   check("`--interrupt --reply-on-done` is accepted", interlaced.code === 0 && interlaced.doc?.data?.reply_on_done === true,
     interlaced.stderr || JSON.stringify(interlaced.doc?.data));
   // 0.55.0: --interrupt is an alias of --steer on a steer-capable agent — the running turn is
-  // steered in place (not killed) and the new registration binds to that same turn, so BOTH the
-  // original job and the steered one get their receipt when the turn ends.
+  // steered in place (not killed) and the new registration binds to that same turn. Registration
+  // merge (0.63.4): one origin→target→turn is ONE watch, so the second --reply-on-done updates
+  // the existing registration instead of adding a second row; ONE receipt carries both briefs.
   check("…and the receipt says it steered into the running turn (0.55.0)",
     interlaced.doc?.data?.steered === true, JSON.stringify(interlaced.doc?.data));
   let got = null;
@@ -204,14 +205,14 @@ try {
     const rows = await messages(A.id);
     const fresh = rows.map(textOf).filter((t) => startsWithReply(t) && t.startsWith("【完成回推】")
       && (t.includes("抢话头") || t.includes("先占住")));
-    if (fresh.some((t) => t.includes("抢话头")) && fresh.some((t) => t.includes("先占住"))) {
+    if (fresh.some((t) => t.includes("抢话头") && t.includes("先占住"))) {
       got = fresh[fresh.length - 1]; break;
     }
   }
   await sleep(1500);
   const afterInterrupt = (await messages(A.id)).map(textOf).filter((t) => t.startsWith("【完成回推】"));
-  check("…and both registrations on that turn settle with a receipt (steer no longer kills the original job)",
-    got != null && afterInterrupt.length === preNotices + 2, `notices=${afterInterrupt.length} expected=${preNotices + 2}`);
+  check("…and the merged registration on that turn settles with ONE receipt carrying both briefs",
+    got != null && afterInterrupt.length === preNotices + 1, `notices=${afterInterrupt.length} expected=${preNotices + 1}`);
 
   // ---- 7. 关掉「后台任务完成唤醒」不许把派活回执一起关掉 -------------------------------------
   await api("/api/settings", { method: "PUT", body: JSON.stringify({ agent: { completionWake: false } }) });
