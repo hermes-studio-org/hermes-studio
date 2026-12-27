@@ -64,7 +64,7 @@ version and `+build<N>` say exactly which baseline and which fork build this is.
 `studio/vX.Y.Z/...` format used a fork-build counter that could be mistaken for an upstream
 version, so it is retired. `N` counts fork builds of that upstream baseline; a new upstream release starts again at `build1`. The timestamp in the last segment sorts, so "newest" is a `sort -V`.
 
-**Current integration build: `studio/hermes-1.1.1+build8/merge-20261227-1812`** — the newest tag on the fork,
+**Current integration build: `studio/hermes-1.1.1+build9/merge-20261227-2243`** — the newest tag on the fork,
 built on Hermes `v1.1.1`. It rebases the fork's ACP patches onto upstream v1.1.1 and adds truthful
 compaction lifecycle reporting (#165), native Responses compaction when safe with a local `llm_summary`
 fallback (#168), a self-reported client label on HTTP API steers (#169), background-task snapshots on
@@ -80,6 +80,17 @@ Build 8 adds structured provider account usage to `hermes usage --json`: Codex s
 reset credits from `rate_limit_reset_credits`, and DeepSeek reports its account balance from
 `GET /user/balance`. DeepSeek declares the `explicit` fetch mode, so catalog scans never poll a
 windowless balance or display a pending quota chip; the cockpit reads it on demand.
+
+Build 9 unifies context compaction scheduling behind one policy (`agent/compaction_policy.py`):
+turn start, post-tool, pre-dispatch, a final pre-send check, background summary preparation and
+gateway hygiene all make the same decision. Native Responses compaction is used only when the
+final outbound request enables it and the full input plus a defensible output reserve fits the
+effective window with safety headroom; an unknown output budget is no longer treated as zero.
+When native is unavailable, an asynchronous summary starts while there is room to continue, the
+same history is never compacted twice, and synchronous recovery remains for over-budget requests,
+provider rejection, model changes and forced compaction. Build 9 also decodes provider-prefixed
+profile model defaults (`provider:model`) on the gateway new-session paths, sends the bare model
+id on the wire, and warns when `model.default` and `model.provider` disagree.
 
 This build reports each session's tool inventory (names, descriptions, input schemas and MCP
 server provenance) to the cockpit over ACP at session attach — the gateway's `tools.schema` RPC
