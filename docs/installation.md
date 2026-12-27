@@ -64,7 +64,7 @@ version and `+build<N>` say exactly which baseline and which fork build this is.
 `studio/vX.Y.Z/...` format used a fork-build counter that could be mistaken for an upstream
 version, so it is retired. `N` counts fork builds of that upstream baseline; a new upstream release starts again at `build1`. The timestamp in the last segment sorts, so "newest" is a `sort -V`.
 
-**Current integration build: `studio/hermes-1.1.1+build7/merge-20261227-1529`** — the newest tag on the fork,
+**Current integration build: `studio/hermes-1.1.1+build8/merge-20261227-1812`** — the newest tag on the fork,
 built on Hermes `v1.1.1`. It rebases the fork's ACP patches onto upstream v1.1.1 and adds truthful
 compaction lifecycle reporting (#165), native Responses compaction when safe with a local `llm_summary`
 fallback (#168), a self-reported client label on HTTP API steers (#169), background-task snapshots on
@@ -75,6 +75,11 @@ silent prose/name guessing in older builds.
 This line is for orientation only, not the source of truth: the
 `TAG=$(…)` step below resolves the newest one on every run, so read it there if this sentence
 ever looks stale.
+
+Build 8 adds structured provider account usage to `hermes usage --json`: Codex snapshots carry
+reset credits from `rate_limit_reset_credits`, and DeepSeek reports its account balance from
+`GET /user/balance`. DeepSeek declares the `explicit` fetch mode, so catalog scans never poll a
+windowless balance or display a pending quota chip; the cockpit reads it on demand.
 
 This build reports each session's tool inventory (names, descriptions, input schemas and MCP
 server provenance) to the cockpit over ACP at session attach — the gateway's `tools.schema` RPC

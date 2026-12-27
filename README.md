@@ -58,7 +58,7 @@ cockpit-side failure is diagnosable afterwards), **surface_v1 injection** (dispa
 ACP `api_content` sidecar, keeping the operator's words as the only text in a turn and operator metadata out of durable transcripts), and a **DeepSeek web backend** (search +
 extract on the model key) — come from the fork's integration build instead. That is a five-line install:
 [§ Which Hermes to run](docs/installation.md#which-hermes-to-run) — currently the tag
-`studio/hermes-1.1.1+build7/merge-20261227-1529`, on Hermes `v1.1.1`.
+`studio/hermes-1.1.1+build8/merge-20261227-1812`, on Hermes `v1.1.1`.
 
 This build rebases the fork onto Hermes `v1.1.1` and adds truthful compaction lifecycle reporting
 (#165), native Responses compaction when safe with a local `llm_summary` fallback (#168), a self-reported client label on HTTP API steers (#169), background-task snapshots on ACP sessions, early completion frames when settlement writes are slow, and the `hermesStudio.surfaceV1` capability declaration on the ACP initialize response.
@@ -81,6 +81,11 @@ pitfalls table, a quoted note) is no longer scored as a dangerous instruction th
 quarantines a first-party skill — it becomes a confirmable caution with the file and line kept —
 and writing a project-skills decision no longer crashes when the managed-scope answer comes back
 as a scalar.
+
+Build 8 exposes provider account usage in `hermes usage --json`: Codex snapshots carry structured
+reset credits, and DeepSeek reports its account balance from `GET /user/balance`. DeepSeek uses
+the `explicit` fetch mode, so catalog scans never poll a balance-only provider in the background;
+the cockpit reads it on demand.
 
 **Already running a build from before 0.23 — or from the 0.23 integration pin? Do these two steps, or the cockpit comes up with every session failing.** Since Hermes 0.23 the agent lives in the home's gateway, which moves both the service definition and the ownership of the home's sessions:
 

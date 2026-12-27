@@ -53,7 +53,7 @@ web bundle、配套 APK —— 然后直接退出，不启动任何东西）。
 以及 **DeepSeek 的 web 后端**（搜索 + 正文抓取，共用模型 key）—— 来自 fork 的集成构建（tag）。
 装法就五行：
 [§ 该跑哪份 Hermes](docs/installation.zh-CN.md#该跑哪份-hermes) —— 当前是 tag
-`studio/hermes-1.1.1+build7/merge-20261227-1529`，基座 Hermes `v1.1.1`。
+`studio/hermes-1.1.1+build8/merge-20261227-1812`，基座 Hermes `v1.1.1`。
 
 这份构建把 fork 重新落到 Hermes `v1.1.1` 基座上，并加入真实的压缩生命周期上报（#165），安全时优先原生 Responses 压缩、不可用时回退本地 `llm_summary`（#168），HTTP API steer 的客户端自报标签（#169），ACP 会话的后台任务快照，结算写较慢时提前发出的完成帧，以及 ACP initialize 响应里的 `hermesStudio.surfaceV1` 能力声明。
 
@@ -69,6 +69,8 @@ web bundle、配套 APK —— 然后直接退出，不启动任何东西）。
 「未送达」回执。
 
 这个构建还修掉了技能链路里两处静默失败：技能自己的文档性散文（踩坑表格、引用来的提醒）不再被当成危险指令、把第一方技能悄悄隔离 —— 它降级成一条可确认的警示，行号与文件都保留；写项目技能决策时，managed-scope 回传标量也不再崩溃。
+
+构建 8 让 `hermes usage --json` 暴露结构化的账户用量：Codex 快照带结构化重置额度，DeepSeek 从 `GET /user/balance` 读取账户余额。DeepSeek 使用 `explicit` 取数模式，目录扫描不会在后台轮询只有余额的提供方；驾驶舱按需读取。
 
 **已经在跑 0.23 之前的构建 —— 或者还停在 0.23 的集成 pin 上？先做这两步，否则驾驶舱起来时所有会话都是坏的。** 自 Hermes 0.23 起 agent 住进 home 的
 gateway，随之搬家的是「服务定义」和「这个 home 里会话的归属」：
