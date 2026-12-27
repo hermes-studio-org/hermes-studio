@@ -64,6 +64,120 @@ export function providerFromDescription(description: string | null | undefined):
   return /^[A-Za-z0-9._:-]+$/.test(name) ? name : null;
 }
 
+/** Hermes' built-in provider/alias names (`_KNOWN_PROVIDER_NAMES` in hermes_cli/models.py).
+ *  A choice id `<left>:<model>` uses the colon as a provider delimiter when `<left>` is one of
+ *  these — even when the row's description is a human label like "ChatGPT or Codex Subscription"
+ *  and cannot yield an identifier hint (#177). Keep this table in step with that constant. */
+const KNOWN_PROVIDER_NAMES = new Set((
+  "aci actual actual-computer actualcomputer ai-gateway aigateway alibaba alibaba-cloud alibaba-cn "
+  + "alibaba-coding-plan alibaba-coding-plan-cn alibaba-token-plan alibaba-token-plan-cn aliyun "
+  + "amazon amazon-bedrock anthropic arcee arcee-ai arceeai aws aws-bedrock azure-foundry bedrock "
+  + "build-nvidia chatgpt chatgpt-codex claude claude-code commandcode commandcode-anthropic custom "
+  + "dashscope deep-seek deepinfra deepseek fireworks fireworks-ai fw gcp-vertex gemini glm gmi "
+  + "gmi-cloud gmicloud go google google-account google-ai-studio google-ai-ultra google-gemini "
+  + "google-vertex grok grok-oauth hf hugging-face huggingface huggingface-hub kilo kilo-code "
+  + "kilo-gateway kilocode kimi kimi-cn kimi-coding kimi-coding-cn lm-studio lm_studio lmstudio local "
+  + "meta-ai mimo minimax minimax-china minimax-cn minimax-global minimax-oauth minimax-portal "
+  + "minimax_cn minimax_oauth moa moonshot moonshot-cn nebius nebius-tf nebius-token-factory "
+  + "nebius-tokenfactory nemotron nim nous novita novita-ai novitaai nvidia nvidia-nim ollama "
+  + "ollama-cloud ollama_cloud openai-api openai-codex opencode opencode-go opencode-go-sub "
+  + "opencode-zen openrouter qwen qwen-oauth qwen-portal router solstice solstice-oauth step stepfun "
+  + "stepfun-coding-plan tencent tencent-cloud tencent-lkeap tencent-tokenhub tencent-tokenplan "
+  + "tencentmaas token-factory tokenfactory tokenhub tokenplan upstage vercel vercel-ai-gateway "
+  + "vertex vertex-ai vertexai vllm x-ai x-ai-oauth x.ai xai xai-grok-oauth xai-oauth xiaomi "
+  + "xiaomi-mimo z-ai z.ai zai zen zhipu"
+).split(/\s+/));
+
+/** Hermes `normalize_provider` for the built-in aliases above. */
+const PROVIDER_ALIASES: Record<string, string> = {
+  "aci": "actual", "actual-computer": "actual", "actualcomputer": "actual", "aigateway": "ai-gateway",
+  "alibaba-cloud": "alibaba", "aliyun": "alibaba", "amazon": "bedrock", "amazon-bedrock": "bedrock",
+  "arcee-ai": "arcee", "arceeai": "arcee", "aws": "bedrock", "aws-bedrock": "bedrock",
+  "build-nvidia": "nvidia", "chatgpt": "openai-codex", "chatgpt-codex": "openai-codex",
+  "claude": "anthropic", "claude-code": "anthropic", "dashscope": "alibaba", "deep-seek": "deepseek",
+  "fireworks-ai": "fireworks", "fw": "fireworks", "gcp-vertex": "vertex", "glm": "zai",
+  "gmi-cloud": "gmi", "gmicloud": "gmi", "go": "opencode-go", "google": "gemini",
+  "google-account": "google-ai-ultra", "google-ai-studio": "gemini", "google-gemini": "gemini",
+  "google-vertex": "vertex", "grok": "xai", "grok-oauth": "xai-oauth", "hf": "huggingface",
+  "hugging-face": "huggingface", "huggingface-hub": "huggingface", "kilo": "kilocode",
+  "kilo-code": "kilocode", "kilo-gateway": "kilocode", "kimi": "kimi-coding", "kimi-cn": "kimi-coding-cn",
+  "lm-studio": "lmstudio", "lm_studio": "lmstudio", "local": "custom", "mimo": "xiaomi",
+  "minimax-china": "minimax-cn", "minimax-global": "minimax-oauth", "minimax-portal": "minimax-oauth",
+  "minimax_cn": "minimax-cn", "minimax_oauth": "minimax-oauth", "moonshot": "kimi-coding",
+  "moonshot-cn": "kimi-coding-cn", "nebius": "nebius-token-factory", "nebius-tf": "nebius-token-factory",
+  "nebius-tokenfactory": "nebius-token-factory", "nemotron": "nvidia", "nim": "nvidia",
+  "novita-ai": "novita", "novitaai": "novita", "nvidia-nim": "nvidia", "ollama": "custom",
+  "ollama_cloud": "ollama-cloud", "opencode": "opencode-zen", "opencode-go-sub": "opencode-go",
+  "qwen": "alibaba", "qwen-portal": "qwen-oauth", "solstice": "google-ai-ultra",
+  "solstice-oauth": "google-ai-ultra", "step": "stepfun", "stepfun-coding-plan": "stepfun",
+  "tencent": "tencent-tokenhub", "tencent-cloud": "tencent-tokenhub", "tencent-lkeap": "tencent-tokenplan",
+  "tencentmaas": "tencent-tokenhub", "token-factory": "nebius-token-factory",
+  "tokenfactory": "nebius-token-factory", "tokenhub": "tencent-tokenhub", "tokenplan": "tencent-tokenplan",
+  "vercel": "ai-gateway", "vercel-ai-gateway": "ai-gateway", "vertex-ai": "vertex", "vertexai": "vertex",
+  "vllm": "custom", "x-ai": "xai", "x-ai-oauth": "xai-oauth", "x.ai": "xai", "xai-grok-oauth": "xai-oauth",
+  "xiaomi-mimo": "xiaomi", "z-ai": "zai", "z.ai": "zai", "zen": "opencode-zen", "zhipu": "zai",
+};
+
+const canonicalProvider = (name: string): string => {
+  const lower = name.trim().toLowerCase();
+  return PROVIDER_ALIASES[lower] ?? lower;
+};
+
+const isKnownProvider = (name: string): boolean => KNOWN_PROVIDER_NAMES.has(name.trim().toLowerCase());
+
+/** A phantom row produced when a qualified default was encoded under the stale custom provider:
+ *  `custom:<entry>:<known-provider>:<model>`. Hermes' fixed catalog no longer emits it, but older
+ *  cached handshakes and rows can still carry it, and picking it would re-poison the config. */
+export function isPhantomModelId(modelId: string): boolean {
+  const parts = String(modelId ?? "").split(":");
+  return parts.length >= 4
+    && parts[0].toLowerCase() === "custom"
+    && Boolean(parts[1].trim())
+    && isKnownProvider(parts[2]);
+}
+
+/** Drop phantom choices and collapse a phantom current id onto its canonical `provider:model`. */
+type ModelStateLike = {
+  currentModelId: string | null;
+  availableModels?: { modelId: string }[];
+  available?: string[];
+  names?: Record<string, string>;
+  descriptions?: Record<string, string>;
+};
+
+export function sanitizeModelState<T extends ModelStateLike>(state: T | null | undefined): T | null {
+  if (!state) return state ?? null;
+  const collapse = (id: string): string => {
+    if (!isPhantomModelId(id)) return id;
+    const parts = id.split(":");
+    return `${canonicalProvider(parts[2])}:${parts.slice(3).join(":")}`;
+  };
+  const cleanMap = (m: Record<string, string> | undefined): Record<string, string> | undefined => {
+    if (!m) return m;
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(m)) if (!isPhantomModelId(k)) out[k] = v;
+    return out;
+  };
+  const out: ModelStateLike = { ...state };
+  if (state.currentModelId) out.currentModelId = collapse(state.currentModelId);
+  if (Array.isArray(state.availableModels)) {
+    const seen = new Set<string>();
+    const rows: { modelId: string }[] = [];
+    for (const m of state.availableModels) {
+      if (isPhantomModelId(m.modelId) || seen.has(m.modelId)) continue;
+      seen.add(m.modelId);
+      rows.push(m);
+    }
+    out.availableModels = rows;
+  }
+  if (Array.isArray(state.available)) {
+    out.available = [...new Set(state.available.filter((id) => !isPhantomModelId(id)))];
+  }
+  if (state.names) out.names = cleanMap(state.names);
+  if (state.descriptions) out.descriptions = cleanMap(state.descriptions);
+  return out as T;
+}
+
 const headerAt = (lines: string[]): number => lines.findIndex((l) => /^model:\s*(#.*)?\r?$/.test(l));
 
 /** 在 `model:` 块里定位某个键的行号；列 0 的 `#` 是注释，不结束块（夹在块里是合法的）。 */
@@ -310,6 +424,9 @@ export function splitChoiceId(
     const tail = raw.slice(cut + 1).trim();
     const entry = named.byKey.get(customSlug(left));
     if (entry) return { model: tail, provider: entry.id };
+    // A built-in/canonical provider name is a delimiter on its own, regardless of the row's
+    // description (#177: Codex rows describe themselves "ChatGPT or Codex Subscription").
+    if (isKnownProvider(left)) return { model: tail, provider: canonicalProvider(left) };
     // 左段与描述指的是同一个名字，且那个名字是个 provider slug ⇒ 左段就是 provider（`alibaba:x`）。
     if (hintIsSlug && bareName(customSlug(left)) === bareName(hintSlug ?? "")) {
       // 只有**键**能当身份：别名说「描述里印的是这个名字」，而 cloud 与本地代理重名时
@@ -336,6 +453,43 @@ function deleteKey(lines: string[], key: string): string[] {
   const copy = [...lines];
   copy.splice(at, 1);
   return copy;
+}
+
+export interface ReadModelDefaultResult {
+  ok: boolean;
+  file: string | null;
+  model: string | null;
+  provider: string | null;
+  base_url: string | null;
+  api_mode: string | null;
+  reason?: string;
+}
+
+/** Read the profile's persisted model default (#176 Agent settings + `model default` CLI). */
+export function readModelDefault(
+  backend: string,
+  home: string | null | undefined,
+  profile: string | null | undefined,
+): ReadModelDefaultResult {
+  const profileId = profile ? String(profile).trim() || null : null;
+  const file = configPath(backend, home, profileId);
+  if (!file) return { ok: false, file: null, model: null, provider: null, base_url: null, api_mode: null, reason: `${backend}: no known config file` };
+  if (!existsSync(file)) return { ok: false, file, model: null, provider: null, base_url: null, api_mode: null, reason: `no config at ${file}` };
+  try {
+    const doc = parseYaml(readFileSync(file, "utf8")) as { model?: Record<string, unknown> } | null;
+    const block = doc?.model ?? {};
+    const text = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
+    return {
+      ok: true,
+      file,
+      model: text(block.default),
+      provider: text(block.provider),
+      base_url: text(block.base_url),
+      api_mode: text(block.api_mode),
+    };
+  } catch (e) {
+    return { ok: false, file, model: null, provider: null, base_url: null, api_mode: null, reason: `unreadable: ${(e as Error).message}` };
+  }
 }
 
 /** 把 modelId（以及可安全推断时的 provider）写进 agent 的配置文件。 */
@@ -426,6 +580,25 @@ export function writeModelDefault(
   }
   if (provider && model.provider !== provider) {
     return { ok: false, changed: false, provider, model: desiredModel, reason: "refusing to write: model.provider would not read back" };
+  }
+  // #177 final gate: never leave a qualified default naming one built-in provider while
+  // model.provider names another. With the table above this is belt-and-braces (the split already
+  // turns `<provider>:<model>` into provider + bare model), but a config edited into that shape by
+  // any other path must not be blessed by this writer.
+  const defaultText = typeof model.default === "string" ? model.default : "";
+  const defaultCut = defaultText.indexOf(":");
+  if (defaultCut > 0) {
+    const left = defaultText.slice(0, defaultCut).trim().toLowerCase();
+    if (isKnownProvider(left)) {
+      const named = canonicalProvider(left);
+      const actual = typeof model.provider === "string" ? model.provider.trim().toLowerCase() : null;
+      if (actual !== named) {
+        return {
+          ok: false, changed: false, provider, model: desiredModel,
+          reason: `refusing to write: model.default names provider '${named}' while model.provider is '${actual ?? "unset"}'`,
+        };
+      }
+    }
   }
   if (entry?.apiUrl) {
     const norm = (v: unknown) => String(v ?? "").trim().replace(/\/+$/, "").toLowerCase();

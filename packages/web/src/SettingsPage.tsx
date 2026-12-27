@@ -21,6 +21,7 @@ import { ProactivitySettingsCard } from "./ProactivitySettingsCard";
 import { MicSettingsCard } from "./MicSettingsCard";
 import { BackendsPanel } from "./BackendsPanel";
 import { SkillsPage } from "./SkillsPage";
+import { isProfileDefaultRow } from "./ModelList";
 import { getBedLevel, loadSfx, playCut, previewBed, previewWork, setBedLevel, sfxStatus, unlockAudio as unlockSfxAudio } from "./sfx";
 import {
   dictation, forgetVoiceCorrection, getVoicePrefs, loadVoiceCaps, NO_CAPS, playBlob, unlockAudio, useDictation,
@@ -115,7 +116,7 @@ interface SettingsView {
   themeDefaults: ThemeConfig;
   ttsVoices: string[];
   /** agent-process knobs (settings.agent): the idle-reclaim threshold + the 热备 floor, 0 = off */
-  agent?: { idleKillMin: number; warmSlots?: number; warmTtlHours?: number; cockpitSend?: boolean; showSilentBackground?: boolean; modelWriteBack?: boolean; recallItemChars?: number; recallTotalChars?: number };
+  agent?: { idleKillMin: number; warmSlots?: number; warmTtlHours?: number; cockpitSend?: boolean; showSilentBackground?: boolean; recallItemChars?: number; recallTotalChars?: number };
   /** 观察智能体 (issue #16). The observer that turns 「回合结束了」 into one spoken line. */
   observer?: { enabled: boolean; backend: string | null; systemPrompt: string; throttleSec: number; intervalSec: number };
   observerDefaults?: { enabled: boolean; backend: string | null; systemPrompt: string; throttleSec: number };
@@ -129,7 +130,7 @@ interface SettingsView {
   summaryModelDefault?: string;
   observerThrottleRange?: [number, number];
   observerIntervalRange?: [number, number];
-  agentDefaults?: { idleKillMin: number; warmSlots?: number; warmTtlHours?: number; cockpitSend?: boolean; showSilentBackground?: boolean; modelWriteBack?: boolean; recallItemChars?: number; recallTotalChars?: number };
+  agentDefaults?: { idleKillMin: number; warmSlots?: number; warmTtlHours?: number; cockpitSend?: boolean; showSilentBackground?: boolean; recallItemChars?: number; recallTotalChars?: number };
   agentIdleRange?: [number, number];
   agentWarmRange?: [number, number];
   agentWarmTtlRange?: [number, number];
@@ -150,6 +151,19 @@ interface Models {
   total: number;
   asr: string[];
   tts: string[];
+}
+
+/** #176: `/api/model-default` — the profile's persisted default (no session involved). */
+interface ProfileDefaultView {
+  backend: string;
+  profile: string | null;
+  model: string | null;
+  provider: string | null;
+  base_url?: string | null;
+  api_mode?: string | null;
+  file: string | null;
+  reason?: string;
+  availableModels: { modelId: string; name: string | null; description: string | null }[];
 }
 
 interface HotwordList {
@@ -341,9 +355,11 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
   const [planHintMsg, setPlanHintMsg] = useState("");
   // 驾驶舱互发消息 — the write half of the cockpit CLI (server `settings.agent.cockpitSend`, default on since #163).
   const [cockpitSend, setCockpitSend] = useState<boolean | null>(null);
-  // 选定模型即回写 agent 配置 (#62-3) — 默认开，所以这里只表示"能不能关"。
-  const [modelWriteBack, setModelWriteBack] = useState<boolean | null>(null);
-  const [modelWbMsg, setModelWbMsg] = useState("");
+  // #176: the profile's persisted default model (settings.agent.modelWriteBack is GONE — scope is
+  // chosen per action in the picker now: plain click = switch + default, menu = this session only).
+  const [profileDefault, setProfileDefault] = useState<ProfileDefaultView | null>(null);
+  const [defaultMsg, setDefaultMsg] = useState("");
+  const [defaultSaving, setDefaultSaving] = useState(false);
   // 显示不唤醒的后台进程 (#35) — 默认关：后台任务行与 rail 角标回答的是「这个会话还在干活吗」,
   // 而静默进程是 agent 自己在轮询的活, 操作者不需要看见。
   const [showSilentBg, setShowSilentBg] = useState<boolean | null>(null);
@@ -385,7 +401,6 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
       if (data.prefs?.planHint) setPlanHint(data.prefs.planHint);
       if (typeof data.prefs?.showTps === "boolean") setShowTps(data.prefs.showTps);
       if (typeof data.agent?.cockpitSend === "boolean") setCockpitSend(data.agent.cockpitSend);
-      if (typeof data.agent?.modelWriteBack === "boolean") setModelWriteBack(data.agent.modelWriteBack);
       if (typeof data.agent?.showSilentBackground === "boolean") setShowSilentBg(data.agent.showSilentBackground);
       if (data.observer) setObserver(data.observer);
       if (data.summary) setSummary(data.summary);
@@ -407,6 +422,11 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
         setModelsErr(d.error ?? `model list ${m.status}`);
       }
       if (h.ok) setHot((await h.json()) as HotwordList);
+      // #176: the Agent card's "profile default model" row reads the persisted default directly
+      // (session-less); a failed read leaves the card empty instead of failing the whole page.
+      await fetch("/api/model-default", { credentials: "same-origin" })
+        .then(async (r) => { if (r.ok) setProfileDefault((await r.json()) as ProfileDefaultView); })
+        .catch(() => { /* the card shows "unavailable" */ });
     } catch (e) {
       setErr(String((e as Error)?.message ?? e));
     }
@@ -592,27 +612,28 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
     }
   };
 
-  /** #62-3 模型默认值回写开关。和 cockpitSend 同形状：先乐观改本地，再落库，失败回滚。 */
-  const saveModelWriteBack = async (next: boolean): Promise<void> => {
-    setModelWriteBack(next);
-    setModelWbMsg("");
+  /** #176: set the profile default model from the Agent card (no session). The server's atomic
+   *  write keeps the old default on refusal and answers 409 with the reason — show it verbatim. */
+  const saveDefaultModel = async (modelId: string): Promise<void> => {
+    if (!modelId || defaultSaving) return;
+    setDefaultSaving(true);
+    setDefaultMsg("");
     try {
-      const res = await fetch("/api/settings", {
-        method: "PUT",
+      const res = await fetch("/api/model-default", {
+        method: "POST",
         credentials: "same-origin",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ agent: { modelWriteBack: next } }),
+        body: JSON.stringify({ modelId }),
       });
-      const data = (await res.json().catch(() => ({}))) as SettingsView & { error?: string };
-      if (!res.ok) throw new Error(data.error ?? `save failed (${res.status})`);
-      setView(data);
-      setModelWriteBack(Boolean(data.agent?.modelWriteBack));
-      setModelWbMsg(next
-        ? "已开启：换一次模型，agent 的默认模型就跟着变（新会话、命令行都吃这个默认）。"
-        : "已关闭：换模型只影响当前会话，agent 自己的配置文件不动。");
+      const data = (await res.json().catch(() => ({}))) as Partial<ProfileDefaultView> & { error?: string; message?: string };
+      if (!res.ok) throw new Error(String(data.message ?? data.error ?? `save failed (${res.status})`));
+      setDefaultMsg(`Saved — new sessions start on ${data.model ?? modelId}.`);
+      const fresh = await fetch("/api/model-default", { credentials: "same-origin" });
+      if (fresh.ok) setProfileDefault((await fresh.json()) as ProfileDefaultView);
     } catch (e) {
-      setModelWriteBack(!next);
-      setModelWbMsg(`保存失败：${String((e as Error)?.message ?? e)}`);
+      setDefaultMsg(`Not saved: ${String((e as Error)?.message ?? e)}`);
+    } finally {
+      setDefaultSaving(false);
     }
   };
 
@@ -1357,39 +1378,54 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
         </section>
 
         <section className="set-card" id="set-model-default" data-setgroup="agent">
-          <h3>模型默认值</h3>
+          <h3>默认模型（Agent 配置）</h3>
           <p className="set-hint">
-            在会话里换一次模型，就是"以后都用这个"的意思 —— 所以选定<b>成功之后</b>，server 会把
-            它写进 agent 自己的配置文件。新会话、常驻服务、命令行都吃这个默认，重启也还在。
+            这是 profile 里落盘的默认模型（Hermes 的 <code>$HERMES_HOME/config.yaml</code> 里的
+            <code>model.default</code>；用了 <code>-p</code> profile 的会话写
+            <code>profiles/&lt;名字&gt;/config.yaml</code>）。新会话、常驻服务、命令行都吃这个默认。
           </p>
           <p className="set-hint">
-            <b>只对 Hermes 后端生效</b>：写的是 <code>$HERMES_HOME/config.yaml</code> 里的
-            <code>model.default</code>（用了 <code>-p</code> profile 的会话写
-            <code>profiles/&lt;名字&gt;/config.yaml</code>）。<code>model.provider</code> 只在 agent
-            自己报了 provider 时才一起同步 —— 描述里带人话标签（"Anthropic (Claude Sonnet 4.5)"）
-            的就不猜，宁可只改一行。Qoder 等其它后端目前不回写，开关留在开也没有副作用。
+            在会话里改模型不再有「自动同步」开关：<b>普通点击</b>就是"切到它并设为默认"，
+            <b>右键 / 长按</b>可以选"只切换本次会话"。这里可以随时查看、直接改这个默认，不用先开会话；
+            写入是原子的（临时文件 + rename），改之前留 <code>.bak</code>，写不进去就保留旧值并说明原因。
           </p>
-          <p className="set-hint">
-            只动那两行，其它字节原样保留；写入是原子的（临时文件 + rename），比 0600 宽的权限会被
-            收紧，改之前留一份 <code>.bak</code>。写完会用 YAML 解析器验一遍能不能读回来 ——
-            验不过就一个字都不写。被 agent 拒绝的模型不会落盘，和"用过才算数"的排序是同一个收口点。
-          </p>
-          <div className="set-row">
-            <label>选定模型时同步为全局默认</label>
-            <div className="set-pair">
-              <input
-                type="checkbox"
-                checked={modelWriteBack ?? true}
-                onChange={(e) => void saveModelWriteBack(e.target.checked)}
-              />
-              <span className="set-hint">
-                {modelWriteBack === false
-                  ? "已关闭：换模型只影响当前会话"
-                  : "已开启：最近一次选择就是这个 agent 的默认模型"}
-              </span>
+          <div className="set-row" data-model-default-row="1">
+            <label>当前 profile 默认模型</label>
+            <div className="set-pair" style={{ flexWrap: "wrap", gap: 8 }}>
+              <b data-model-default-current={profileDefault?.model ?? ""}>
+                {profileDefault ? (profileDefault.model ?? "（未设置）") : "…"}
+              </b>
+              {profileDefault?.provider ? <span className="set-hint">provider: {profileDefault.provider}</span> : null}
+              {profileDefault?.profile ? <span className="set-hint">profile: {profileDefault.profile}</span> : null}
+              {(() => {
+                const ids = profileDefault?.availableModels?.map((m) => m.modelId) ?? [];
+                const cur = profileDefault?.model ?? "";
+                const selected = ids.find((id) => isProfileDefaultRow(id, cur)) ?? cur;
+                const opts = ids.length ? ids : (cur ? [cur] : []);
+                const all = selected && !opts.includes(selected) ? [selected, ...opts] : opts;
+                if (!all.length) return <span className="set-hint">这个后端没有可选的模型清单。</span>;
+                return (
+                  <select
+                    data-set="model-default"
+                    aria-label="profile default model"
+                    value={selected}
+                    disabled={defaultSaving}
+                    onChange={(e) => void saveDefaultModel(e.target.value)}
+                  >
+                    {selected ? null : <option value="">选择默认模型…</option>}
+                    {all.map((id) => (
+                      <option key={id} value={id}>
+                        {profileDefault?.availableModels?.find((m) => m.modelId === id)?.name ?? id}
+                      </option>
+                    ))}
+                  </select>
+                );
+              })()}
             </div>
           </div>
-          {modelWbMsg ? <p className="set-hint">{modelWbMsg}</p> : null}
+          {profileDefault?.file ? <p className="set-hint">文件：<code>{profileDefault.file}</code></p> : null}
+          {profileDefault?.reason ? <p className="set-hint">读不到配置：{profileDefault.reason}</p> : null}
+          {defaultMsg ? <p className="set-hint" data-model-default-msg="1">{defaultMsg}</p> : null}
         </section>
 
         <section className="set-card" id="set-background" data-setgroup="agent">

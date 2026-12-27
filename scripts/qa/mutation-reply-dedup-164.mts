@@ -17,8 +17,8 @@ type Mut = { id: string; file: string; from: string; to: string; test: string[];
 const MUTS: Mut[] = [
   {
     id: "M1 fresh default off", file: SETTINGS,
-    from: "idleKillMin: 5, warmSlots: 5, warmTtlHours: 24, cockpitSend: true, completionWake: true, modelWriteBack: true,",
-    to: "idleKillMin: 5, warmSlots: 5, warmTtlHours: 24, cockpitSend: false, completionWake: true, modelWriteBack: true,",
+    from: "idleKillMin: 5, warmSlots: 5, warmTtlHours: 24, cockpitSend: true, completionWake: true,",
+    to: "idleKillMin: 5, warmSlots: 5, warmTtlHours: 24, cockpitSend: false, completionWake: true,",
     test: ["npx", "tsx", "scripts/qa/cockpit-send-default-units.mts"],
     why: "cockpitSend default flips back to false (#163)",
   },

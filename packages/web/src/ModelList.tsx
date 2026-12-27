@@ -19,9 +19,21 @@ import {
   formatMoney, isQuotaExhausted, remainingPercent, resetCountdown, summaryForUsage, usageForGroup, usageTone,
   type AccountUsageMap,
 } from "./accountUsage";
-import type { AccountUsageView } from "../../shared/src/index";
+import type { AccountUsageView, ModelSwitchScope } from "../../shared/src/index";
 
 export type ModelItem = { modelId: string; name?: string | null; description?: string | null };
+
+/** Does this picker row ARE the profile default? The config holds the bare model name while the
+ *  picker's ids may be qualified (`custom:<entry>:<model>`, `provider:model`), so compare on the
+ *  whole id and on the model half — nothing looser. */
+export function isProfileDefaultRow(modelId: string, defaultModel: string | null | undefined): boolean {
+  const d = (defaultModel ?? "").trim();
+  if (!d) return false;
+  if (d === modelId) return true;
+  if (modelId.endsWith(`:${d}`)) return true;
+  if (d.endsWith(`:${modelId}`)) return true;
+  return false;
+}
 
 /** Above this many models the list gets a filter box. */
 const FILTER_FROM = 12;
@@ -80,25 +92,48 @@ function UsageDetail({ doc, nowMs, innerRef }: {
   );
 }
 
-export function ModelList({ models, current, usage = {}, accountUsage = {}, pending = null, onPick, bad = {}, err = null }: {
+export function ModelList({ models, current, defaultModel = null, usage = {}, accountUsage = {}, pending = null, onPick, bad = {}, err = null, scopeMenu = true }: {
   models: ModelItem[];
   current: string;
+  /** #176: the profile's persisted default (config.yaml model.default) — shown as a "Default"
+   *  badge, distinct from the current session's checkmark. */
+  defaultModel?: string | null;
   /** #62-1 热度：`modelId → 成功切换次数`。两层排序 —— 组按累计热度，组内按各自热度。 */
   usage?: Record<string, number>;
   /** #175 account quotas/balances for this backend, keyed by provider slug. */
   accountUsage?: AccountUsageMap;
   /** #62-2 冷会话上选定但还没生效的模型（没有 agent 可以发 set_model，等 resume 重放） */
   pending?: string | null;
-  /** the pick; the caller decides whether the list closes (a refusal keeps it open, to be read) */
-  onPick: (modelId: string) => void;
+  /** the pick; the caller decides whether the list closes (a refusal keeps it open, to be read).
+   *  #176: `scope` is the action's scope — a plain click is "global" (old #62 semantics); the
+   *  right-click / long-press menu gives "session" and "global" explicitly. */
+  onPick: (modelId: string, scope: ModelSwitchScope) => void;
   /** ids this agent has already refused, with the sentence it gave */
   bad?: Record<string, string>;
   /** the refusal being shown right now, pinned above the list: the row may be filtered away */
   err?: { id: string; text: string } | null;
+  /** #176: right-click / long-press scope menu. Off in the new-session dialog (no session yet). */
+  scopeMenu?: boolean;
 }): JSX.Element {
   const [query, setQuery] = useState("");
   const [closed, setClosed] = useState<Record<string, boolean>>({});
   const [usageOpen, setUsageOpen] = useState<Record<string, boolean>>({});
+  // #176: the two-item scope menu (fixed-position so the scrolling sheet cannot clip it).
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  // Touch long-press bookkeeping: one timer for the row currently being pressed, plus the row
+  // whose long-press already opened the menu (so the trailing click does not also pick).
+  const press = useRef<{ timer: number | null; fired: string | null; firedAt: number; x: number; y: number }>({ timer: null, fired: null, firedAt: 0, x: 0, y: 0 });
+  const clearPress = (): void => { if (press.current.timer) { window.clearTimeout(press.current.timer); press.current.timer = null; } };
+  useEffect(() => () => clearPress(), []);
+  /** A long-press opens the menu under the finger; the browser then delivers ONE synthetic click
+   *  at that point. If it is allowed through it hits the row (a second pick) or the backdrop (which
+   *  would close the menu that was just opened) — so the first click within 700ms is swallowed. */
+  const swallowGhost = (): boolean => {
+    if (!press.current.fired) return false;
+    const recent = Date.now() - press.current.firedAt < 700;
+    press.current.fired = null;
+    return recent;
+  };
   // Opened details live inside the scrolling model sheet; when the provider is near the bottom of
   // the list, bring the newly opened panel into view instead of making the operator hunt for it.
   const detailRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -208,23 +243,62 @@ export function ModelList({ models, current, usage = {}, accountUsage = {}, pend
               ) : null}
               {open ? (
                 <div className="tb-group-body">
-                  {g.list.map((m) => (
-                    <button
-                      key={m.modelId}
-                      className={`tb-opt ${m.modelId === current ? "sel" : ""} ${pending === m.modelId ? "pending" : ""} ${err?.id === m.modelId || bad[m.modelId] ? "bad" : ""} ${exhausted ? "quota-out" : ""}`}
-                      title={(bad[m.modelId]
-                        ? `${m.modelId} — this agent refused it: ${bad[m.modelId]}`
-                        : (m.description ? `${m.modelId} — ${m.description}` : m.modelId))
-                        + (exhausted ? " · quota exhausted on this account" : "")}
-                      data-model={m.modelId}
-                      data-model-refused={bad[m.modelId] ? "1" : undefined}
-                      data-quota-out={exhausted ? "1" : undefined}
-                      onClick={() => onPick(m.modelId)}
-                    >
-                      <span className="tb-opt-name">{rowModelName(m, g.provider)}</span>
-                      {pending === m.modelId ? <span className="tb-opt-pending">待生效</span> : null}
-                    </button>
-                  ))}
+                  {g.list.map((m) => {
+                    const isCurrent = m.modelId === current;
+                    const isDefault = isProfileDefaultRow(m.modelId, defaultModel);
+                    return (
+                      <button
+                        key={m.modelId}
+                        className={`tb-opt tb-model-row ${isCurrent ? "sel" : ""} ${pending === m.modelId ? "pending" : ""} ${err?.id === m.modelId || bad[m.modelId] ? "bad" : ""} ${exhausted ? "quota-out" : ""}`}
+                        title={(bad[m.modelId]
+                          ? `${m.modelId} — this agent refused it: ${bad[m.modelId]}`
+                          : (m.description ? `${m.modelId} — ${m.description}` : m.modelId))
+                          + (exhausted ? " · quota exhausted on this account" : "")
+                          + (scopeMenu ? " · right-click for scope options" : "")}
+                        data-model={m.modelId}
+                        data-model-current={isCurrent ? "1" : undefined}
+                        data-model-default={isDefault ? "1" : undefined}
+                        data-model-refused={bad[m.modelId] ? "1" : undefined}
+                        data-quota-out={exhausted ? "1" : undefined}
+                        onContextMenu={(e) => {
+                          if (!scopeMenu) return;
+                          e.preventDefault();
+                          clearPress();
+                          press.current.fired = null;
+                          setMenu({ id: m.modelId, x: e.clientX, y: e.clientY });
+                        }}
+                        onPointerDown={(e) => {
+                          if (!scopeMenu || e.pointerType === "mouse") return;
+                          clearPress();
+                          press.current.x = e.clientX;
+                          press.current.y = e.clientY;
+                          press.current.timer = window.setTimeout(() => {
+                            press.current.timer = null;
+                            press.current.fired = m.modelId;
+                            press.current.firedAt = Date.now();
+                            setMenu({ id: m.modelId, x: press.current.x, y: press.current.y });
+                          }, 450);
+                        }}
+                        onPointerMove={(e) => {
+                          if (!press.current.timer) return;
+                          if (Math.abs(e.clientX - press.current.x) > 10 || Math.abs(e.clientY - press.current.y) > 10) clearPress();
+                        }}
+                        onPointerUp={clearPress}
+                        onPointerCancel={clearPress}
+                        onPointerLeave={clearPress}
+                        onClick={() => {
+                          // A long-press already opened the scope menu: do not also pick.
+                          if (swallowGhost()) return;
+                          onPick(m.modelId, "global");
+                        }}
+                      >
+                        {isCurrent ? <span className="tb-opt-check" aria-label="current model">✓</span> : null}
+                        <span className="tb-opt-name">{rowModelName(m, g.provider)}</span>
+                        {isDefault ? <span className="tb-opt-default" title="the profile's default model">Default</span> : null}
+                        {pending === m.modelId ? <span className="tb-opt-pending">next turn</span> : null}
+                      </button>
+                    );
+                  })}
                 </div>
               ) : null}
             </div>
@@ -232,6 +306,45 @@ export function ModelList({ models, current, usage = {}, accountUsage = {}, pend
         })}
         {!groups.length ? <div className="tb-empty">no model matches “{query}”</div> : null}
       </div>
+      {scopeMenu && models.length ? (
+        <div className="tb-model-hint" data-model-hint="1">
+          Right-click or long-press a model to switch for this session only
+        </div>
+      ) : null}
+      {menu ? (
+        <>
+          <div className="tb-scope-backdrop" onClick={() => { if (swallowGhost()) return; setMenu(null); }} onContextMenu={(e) => { e.preventDefault(); setMenu(null); }} />
+          <div
+            className="tb-scope-menu"
+            role="menu"
+            data-scope-menu={menu.id}
+            style={{
+              left: Math.max(8, Math.min(menu.x, window.innerWidth - 248)),
+              top: Math.max(8, Math.min(menu.y, window.innerHeight - 96)),
+            }}
+          >
+            <div className="tb-scope-title">{menu.id}</div>
+            <button
+              type="button"
+              role="menuitem"
+              className="tb-scope-item"
+              data-scope-item="session"
+              onClick={() => { if (swallowGhost()) return; const id = menu.id; setMenu(null); onPick(id, "session"); }}
+            >
+              This session only
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="tb-scope-item"
+              data-scope-item="global"
+              onClick={() => { if (swallowGhost()) return; const id = menu.id; setMenu(null); onPick(id, "global"); }}
+            >
+              Switch and set as profile default
+            </button>
+          </div>
+        </>
+      ) : null}
     </div>
   );
 }

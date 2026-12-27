@@ -146,7 +146,12 @@ export function capabilities(sendEnabled: boolean): Record<string, unknown> {
       {
         name: "session model",
         args: ["<id>", "[<provider/model|choiceId>]", "[--remember]"],
-        returns: "one command, two modes. `session model <id>` READS the session's model; `session model <id> <provider/model|choiceId> [--remember]` SWITCHES it through mgr.setModel (the very method the web picker uses). --remember also writes the pick to the model's memory / agent config, exactly like the web click. The answer always carries model and context_budget (plus pending_model / available_models) so a script can read back what it just set. A BUSY session answers code:target_busy and nothing is queued; an unknown model answers unknown_model; a missing id/modelId answers bad_request",
+        returns: "one command, two modes. `session model <id>` READS the session's model; `session model <id> <provider/model|choiceId> [--remember]` SWITCHES it through mgr.setModel (the very method the web picker uses). A pick is SESSION-ONLY by default: no config write, and the handshake/recent-selection caches are not touched, so new sessions and other sessions keep their model. --remember also writes the pick to the profile's model default (scope:\"global\") — the web picker's plain-click semantics. The answer always carries model, pending_model, context_budget (plus available_models) so a script can read back what it just set, and model_switch {scope, modelId, applied, pending, globalSaved, globalError} when this call made a switch. A BUSY session is NOT refused: the pick is queued (model_switch.pending:true, pending_model set, model unchanged) and takes effect at the next turn; an unknown model answers unknown_model; a missing id/modelId answers bad_request",
+      },
+      {
+        name: "model default",
+        args: ["[<provider/model|choiceId>]", "[--backend <id>]", "[--profile <name>]"],
+        returns: "#176: read or set the PROFILE's persisted default model with NO session. `model default` answers {backend, profile, model, provider, base_url, api_mode, file, availableModels} — read straight from the agent's config.yaml (hermes by default, or the backend row named with --backend / the profile with --profile). `model default <pick>` writes model.default (+ provider/endpoint keys) through the same atomic write the picker's global action uses; a refusal answers code:model_default_refused with the previous valid default kept (message names it) — never a half-written pair. Requires the cockpit credential (operator or agent), loopback only",
       },
       {
         name: "session context-window",
@@ -232,15 +237,16 @@ export function capabilities(sendEnabled: boolean): Record<string, unknown> {
       budget_tiers: { "--256k": 262144, "--512k": 524288, "--1m": 1048576, "--auto": null },
       error_codes: {
         malformed: ["bad_request", "bad_budget"],
-        conflict: ["target_busy"],
+        conflict: ["target_busy (context-window only; a busy session's MODEL switch is queued, not refused)"],
         not_found: ["not_found", "out_of_scope"],
-        other: "unknown_model — the agent does not offer that id",
+        other: "unknown_model — the agent does not offer that id; model_default_refused — the profile default write would be inconsistent (old value kept)",
       },
       discipline: [
         "read before you assert: `session model <id>` / `session context-window <id>` answer what the server holds NOW, not a cached guess",
         "an invalid budget is REFUSED with bad_budget listing the three tiers — never clamped to the nearest one",
-        "a busy session answers code:target_busy and saw NOTHING: nothing was switched, nothing queued. Retry when it is idle",
-        "--remember on `session model` is the web picker's write-back: it also persists the pick as the model default. Without it only this session changes",
+        "a busy session still accepts a model switch: read model_switch.pending / pending_model and tell the operator it takes effect NEXT TURN — never report it as already switched",
+        "--remember on `session model` is the web picker's plain-click write-back (scope global): it also persists the pick as the profile default. Without it only this session changes",
+        "`model default` reads/sets the profile default with no session involved (same atomic write; a refusal keeps the old default)",
         "--auto on `session context-window` is the web's forgetModel: it clears BOTH the session override and that model's remembered window",
       ],
     },

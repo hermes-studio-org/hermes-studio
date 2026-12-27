@@ -99,9 +99,17 @@ another one
   hermes-studio session rename <id> <title…> | --auto    name it (attributed to you)
   hermes-studio session show <id>           one session in detail, with any approval it is waiting on
   hermes-studio session model <id> [<provider/model|choiceId>] [--remember]
-                                       no pick = read the current model; with a pick = switch it
-                                       through the same method the web picker uses. --remember also
-                                       writes the pick to the model's memory / agent config.
+                                       no pick = read the current model; with a pick = switch THIS
+                                       session only (never touches the profile default). --remember
+                                       also writes the pick to the profile's model default — the web
+                                       picker's plain-click semantics. A busy session is NOT refused:
+                                       the pick is queued (pending_model, model_switch.pending) and
+                                       takes effect at the next turn.
+  hermes-studio model default [<provider/model|choiceId>] [--backend <id>] [--profile <name>]
+                                       no pick = read the profile's persisted default model; with a
+                                       pick = set it (atomic write; a refusal keeps the previous
+                                       default). Needs NO session. Same write the picker's
+                                       "Switch and set as profile default" performs.
   hermes-studio session context-window <id> [--256k|--512k|--1m|--auto]
                                        no flag = read the current window; a flag sets one of the
                                        three fixed tiers (262144 / 524288 / 1048576 tokens).
@@ -962,6 +970,8 @@ if (cmd === "capabilities") {
   } else if (verb === "model") {
     // #125: one verb, read when no pick is given and write when one is. Both answers carry `model`
     // and `context_budget` so a script can read back what it just set without a second command.
+    // #176: the pick is SESSION-ONLY by default; --remember opts into the profile default write
+    // (scope:"global"). A busy session answers model_switch.pending:true instead of target_busy.
     const usage = "usage: hermes-studio session model <id> [<provider/model|choiceId>] [--remember]";
     if (!id) fail("bad_request", usage);
     const restArgs = args.slice(1);
@@ -973,7 +983,7 @@ if (cmd === "capabilities") {
     if (modelId === undefined && remember) fail("bad_request", `--remember needs a model id to pick (${usage})`);
     const data = modelId === undefined
       ? await call(`/api/cockpit/session-model?id=${q(id)}`)
-      : await postJSON("/api/cockpit/session-model", { id, modelId, remember });
+      : await postJSON("/api/cockpit/session-model", { id, modelId, scope: remember ? "global" : "session" });
     out({ success: true, data, meta: meta(data) });
   } else if (verb === "context-window") {
     const usage = "usage: hermes-studio session context-window <id> [--256k|--512k|--1m|--auto]";
@@ -1392,6 +1402,40 @@ if (cmd === "capabilities") {
   } else {
     process.stderr.write(USAGE);
     fail("bad_request", `unknown session command: ${verb ?? "(none)"}`);
+  }
+} else if (cmd === "model") {
+  // #176: the profile's GLOBAL default model, with no session involved. `model default` reads it;
+  // `model default <id>` sets it through the same atomic write the picker's global action uses.
+  const [verb, ...margs] = rest;
+  const usage = "usage: hermes-studio model default [<provider/model|choiceId>] [--backend <id>] [--profile <name>]";
+  if (verb !== "default") {
+    process.stderr.write(`${usage}\n`);
+    fail("bad_request", `unknown model verb: ${verb ?? "(none)"}`);
+  }
+  let backend = "";
+  let profile;
+  const pos = [];
+  for (let i = 0; i < margs.length; i++) {
+    const a = margs[i];
+    if (a === "--backend") { backend = margs[++i] ?? ""; if (!backend) fail("bad_request", `--backend needs a value (${usage})`); }
+    else if (a.startsWith("--backend=")) backend = a.slice("--backend=".length);
+    else if (a === "--profile") { profile = margs[++i]; if (profile === undefined) fail("bad_request", `--profile needs a value (${usage})`); }
+    else if (a.startsWith("--profile=")) profile = a.slice("--profile=".length);
+    else if (a.startsWith("--")) fail("bad_request", `unknown flag ${a} (${usage})`);
+    else pos.push(a);
+  }
+  if (pos.length > 1) fail("bad_request", `unexpected argument "${pos[1]}" (${usage})`);
+  const params = new URLSearchParams();
+  if (backend) params.set("backend", backend);
+  if (profile !== undefined) params.set("profile", profile);
+  if (pos[0] === undefined) {
+    const qs = params.toString();
+    const data = await call(`/api/cockpit/model-default${qs ? `?${qs}` : ""}`);
+    out({ success: true, data, meta: meta(data) });
+  } else {
+    const body = { modelId: pos[0], ...(backend ? { backend } : {}), ...(profile !== undefined ? { profile } : {}) };
+    const data = await postJSON("/api/cockpit/model-default", body);
+    out({ success: true, data, meta: meta(data) });
   }
 } else if (cmd === "backend") {
   // BACKEND_ROUTES is operator-only: /api/backends is NOT in the /api/cockpit/* whitelist, so a
