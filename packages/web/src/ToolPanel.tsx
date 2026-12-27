@@ -53,6 +53,8 @@ interface Listing {
 export interface PanelTarget {
   path: string;
   line?: number;
+  /** Session cwd for resolving a relative path (set by the file-change panel / active view). */
+  sessionId?: string;
 }
 
 /** The preview column's floor: the tree may not eat below this, or the file being read becomes a
@@ -466,7 +468,8 @@ export function ToolPanel({ v, onClose, onPickWorkspace, focus, panelWidth, pane
         <div className={`panel-split ${target ? "has-preview" : ""} ${treeFolded ? "tree-folded" : ""} ${previewFolded ? "preview-folded" : ""}`}>
           {target ? (
             <div className="preview-col">
-              <FilePreviewPane path={target.path} line={target.line} onClose={() => setTarget(null)} />
+              <FilePreviewPane path={target.path} line={target.line} sessionId={target.sessionId ?? v.info.id}
+                onClose={() => setTarget(null)} />
             </div>
           ) : null}
           <div className="explorer-col" style={{ "--explorer-w": `${explorer.width}px` } as CSSProperties}>

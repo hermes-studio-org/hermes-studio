@@ -9,6 +9,8 @@ export interface FileRequest {
   path: string;
   /** 1-based line to put the cursor on, when the link carried `#L12` / `:12` */
   line?: number;
+  /** The session whose cwd resolves a relative path; absent means the active session at open time. */
+  sessionId?: string;
 }
 
 type Listener = (req: FileRequest) => void;

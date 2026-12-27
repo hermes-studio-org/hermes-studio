@@ -58,9 +58,10 @@ function isConflict(e: unknown): { content: string; hash: string } | null {
   return { content: body.content ?? "", hash: body.hash ?? "" };
 }
 
-export function FilePreviewPane({ path, line, onClose }: {
+export function FilePreviewPane({ path, line, sessionId, onClose }: {
   path: string;
   line?: number;
+  sessionId?: string;
   onClose: () => void;
 }): JSX.Element {
   const [file, setFile] = useState<Loaded | null>(null);
@@ -79,7 +80,7 @@ export function FilePreviewPane({ path, line, onClose }: {
     setLoading(true);
     setError("");
     try {
-      const st = await cockpit.statFile(target);
+      const st = await cockpit.statFile(target, sessionId);
       if (wantRef.current !== target) return;
       // A file whose bytes are not text is drawn from its URL — no reason to pull megabytes
       // through the JSON endpoint (that is how every image used to become "binary file").
@@ -88,7 +89,7 @@ export function FilePreviewPane({ path, line, onClose }: {
         setConflict(null);
         return;
       }
-      const body = await cockpit.readFile(target);
+      const body = await cockpit.readFile(target, sessionId);
       if (wantRef.current !== target) return;
       setFile({ ...st, content: body.content, truncated: body.truncated, binary: body.binary });
       if (!opts.keepDraft) {
@@ -101,7 +102,7 @@ export function FilePreviewPane({ path, line, onClose }: {
     } finally {
       if (wantRef.current === target) setLoading(false);
     }
-  }, []);
+  }, [sessionId]);
 
   useEffect(() => { void load(path); }, [path, load]);
 
@@ -121,7 +122,7 @@ export function FilePreviewPane({ path, line, onClose }: {
     const timer = window.setInterval(() => {
       void (async () => {
         try {
-          const st = await cockpit.statFile(path);
+          const st = await cockpit.statFile(path, sessionId);
           if (wantRef.current !== path || st.hash === file.hash) return;
           if (editing) {
             setConflict({ content: "", hash: st.hash });
@@ -134,7 +135,7 @@ export function FilePreviewPane({ path, line, onClose }: {
       })();
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [file, editing, path, load]);
+  }, [file, editing, path, load, sessionId]);
 
   const dirty = Boolean(file && editing && draft !== file.content);
 
@@ -143,7 +144,7 @@ export function FilePreviewPane({ path, line, onClose }: {
     setBusy(true);
     setNote("");
     try {
-      const out = await cockpit.writeFile(file.path, draft, file.hash);
+      const out = await cockpit.writeFile(file.path, draft, file.hash, sessionId);
       setFile({ ...file, content: draft, hash: out.hash, mtimeMs: out.mtimeMs, size: out.size });
       setEditing(false);
       setNote("saved");
@@ -155,7 +156,7 @@ export function FilePreviewPane({ path, line, onClose }: {
     } finally {
       setBusy(false);
     }
-  }, [file, draft]);
+  }, [file, draft, sessionId]);
 
   // ⌘S/^S saves — the one shortcut every editor has trained into the hand.
   useEffect(() => {
@@ -174,7 +175,7 @@ export function FilePreviewPane({ path, line, onClose }: {
 
   const body = useMemo(() => {
     if (!file) return <div className="tool-note">loading…</div>;
-    if (file.binary && !TEXT_KINDS.has(file.kind)) return <RichBody file={file} />;
+    if (file.binary && !TEXT_KINDS.has(file.kind)) return <RichBody file={file} sessionId={sessionId} />;
     if (editing) {
       return (
         <textarea
@@ -187,7 +188,7 @@ export function FilePreviewPane({ path, line, onClose }: {
       );
     }
     return <TextBody file={file} line={line} />;
-  }, [file, editing, draft, line]);
+  }, [file, editing, draft, line, sessionId]);
 
   // One spelling of "which file" and "what it is called" for the whole head — the download's
   // filename has to be the file's own name, not the panel's last path segment guess.
@@ -221,7 +222,7 @@ export function FilePreviewPane({ path, line, onClose }: {
             browser, the header also covers opening the link some other way. */}
         <a
           className="icon-btn"
-          href={rawFileUrl(filePath, { download: true })}
+          href={rawFileUrl(filePath, { download: true, sessionId })}
           download={fileName}
           title={`download ${fileName}`}
           aria-label="download file"
@@ -230,7 +231,7 @@ export function FilePreviewPane({ path, line, onClose }: {
         </a>
         <a
           className="icon-btn"
-          href={rawFileUrl(filePath)}
+          href={rawFileUrl(filePath, { sessionId })}
           target="_blank"
           rel="noopener noreferrer"
           title={`open ${fileName} in a new tab`}
@@ -294,8 +295,8 @@ export function FilePreviewPane({ path, line, onClose }: {
 }
 
 /** Images/PDF/audio/video: the browser is the renderer, the bytes come from /api/fs/raw. */
-function RichBody({ file }: { file: Loaded }): JSX.Element {
-  const url = rawFileUrl(file.path);
+function RichBody({ file, sessionId }: { file: Loaded; sessionId?: string }): JSX.Element {
+  const url = rawFileUrl(file.path, { sessionId });
   if (file.kind === "image") {
     // #124: the same viewer as a screenshot in chat. The header's “open raw” link stays the
     // place for opening the bytes in a tab; the preview itself is the zoom affordance, and the
@@ -328,7 +329,7 @@ function RichBody({ file }: { file: Loaded }): JSX.Element {
     <div className="tool-note">
       no preview for this type yet ({file.kind})
       <div className="file-fallback">
-        <a className="icon-btn" href={rawFileUrl(file.path, { download: true })} download={file.name}>download</a>
+        <a className="icon-btn" href={rawFileUrl(file.path, { download: true, sessionId })} download={file.name}>download</a>
         <a className="icon-btn" href={url} target="_blank" rel="noopener noreferrer">open in a new tab</a>
       </div>
     </div>

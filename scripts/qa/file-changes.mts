@@ -32,10 +32,12 @@ const NEW_A = "const a = 1;\nconst b = 20;\nconst c = 3;\n";
   check("diff block → 带全文", got[0]?.oldText === OLD_A && got[0]?.newText === MID_A);
 }
 
-// ── 2. 抽取：没有 type，但带 path + oldText/newText（同义写法） ───────────────────────────
+// ── 2. 抽取：edit 类工具没有 type，但带 path + oldText/newText（同义写法） ───────────────────
 {
-  const got = changesOfTool({ content: [{ path: "src/b.ts", oldText: "x\n", newText: "y\n" }] });
-  check("无 type 的 oldText/newText 也认", got.length === 1 && got[0].path === "src/b.ts");
+  const got = changesOfTool({ kind: "edit", content: [{ path: "src/b.ts", oldText: "x\n", newText: "y\n" }] });
+  check("edit 类工具无 type 的 oldText/newText 也认", got.length === 1 && got[0].path === "src/b.ts");
+  const nonEdit = changesOfTool({ kind: "execute", content: [{ path: "src/b.ts", oldText: "x\n", newText: "y\n" }] });
+  check("非 edit 类工具的无 type oldText/newText 不认", nonEdit.length === 0, `got ${nonEdit.length}`);
 }
 
 // ── 3. 抽取：没 path 的调用不产出（bash / 搜索 / 读文件） ─────────────────────────────────
@@ -60,8 +62,8 @@ const NEW_A = "const a = 1;\nconst b = 20;\nconst c = 3;\n";
     "+new line",
     "+another line",
   ].join("\n");
-  const got = changesOfTool({ content: [{ type: "content", content: { type: "text", text: patch } }] });
-  check("text block 里的 unified diff 也认", got.length === 1 && got[0].path === "src/c.ts", got[0]?.path ?? "");
+  const got = changesOfTool({ kind: "edit", content: [{ type: "content", content: { type: "text", text: patch } }] });
+  check("edit 类工具 text block 里的 unified diff 也认", got.length === 1 && got[0].path === "src/c.ts", got[0]?.path ?? "");
   const parsed = parseUnifiedDiff(patch);
   check("unified diff 计数（+2 / −1）", parsed?.insertions === 2 && parsed?.deletions === 1,
     `+${parsed?.insertions} −${parsed?.deletions}`);
@@ -111,6 +113,36 @@ const NEW_A = "const a = 1;\nconst b = 20;\nconst c = 3;\n";
 {
   check("baseName 处理 /", baseName("/a/b/c.ts") === "c.ts");
   check("baseName 处理 \\（Windows cwd）", baseName("C:\\a\\b\\c.ts") === "c.ts");
+}
+
+// ── 9. 不再从命令输出里数假 diff（0.63.3） ──────────────────────────────────────────────
+{
+  const output = [
+    "- **command:** `echo hi`",
+    "- **output:** hi",
+    "- **exit_code:** 0",
+    "--- a/not-a-diff.ts",
+    "+++ b/not-a-diff.ts",
+    "@@ not a hunk header @@",
+    "+just a plus line in prose",
+  ].join("\n");
+  const exec = changesOfTool({ kind: "execute", content: [{ type: "content", content: { type: "text", text: output } }] });
+  check("execute 输出里的 Markdown 列表/伪 diff → 0 个变更", exec.length === 0, `got ${exec.length}`);
+  const terminal = changesOfTool({ kind: "edit", content: [{ type: "content", content: { type: "text", text: output } }] });
+  check("edit 类但无合法 hunk 头 → 0 个变更", terminal.length === 0, `got ${terminal.length}`);
+}
+
+// ── 10. unified diff 解析只在 hunk 内计数，截断/无 hunk 返回 null（0.63.3） ───────────────
+{
+  const truncated = "--- a/x.ts\n+++ b/x.ts\n@@ -1,2 +1,2 @@\n keep\n-old";
+  check("截断的 hunk 返回 null", parseUnifiedDiff(truncated) === null);
+  const noHunk = "--- a/x.ts\n+++ b/x.ts\n+x\n-y\n";
+  check("没有 hunk 返回 null", parseUnifiedDiff(noHunk) === null);
+  const multi = "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-a\n+b\n"
+    + "diff --git a/b.ts b/b.ts\n--- a/b.ts\n+++ b/b.ts\n@@ -1,2 +1,2 @@\n keep\n-c\n+d\n";
+  const parsed = parseUnifiedDiff(multi);
+  check("多文件 diff 只取首个并正确计数", parsed?.path === "a.ts" && parsed?.insertions === 1 && parsed?.deletions === 1,
+    JSON.stringify(parsed));
 }
 
 console.log(`\n${fail === 0 ? "OK" : "FAILED"} — ${pass} passed, ${fail} failed`);
