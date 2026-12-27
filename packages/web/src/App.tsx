@@ -5,6 +5,7 @@ import { UsageToolsPanel } from "./UsageToolsPanel";
 import { ModelList } from "./ModelList";
 import { modelProvider, shortModelName, startModelValue } from "./modelNames";
 import { noteModelUse, useModelUsage } from "./modelUsage";
+import { useAccountUsage } from "./accountUsage";
 import { busyNow, cockpit, composerButtonState, type BackendView, type BlockedSlot, type MsgView, type SessionView, type SetupPick, type StatusNote } from "./state";
 import { Markdown } from "./Markdown";
 import { SettingsPage } from "./SettingsPage";
@@ -5828,6 +5829,8 @@ function Composer({ v, call, onCloseCall }: { v: SessionView; call: boolean; onC
   const [settingsOpen, setSettingsOpen] = useState(false);
   // which toolbar popover is open: "effort" | "model" | null (settings has its own flag)
   const [pop, setPop] = useState<"effort" | "model" | null>(null);
+  // #175: fetched only when the model picker is open; failures stay silent.
+  const accountUsage = useAccountUsage(v.info.backend, pop === "model");
 
   // Grow with the content on EVERY value change — not only on keystrokes: dictation, the slash
   // palette and a restored draft all set `text` programmatically, and a box frozen at 42px is
@@ -6849,6 +6852,7 @@ function Composer({ v, call, onCloseCall }: { v: SessionView; call: boolean; onC
                     models={models}
                     current={currentModel}
                     usage={modelHeat}
+                    accountUsage={accountUsage}
                     pending={v.info.pendingModelId ?? null}
                     bad={modelBad}
                     err={modelErr}
@@ -7081,6 +7085,8 @@ function StartPage({ cwd: initialCwd, onClose, onSubmit, showAttachments = true,
   const [pickEffort, setPickEffort] = useState<string | null>(null);
   const [pickMode, setPickMode] = useState<string | null>(null);
   const [pop, setPop] = useState<null | "model" | "effort" | "mode">(null);
+  // #175: the start page has no session yet, but its backend row already knows the home/profile.
+  const accountUsage = useAccountUsage(backend, pop === "model");
   const [prefs] = useVoicePrefs();
   const dict = useDictation();
   const listening = dict.status === "listening" || dict.status === "recording" || dict.status === "requesting" || dict.status === "connecting";
@@ -7425,6 +7431,7 @@ function StartPage({ cwd: initialCwd, onClose, onSubmit, showAttachments = true,
                       }))}
                       current={modelValue}
                       usage={startModelHeat}
+                      accountUsage={accountUsage}
                       onPick={(id) => { setPickModel(id); setPop(null); }}
                     />
                   </ToolbarSelect>

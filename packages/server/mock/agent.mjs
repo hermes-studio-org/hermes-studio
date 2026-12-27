@@ -287,6 +287,23 @@ const MODELS = [
   // was reported as the four words "Invalid params"). `mock:gone` is that fixture, and it is
   // what the cockpit's refusal path (reason shown in place, picker stays open) is tested on.
   { modelId: "mock:gone", name: "Mock Gone", description: "listed, but this agent refuses it" },
+  // QA-only extra rows (e.g. #175 provider-group usage): a JSON array of {modelId, name,
+  // description}. Kept opt-in so every existing sweep keeps the exact same four rows.
+  ...(() => {
+    try {
+      const raw = JSON.parse(process.env.MOCK_EXTRA_MODELS || "[]");
+      return Array.isArray(raw)
+        ? raw.filter((m) => m && typeof m.modelId === "string" && m.modelId.trim())
+          .map((m) => ({
+            modelId: String(m.modelId),
+            name: m.name == null ? null : String(m.name),
+            description: m.description == null ? null : String(m.description),
+          }))
+        : [];
+    } catch {
+      return [];
+    }
+  })(),
 ];
 const REJECTED = new Set(["mock:gone"]);
 // The sentence hermes puts in the JSON-RPC error's `data.details` for a refused switch

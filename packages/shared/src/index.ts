@@ -817,6 +817,50 @@ export interface UsageView {
   totals?: UsageTotals | null;
 }
 
+/** One account-usage window reported by a provider (Codex Session/Weekly, etc.).
+ *  Mirrors `hermes usage --json` from the runtime; `used_percent` is USED, not remaining. */
+export interface AccountUsageWindow {
+  label: string;
+  used_percent: number | null;
+  resets_at: string | null;
+  detail: string | null;
+}
+
+export interface AccountUsageBalanceEntry {
+  currency: string;
+  total_balance: string;
+  granted_balance: string;
+  topped_up_balance: string;
+}
+
+export interface AccountUsageBalance {
+  available: boolean;
+  entries: AccountUsageBalanceEntry[];
+}
+
+/** Normalized account usage read from the runtime for one provider.
+ *  `reset_credits` / `balance` are additive fields on top of the original CLI JSON. */
+export interface AccountUsageView {
+  provider: string;
+  source: string;
+  title: string;
+  plan: string | null;
+  fetched_at: string;
+  windows: AccountUsageWindow[];
+  details: string[];
+  unavailable_reason: string | null;
+  reset_credits: number | null;
+  balance: AccountUsageBalance | null;
+}
+
+/** Read-only response of `/api/account-usage?backend=<id>&providers=a,b`. Only providers whose
+ *  read actually produced something are present; failures are omitted (UI hides silently). */
+export interface AccountUsageResponse {
+  backend: string;
+  at: number;
+  providers: Record<string, AccountUsageView>;
+}
+
 /** Cumulative token buckets a turn's usage is measured against (ACP `Usage`).
  *  `cacheRead`/`cacheWrite` are null = the agent never reports that bucket (issue #71); a
  *  baseline of null diffs the first REPORTED value as the turn's own, same as undefined. */
