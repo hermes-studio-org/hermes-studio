@@ -55,13 +55,21 @@ skills made visible and switchable** (a repo's `.agents/skills` shows up as a `p
 option instead of being skipped in silence), **background-job completion wake-ups** (a finished
 background process comes back as a turn of its own), an **ACP session that writes its own log files** (`agent.log`/`errors.log`, so a
 cockpit-side failure is diagnosable afterwards), **surface_v1 injection** (dispatch, completion and live-call boundaries travel on the
-ACP `api_content` sidecar, keeping the operator's words as the only text in a turn and operator metadata out of durable transcripts), and a **DeepSeek web backend** (search +
+ACP `api_content` sidecar, keeping the operator's words as the only text in a turn and operator metadata out of durable transcripts), **in-session prompt refresh** (the `/refresh` slash command over ACP and gateway `slash.exec`, so an edited prompt takes effect on the next turn while history stays), and a **DeepSeek web backend** (search +
 extract on the model key) — come from the fork's integration build instead. That is a five-line install:
 [§ Which Hermes to run](docs/installation.md#which-hermes-to-run) — currently the tag
-`studio/hermes-1.1.1+build11/merge-20261228-1513`, on Hermes `v1.1.1`.
+`studio/hermes-1.1.2+build1/merge-20261228-2321`, on Hermes `v1.1.2`.
 
-This build rebases the fork onto Hermes `v1.1.1` and adds truthful compaction lifecycle reporting
-(#165), native Responses compaction when safe with a local `llm_summary` fallback (#168), a self-reported client label on HTTP API steers (#169), background-task snapshots on ACP sessions, early completion frames when settlement writes are slow, and the `hermesStudio.surfaceV1` capability declaration on the ACP initialize response.
+This build rebases the fork onto Hermes `v1.1.2` and re-implements the compaction fixes on the new
+upstream compaction architecture: truthful abort and in-flight summary adoption (#165), native checkpoint
+priority and an explicit native checkpoint entry (#168/#182), one shared compaction decision point (#178),
+checkpoint recovery with structured compaction status (#179), bounded post-checkpoint tool replay, a
+durable prepared-compaction claim, a final-fit veto and bounded deferred continuation (#180). It also
+exposes `/refresh` (alias `/refresh-prompts`) over ACP and gateway `slash.exec` (#181): a refresh records
+an epoch so the next turn rebuilds its system prompt while keeping history, and `/refresh all` stays
+messaging-only. It keeps the self-reported client label on HTTP API steers (#169), background-task
+snapshots on ACP sessions, early completion frames when settlement writes are slow, and the
+`hermesStudio.surfaceV1` capability declaration on the ACP initialize response.
 
 This build also honours the silence contract on Studio completion wakes: a machine turn with nothing to say returns `[SILENT]` and produces no chat bubble, and the completion note carries the instruction so no acknowledgement noise is sent.
 

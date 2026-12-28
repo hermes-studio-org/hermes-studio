@@ -64,17 +64,17 @@ version and `+build<N>` say exactly which baseline and which fork build this is.
 `studio/vX.Y.Z/...` format used a fork-build counter that could be mistaken for an upstream
 version, so it is retired. `N` counts fork builds of that upstream baseline; a new upstream release starts again at `build1`. The timestamp in the last segment sorts, so "newest" is a `sort -V`.
 
-**Current integration build: `studio/hermes-1.1.1+build11/merge-20261228-1513`** — the newest tag on the fork,
-built on Hermes `v1.1.1`. It rebases the fork's ACP patches onto upstream v1.1.1 and adds truthful
-compaction lifecycle reporting (#165), native Responses compaction when safe with a local `llm_summary`
-fallback (#168), a self-reported client label on HTTP API steers (#169), background-task snapshots on
-ACP sessions, early completion frames when settlement writes are slow, and the `hermesStudio.surfaceV1`
-capability declaration on the ACP initialize response. It also carries structured
-`statusKind` values on status frames and logs unknown toolset names requested by a cockpit; both replace
-silent prose/name guessing in older builds.
+**Current integration build: `studio/hermes-1.1.2+build1/merge-20261228-2321`** — the newest tag on the fork,
+built on Hermes `v1.1.2`. It rebases the fork's ACP patches onto upstream v1.1.2 (65 carried commits plus one
+alignment fix), re-implements the compaction fixes on the new `agent/compaction/` architecture, and exposes
+prompt refresh as `/refresh` over ACP and gateway `slash.exec` (#181). It also carries a self-reported client
+label on HTTP API steers (#169), background-task snapshots on ACP sessions, early completion frames when
+settlement writes are slow, and the `hermesStudio.surfaceV1` capability declaration on the ACP initialize
+response. It still carries structured `statusKind` values on status frames and logs unknown toolset names
+requested by a cockpit; both replace silent prose/name guessing in older builds.
 This line is for orientation only, not the source of truth: the
 `TAG=$(…)` step below resolves the newest one on every run, so read it there if this sentence
-ever looks stale.
+never looks stale.
 
 Build 8 adds structured provider account usage to `hermes usage --json`: Codex snapshots carry
 reset credits from `rate_limit_reset_credits`, and DeepSeek reports its account balance from
@@ -115,6 +115,18 @@ hygiene pass — resumes only its unsent step once when that pass lands within t
 without new input. Status rows merge monotonically per operation id, so a replayed or stale frame
 cannot regress a completed row, a `resumed` frame only claims adoption when adoption was already
 confirmed, and non-retryable or cancelled outcomes no longer tell the operator to retry.
+
+Build 1 on Hermes v1.1.2 retires the fork's own compaction modules in favour of fixes on the
+upstream `agent/compaction/` structure (upstream refactored compaction in v1.1.2): truthful abort and
+in-flight summary adoption (#165), an explicit native checkpoint entry with native priority over a
+running text worker (#168/#182), one shared compaction decision point (#178), checkpoint recovery
+with structured compaction status (#179), and bounded post-checkpoint tool replay, a durable
+prepared-compaction claim, a final-fit veto with a real output reserve, and bounded deferred
+continuation (#180). An unknown output reserve is never treated as zero, and a waiting turn resumes
+its unsent step at most once within the deadline. It also exposes `/refresh` (alias
+`/refresh-prompts`) over ACP and gateway `slash.exec` (#181): a refresh records an epoch for the
+current session so the next turn rebuilds its system prompt while keeping history; `/refresh all`
+stays messaging-only.
 
 This build reports each session's tool inventory (names, descriptions, input schemas and MCP
 server provenance) to the cockpit over ACP at session attach — the gateway's `tools.schema` RPC
@@ -178,7 +190,7 @@ the fork is an upgrade, never a requirement.
 Moving to a newer build is a fetch + checkout in that same tree — `git fetch --depth=1 origin tag
 <tag> && git checkout <tag>` — not a reinstall; a running slot picks it up the next time it
 restarts. When the new tag moves to a newer upstream baseline (for example Hermes `v1.0.3` →
-`v1.1.1`), update the installed Hermes runtime first (`hermes update`, or re-run the installer) so
+`v1.1.2`), update the installed Hermes runtime first (`hermes update`, or re-run the installer) so
 the Python dependencies match the new baseline before switching the fork checkout.
 
 ### Coming from a build that ran on Hermes 0.22 or older
