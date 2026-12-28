@@ -23,6 +23,7 @@ import type {
   MorningBriefItem,
   ObserverStateView,
 } from "../../shared/src/index";
+import { mergeCompactionStatus } from "../../shared/src/index";
 import { blockKeyOf, foldTextRow, reindexBlocks } from "./transcript";
 import { changesOfTool, type ToolChange } from "./changes";
 import { completionOf, type CompletionReceipt } from "./completion";
@@ -2463,21 +2464,28 @@ export class Cockpit {
   }
 
   /** Insert or update the ONE status row owned by a compaction id (issue #179). Replayed identical
-   *  frames are a no-op; a new phase rewrites the same row (key / at / position preserved). */
+   *  frames are a no-op; a new phase rewrites the same row (key / at / position preserved).
+   *  Issue #180 E: the merge is monotonic per id — a stale/replayed older frame is ignored (never
+   *  regresses the phase or moves the clock), and confirmed adoption survives later resumed frames. */
   #applyCompaction(v: SessionView, entry: CompactionStatusEntry, touch = true): void {
     const at = Date.now();
     const idx = v.notes.findIndex((n) => n.compaction?.id === entry.id);
     if (idx >= 0) {
       const prev = v.notes[idx];
-      if (prev.text === entry.text && JSON.stringify(prev.compaction) === JSON.stringify(entry.compaction)) return;
+      const merged = mergeCompactionStatus(prev.compaction, entry.compaction);
+      // Stale / replayed / out-of-order frame: no row change, no notice, no clock movement.
+      if (!merged) return;
+      if (prev.text === entry.text && JSON.stringify(prev.compaction) === JSON.stringify(merged)) return;
       v.notes[idx] = {
         ...prev,
         kind: entry.statusKind ?? prev.kind ?? "compaction",
         text: entry.text,
-        compaction: entry.compaction,
+        compaction: merged,
         compactionAt: at,
       };
     } else {
+      const merged = mergeCompactionStatus(null, entry.compaction);
+      if (!merged) return;
       const afterKey = v.msgs.length ? v.msgs[v.msgs.length - 1].key : null;
       v.notes.push({
         key: `cmp-${entry.id}`,
@@ -2485,7 +2493,7 @@ export class Cockpit {
         text: entry.text,
         at,
         afterKey,
-        compaction: entry.compaction,
+        compaction: merged,
         compactionAt: at,
       });
       if (v.notes.length > 200) v.notes.splice(0, v.notes.length - 200);

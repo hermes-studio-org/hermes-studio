@@ -79,7 +79,7 @@ import type {
   TurnOutcome,
 } from "../../../shared/src/index.js";
 export type { TurnOutcome } from "../../../shared/src/index.js";
-import { estimateStreamTokens } from "../../../shared/src/index.js";
+import { estimateStreamTokens, mergeCompactionStatus } from "../../../shared/src/index.js";
 import { wireSessions } from "../session-wire.js";
 import { acceptsToolWrite, acceptsWriteFrom, clampExplanation, clampTitle, demoteInProgress, foldPlanUpdate, hasUnfinished, normalizeItems, v2PlanEnabled } from "../plan/plan.js";
 import { PLAN_GUIDANCE_ACTIVE, PLAN_GUIDANCE_INTRO, PLAN_GUIDANCE_NATIVE } from "../../../shared/src/index.js";
@@ -5707,13 +5707,18 @@ export class SessionManager {
       // below (text + statusKind → persisted note), which is what keeps older agents working.
       const compaction = compactionOf(u);
       if (compaction) {
-        const entry: CompactionStatusEntry = { id: compaction.id, text: statusText, statusKind, compaction };
         const prev = live.compactions.get(compaction.id);
-        if (prev && prev.text === entry.text && prev.statusKind === entry.statusKind
-          && JSON.stringify(prev.compaction) === JSON.stringify(entry.compaction)) {
+        if (prev && prev.text === statusText && prev.statusKind === statusKind
+          && JSON.stringify(prev.compaction) === JSON.stringify(compaction)) {
           // Replayed identical frame: idempotent, no second event, no duplicate notice.
           return;
         }
+        // issue #180 E: a stale/out-of-order frame for an operation id must never regress the
+        // retained projection (or a reconnect snapshot would lie), and confirmed adoption is
+        // retained across later resumed frames. Null means the frame was ignored.
+        const merged = mergeCompactionStatus(prev?.compaction, compaction);
+        if (!merged) return;
+        const entry: CompactionStatusEntry = { id: compaction.id, text: statusText, statusKind, compaction: merged };
         // Re-insert so the newest compaction sorts last in the snapshot (Map keeps insertion order).
         live.compactions.delete(compaction.id);
         live.compactions.set(compaction.id, entry);
@@ -5722,7 +5727,7 @@ export class SessionManager {
           if (oldest === undefined) break;
           live.compactions.delete(oldest);
         }
-        this.#emit({ t: "status", sessionId: live.info.id, text: statusText, statusKind, compaction });
+        this.#emit({ t: "status", sessionId: live.info.id, text: statusText, statusKind, compaction: merged });
         return;
       }
       const category = noteCategoryOf(statusText, statusKind);

@@ -1410,6 +1410,50 @@ export interface CompactionStatusEntry {
   compaction: CompactionStatus;
 }
 
+/** Monotonic order of one compaction run's phases (issue #180 E). A replayed or out-of-order
+ *  frame with a LOWER rank must never overwrite a row that has already advanced. `failed` and
+ *  `cancelled` share the terminal rank with `completed`; they are different terminal outcomes, so
+ *  a same-rank phase switch is rejected too (the first terminal outcome is final). */
+export const COMPACTION_PHASE_RANK: Record<CompactionPhase, number> = {
+  started: 0,
+  waiting: 1,
+  fallback: 2,
+  completed: 3,
+  failed: 3,
+  cancelled: 3,
+  resumed: 4,
+};
+
+/**
+ * Merge an incoming compaction frame into the existing status for the same operation id
+ * (issue #180 E). Returns the merged status, or `null` when the frame is stale / replayed /
+ * out-of-order and must be ignored (no regression, no duplicate notice).
+ *
+ * Rules:
+ *  - phase rank never decreases; a terminal `failed`/`cancelled` is final and cannot switch to
+ *    another phase (including `resumed`); `resumed` can only follow `completed` or `resumed`;
+ *  - adoption is confirmed ONLY by `completed` with `adopted=true`; a lone `resumed` frame with
+ *    `adopted=false` is not an adoption event;
+ *  - once adoption was independently confirmed, later frames retain it (never downgraded).
+ */
+export function mergeCompactionStatus(
+  prev: CompactionStatus | null | undefined,
+  next: CompactionStatus,
+): CompactionStatus | null {
+  const confirmedNow = next.phase === "completed" && next.adopted === true;
+  if (!prev) return { ...next, adopted: confirmedNow };
+  const prevAdopted = prev.adopted === true;
+  const terminalFailure = prev.phase === "failed" || prev.phase === "cancelled";
+  if (terminalFailure && next.phase !== prev.phase) return null;
+  if (prev.phase === "resumed" && next.phase !== "resumed") return null;
+  const prevRank = COMPACTION_PHASE_RANK[prev.phase];
+  const nextRank = COMPACTION_PHASE_RANK[next.phase];
+  if (nextRank < prevRank) return null;
+  if (nextRank === prevRank && next.phase !== prev.phase) return null;
+  const adopted = prevAdopted || confirmedNow;
+  return { ...next, adopted };
+}
+
 /** 一条记忆召回条目 —— `note` 行 `payload.items` 的元素（issue #37）。
  *
  *  「recalled 8 memories」只说记忆被用上了，没说用上的是哪几条，于是「召回错了/召回旧了」和

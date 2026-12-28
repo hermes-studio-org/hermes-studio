@@ -40,11 +40,12 @@ const RETAINED: Record<CompactionRetained | "unknown", string> = {
   unknown: "保留的输入未说明",
 };
 
-/** Explicit retry guidance: never a bare boolean. */
+/** Explicit retry guidance: never a bare boolean. A non-retryable failure says so plainly and
+ *  never contradicts itself by also instructing a manual retry (issue #180 E). */
 function retryText(retryable: boolean | null): string {
   if (retryable === true) return "需要你重试：请重新发送这条消息";
-  if (retryable === false) return "重试无济于事：请检查模型与上下文窗口后再手动重试";
-  return "是否可重试未说明：如需继续请重新发送";
+  if (retryable === false) return "不可重试：请检查模型与上下文窗口设置";
+  return "是否可重试未说明";
 }
 
 /**
@@ -73,7 +74,11 @@ export function compactionStatusLine(c: CompactionStatus, elapsedNowMs?: number)
         ? `压缩完成并已采纳（${label}）· 总耗时 ${formatCompactionDuration(c.elapsedMs)}`
         : `压缩结果未被采纳（${label}）· 耗时 ${formatCompactionDuration(c.elapsedMs)}`;
     case "resumed":
-      return `已恢复执行（${label} 已采纳）`;
+      // A resumed frame alone is NOT an adoption event (issue #180 E): say adoption only when a
+      // confirmed `completed`/`adopted=true` was retained for this operation id.
+      return c.adopted
+        ? `已恢复执行（${label} 已采纳）`
+        : `已恢复执行（${label}）`;
     case "failed":
       return `压缩失败，任务已停止（${label}）· ${RETAINED[c.retained ?? "unknown"]} · ${retryText(c.retryable)}`;
     case "cancelled":
