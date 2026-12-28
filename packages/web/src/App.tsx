@@ -19,6 +19,7 @@ import { MemoryPanel } from "./MemoryPanel";
 import { WorkflowPanel } from "./WorkflowPanel";
 import { clockHM, messageTime, relTime, stamp } from "./time";
 import { durationWords, turnLineLabel, turnLinePhase, turnPulseState } from "./turn-state";
+import { compactionStatusLine } from "./compaction";
 import { backendChoices, markOf } from "./agents";
 import { CallMode } from "./CallMode";
 import { LiveCall } from "./LiveCall";
@@ -2759,9 +2760,26 @@ function BackgroundRow({ v }: { v: SessionView }): JSX.Element | null {
  *  「回忆了几条记忆」「上下文压缩过」「有警告」事后还有意义，刷新一次就消失是丢信息。真正的呼吸声
  *  （provider 倒计时、租约闲聊）不落库，仍然只活在 state.ts 的 `notes` 里，随回合结束消失。 */
 function StatusNoteRow({ n }: {
-  n: Pick<StatusNote, "key" | "kind" | "text" | "at"> & { hits?: number; items?: StatusNoteItem[]; truncated?: boolean };
+  n: Pick<StatusNote, "key" | "kind" | "text" | "at" | "compaction" | "compactionAt"> & { hits?: number; items?: StatusNoteItem[]; truncated?: boolean };
 }): JSX.Element {
   const clock = new Date(n.at);
+  // Structured compaction (issue #179): one row per compaction id, rendered in the SAME status area
+  // as traditional text compression. `waiting` ticks its elapsed time once a second from the last
+  // frame's elapsedMs — no percentage, no invented progress; terminal phases show only the
+  // producer's total, and `completed` claims success only when adopted is true.
+  const c = n.compaction;
+  const [now, setNow] = useState(n.compactionAt ?? n.at);
+  useEffect(() => {
+    if (!c || c.phase !== "waiting") return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [c?.id, c?.phase, c?.elapsedMs, n.compactionAt]);
+  const line = c
+    ? compactionStatusLine(c, c.phase === "waiting"
+        ? c.elapsedMs + Math.max(0, now - (n.compactionAt ?? n.at))
+        : undefined)
+    : n.text;
   const hh = `${String(clock.getHours()).padStart(2, "0")}:${String(clock.getMinutes()).padStart(2, "0")}:${String(clock.getSeconds()).padStart(2, "0")}`;
   // 「recalled 8 memories」只说记忆被用上了，没说用上的是哪几条 —— 展开就是这行唯一缺的那半句话
   // （issue #37）。没有条目的行（压缩、警告、别家 agent 的状态行）保持原来那一行，一个像素都不变。
@@ -2784,9 +2802,18 @@ function StatusNoteRow({ n }: {
     return () => ro.disconnect();
   }, [open, items.length]);
   return (
-    <div className="status-note" data-kind={n.kind || "lifecycle"} role="note" title={clock.toLocaleString()}>
+    <div
+      className={`status-note${c ? " status-note-compaction" : ""}`}
+      data-kind={n.kind || "lifecycle"}
+      data-compaction-id={c?.id}
+      data-phase={c?.phase}
+      data-method={c?.method}
+      data-adopted={c ? (c.adopted ? "true" : "false") : undefined}
+      role="note"
+      title={c ? `${clock.toLocaleString()} · ${n.text}` : clock.toLocaleString()}
+    >
       <span className="status-note-time">{hh}</span>
-      <span className="status-note-text">{n.text}</span>
+      <span className="status-note-text">{line}</span>
       {items.length ? (
         <>
           <button

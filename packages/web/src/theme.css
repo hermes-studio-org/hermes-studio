@@ -597,6 +597,12 @@ button { font: inherit; }
 /* 两种值得区分的语气：警告（降级/被拦截）与完成（压缩结束）。其余保持安静。 */
 .status-note[data-kind="warn"] { color: var(--warn, #c07a12); border-left-color: var(--warn, #c07a12); }
 .status-note[data-kind="compacted"] { color: var(--ok, #3f8f5f); border-left-color: var(--ok, #3f8f5f); }
+/* Structured compaction (issue #179): same row shape as the traditional text compaction. Green
+   only for an ADOPTED completion; fallback/failure/cancellation use the attention colour. */
+.status-note[data-phase="completed"][data-adopted="true"] { color: var(--ok, #3f8f5f); border-left-color: var(--ok, #3f8f5f); }
+.status-note[data-phase="fallback"],
+.status-note[data-phase="failed"],
+.status-note[data-phase="cancelled"] { color: var(--warn, #c07a12); border-left-color: var(--warn, #c07a12); }
 /* 一轮的 token 账（issue #70）：比状态行更安静 —— 数字用等宽好对齐，整行略暗，
    别抢回复本身；「未上报」时更淡（它不是错误，只是这个 agent 没有这个能力）。 */
 .turn-usage { font-size: 11px; color: var(--text-dim); opacity: 0.85; }

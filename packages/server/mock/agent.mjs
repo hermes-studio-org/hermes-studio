@@ -920,6 +920,93 @@ const agent = () => ({
       }
     }
 
+    // `[compaction:<scenario>]` — issue #179 structured compaction frames on the existing status
+    // carrier (`_meta.hermes = { kind:"status", statusKind:"compaction", text, compaction }`). A
+    // compacted run keeps ONE id across every phase; the cockpit must update one row in place.
+    // Scenarios cover the §5 Studio UI acceptance: native inline, delayed native checkpoint
+    // (waiting + elapsed growing), fallback, failed, cancelled, an unadopted completion, duplicate
+    // frames, a long wait for reconnect, and a malformed object that must fall back to the text path.
+    const cmpM = /\[compaction:([a-z_]+)\]/.exec(text);
+    if (cmpM) {
+      const scenario = cmpM[1];
+      const cid = `cmp-${scenario}-${sessionId}-${Date.now().toString(36)}`;
+      const baseC = {
+        id: cid, phase: "started", method: "native_inline", fallbackReason: null,
+        elapsedMs: 0, adopted: false, retained: null, retryable: null,
+      };
+      const emitC = (patch, delay, sentence) => {
+        setTimeout(() => {
+          void send(agent._conn, sessionId, {
+            sessionUpdate: "agent_thought_chunk",
+            _meta: { hermes: {
+              kind: "status", statusKind: "compaction",
+              text: sentence ?? "🗜️ Compacting context (mock fixture)",
+              compaction: { ...baseC, ...patch },
+            } },
+            content: { type: "text", text: "" },
+          }).catch(() => undefined);
+        }, delay);
+      };
+      if (scenario === "inline") {
+        emitC({}, 100, "🗜️ Compacting context — native inline");
+        emitC({ phase: "waiting", elapsedMs: 1200 }, 700, "🗜️ Compacting context — waiting inline");
+        emitC({ phase: "completed", elapsedMs: 3200, adopted: true }, 1400, "✓ Context compaction complete");
+        emitC({ phase: "resumed", elapsedMs: 3300 }, 1800, "▶ Resumed after compaction");
+      } else if (scenario === "delayed") {
+        emitC({ phase: "started", method: "native_checkpoint" }, 100, "🗜️ Compacting context — native checkpoint");
+        for (let i = 0; i < 3; i++) {
+          emitC({ phase: "waiting", method: "native_checkpoint", elapsedMs: 1000 + i * 1000 }, 900 + i * 1000,
+            "⏳ Waiting for native checkpoint");
+        }
+        emitC({ phase: "completed", method: "native_checkpoint", elapsedMs: 5200, adopted: true }, 3900,
+          "✓ Context compaction complete");
+        emitC({ phase: "resumed", method: "native_checkpoint", elapsedMs: 5300 }, 4400,
+          "▶ Resumed after compaction");
+      } else if (scenario === "fallback") {
+        emitC({ phase: "started", method: "native_checkpoint" }, 100, "🗜️ Compacting context — native checkpoint");
+        emitC({ phase: "waiting", method: "native_checkpoint", elapsedMs: 800 }, 700, "⏳ Waiting for native checkpoint");
+        emitC({ phase: "fallback", method: "local_summary", fallbackReason: "原生 checkpoint 超时未返回", elapsedMs: 2500 }, 1600,
+          "↪ Falling back to local summary");
+        emitC({ phase: "completed", method: "local_summary", elapsedMs: 4800, adopted: true }, 2700,
+          "✓ Context compaction complete");
+        emitC({ phase: "resumed", method: "local_summary", elapsedMs: 4900 }, 3200, "▶ Resumed after compaction");
+      } else if (scenario === "failed") {
+        emitC({ phase: "started", method: "native_checkpoint" }, 100, "🗜️ Compacting context — native checkpoint");
+        emitC({ phase: "failed", method: "native_checkpoint", retained: "new_input", retryable: true, elapsedMs: 1500 }, 900,
+          "✗ Compaction failed");
+      } else if (scenario === "cancelled") {
+        emitC({ phase: "started", method: "local_summary" }, 100, "🗜️ Compacting context — local summary");
+        emitC({ phase: "cancelled", method: "local_summary", retained: "turn", retryable: false, elapsedMs: 1800 }, 900,
+          "✗ Compaction cancelled");
+      } else if (scenario === "unadopted") {
+        emitC({ phase: "started", method: "local_summary" }, 100, "🗜️ Compacting context — local summary");
+        emitC({ phase: "completed", method: "local_summary", elapsedMs: 2000, adopted: false }, 800,
+          "✓ Context compaction complete (not adopted)");
+      } else if (scenario === "dupe") {
+        for (const d of [100, 350, 500]) emitC({}, d, "🗜️ Compacting context — duplicate start");
+        for (const d of [800, 1050]) emitC({ phase: "waiting", elapsedMs: 1000 }, d, "⏳ Waiting (duplicate)");
+        for (const d of [1500, 1700]) emitC({ phase: "completed", elapsedMs: 2400, adopted: true }, d, "✓ Context compaction complete");
+      } else if (scenario === "reconnect") {
+        emitC({ phase: "started", method: "native_checkpoint" }, 100, "🗜️ Compacting context — native checkpoint");
+        for (let i = 0; i < 30; i++) {
+          emitC({ phase: "waiting", method: "native_checkpoint", elapsedMs: 1000 + i * 1000 }, 600 + i * 1000,
+            "⏳ Waiting for native checkpoint");
+        }
+      } else if (scenario === "invalid") {
+        // Malformed object → the server must NOT emit structured detail; old text path applies.
+        setTimeout(() => {
+          void send(agent._conn, sessionId, {
+            sessionUpdate: "agent_thought_chunk",
+            _meta: { hermes: {
+              kind: "status", statusKind: "compaction", text: "🗜️ Compacting context (malformed detail)",
+              compaction: { id: "bad", phase: "bogus", method: "native_inline" },
+            } },
+            content: { type: "text", text: "" },
+          }).catch(() => undefined);
+        }, 150);
+      }
+    }
+
     // `[recall]` — 记忆召回行带条目（issue #37）：与 `[status]` 同一个载体，多一个 `items`，
     // 形状照 fork `acp_adapter/events.py:make_status_cb`。故意给一条带 tags、一条超长（验证展开后
     // 换行而不是把行撑破），并用 `truncated` 说明后面还有 —— 界面上要能看出折叠、展开、截断三件事。

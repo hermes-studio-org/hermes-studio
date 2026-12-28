@@ -481,6 +481,9 @@ const sessionsEvent = (): ServerEvent => ({
   // Background snapshots (issue #22) ride this frame for the same reason pending approvals do: they are
   // STATE, and a page that connects or refreshes after the agent last spoke still has to be current.
   background: mgr.backgroundSnapshots(),
+  // Structured compaction statuses (issue #179) are STATE too: a page that refreshes mid-wait must
+  // still show the one status that is current instead of an empty history.
+  compactions: mgr.compactionSnapshots(),
 });
 
 const TOPO_WINDOW_DEFAULT = 3 * 86400_000;

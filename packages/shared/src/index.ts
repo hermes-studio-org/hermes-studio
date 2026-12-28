@@ -996,7 +996,7 @@ export function estimateStreamTokens(text: string): number {
 
 export type ServerEvent =
   | { t: "hello"; clientId: string; resumed: boolean }
-  | { t: "sessions"; sessions: SessionInfo[]; /** current background snapshots, for a page that connects AFTER the frame that carried them */ background?: { sessionId: string; tasks: BackgroundTask[] }[]; /** rows on disk with NO process and no archive flag — they belong in 工作空间 beside the live ones (a crashed slot must not look archived, and must not vanish from the rail either) */ cold?: SessionInfo[]; /** rows the operator explicitly archived (archivedAt set) — the 已归档 section, whatever their process state */ archived?: SessionInfo[]; /** requests already waiting for an answer, so a page that connects or refreshes learns about them (they are STATE; the events happened before it existed) */ pending?: PermissionRequestView[] }
+  | { t: "sessions"; sessions: SessionInfo[]; /** current background snapshots, for a page that connects AFTER the frame that carried them */ background?: { sessionId: string; tasks: BackgroundTask[] }[]; /** latest structured compaction statuses per live session (issue #179) — STATE, re-sent on attach so a reload during a wait still shows exactly that one status */ compactions?: { sessionId: string; entries: CompactionStatusEntry[] }[]; /** rows on disk with NO process and no archive flag — they belong in 工作空间 beside the live ones (a crashed slot must not look archived, and must not vanish from the rail either) */ cold?: SessionInfo[]; /** rows the operator explicitly archived (archivedAt set) — the 已归档 section, whatever their process state */ archived?: SessionInfo[]; /** requests already waiting for an answer, so a page that connects or refreshes learns about them (they are STATE; the events happened before it existed) */ pending?: PermissionRequestView[] }
   | { t: "session"; session: SessionInfo }
   | { t: "messages"; sessionId: string; messages: StoredMessage[]; hasMore: boolean; partial?: boolean }
   | { t: "message"; message: StoredMessage; /** text to APPEND for a streamed block that grew (absent
@@ -1085,7 +1085,12 @@ export type ServerEvent =
    *  turn and forgets it at turn-end (stored, it would put 「recalled 8 memories」 above a
    *  conversation from last week). Carrier on the ACP side: an empty thought chunk tagged
    *  `_meta.hermes.kind = "status"`. */
-  | { t: "status"; sessionId: string; text: string; statusKind?: string }
+  | { t: "status"; sessionId: string; text: string; statusKind?: string;
+      /** Structured compaction detail (issue #179 §4.5), present only when the agent sent a
+       *  valid `_meta.hermes.compaction` object. Same frame, same in-session status area as the
+       *  traditional text compaction — the page renders one status per `compaction.id`, updated
+       *  in place. Live STATE, retained by the server and re-sent on attach (like `background`). */
+      compaction?: CompactionStatus }
   /** Background processes this session still has (issue #22) — the ACP equivalent of the desktop's
    *  status stack, and the reason a turn can end while work goes on.
    *
@@ -1367,6 +1372,43 @@ export type ClientCommand =
   | { t: "workflow-continue"; instanceId: string }
   | { t: "workflow-cancel"; instanceId: string }
   | { t: "workflow-node-chat"; instanceId: string; nodeId: string; text: string };
+
+/** Structured compaction phases (issue #179). A compaction run keeps ONE `id` across all phases;
+ *  the page updates its single status row in place. `adopted` is true only on `completed`, and only
+ *  after the session actually adopted the result. */
+export type CompactionPhase = "started" | "waiting" | "fallback" | "completed" | "resumed" | "failed" | "cancelled";
+
+/** Which mechanism is doing the work (issue #179). */
+export type CompactionMethod = "native_inline" | "native_checkpoint" | "local_summary" | "prepared_summary";
+
+/** What input the session kept when a compaction failed or was cancelled. */
+export type CompactionRetained = "new_input" | "turn" | "tool_results";
+
+/** The exact contract of `_meta.hermes.compaction` (issue #179). No percentages, ever. */
+export interface CompactionStatus {
+  /** same run across every phase of one compaction */
+  id: string;
+  phase: CompactionPhase;
+  method: CompactionMethod;
+  /** why the method changed (fallback only), null otherwise */
+  fallbackReason: string | null;
+  elapsedMs: number;
+  /** true ONLY on `completed`, and only after the result was truly adopted */
+  adopted: boolean;
+  retained: CompactionRetained | null;
+  /** whether the operator needs to retry (failed / cancelled); null when unknown */
+  retryable: boolean | null;
+}
+
+/** One retained compaction status, as re-sent in the `sessions` snapshot on attach. */
+export interface CompactionStatusEntry {
+  id: string;
+  /** the sentence the agent's status carrier carried (kept for title/debug; the page composes
+   *  its own phase copy from the structured fields) */
+  text: string;
+  statusKind?: string;
+  compaction: CompactionStatus;
+}
 
 /** 一条记忆召回条目 —— `note` 行 `payload.items` 的元素（issue #37）。
  *
