@@ -5,6 +5,8 @@ import type {
   BackgroundTask,
   BgDoneTask,
   ClientCommand,
+  CompactionStatus,
+  CompactionStatusEntry,
   ModelSwitchScope,
   PermissionDecision,
   PermissionRequestView,
@@ -294,6 +296,12 @@ export interface StatusNote {
   text: string;
   at: number;
   afterKey: string | null;
+  /** Structured compaction detail (issue #179), when this row is one compaction run. The row is
+   *  updated IN PLACE by `compaction.id`; it is never duplicated and never persisted. */
+  compaction?: CompactionStatus;
+  /** When the last structured compaction frame for this row arrived — the anchor the waiting
+   *  clock counts from (elapsedMs + now − compactionAt), so the row can tick without a new frame. */
+  compactionAt?: number;
 }
 
 export interface SessionView {
@@ -2454,6 +2462,37 @@ export class Cockpit {
     }
   }
 
+  /** Insert or update the ONE status row owned by a compaction id (issue #179). Replayed identical
+   *  frames are a no-op; a new phase rewrites the same row (key / at / position preserved). */
+  #applyCompaction(v: SessionView, entry: CompactionStatusEntry, touch = true): void {
+    const at = Date.now();
+    const idx = v.notes.findIndex((n) => n.compaction?.id === entry.id);
+    if (idx >= 0) {
+      const prev = v.notes[idx];
+      if (prev.text === entry.text && JSON.stringify(prev.compaction) === JSON.stringify(entry.compaction)) return;
+      v.notes[idx] = {
+        ...prev,
+        kind: entry.statusKind ?? prev.kind ?? "compaction",
+        text: entry.text,
+        compaction: entry.compaction,
+        compactionAt: at,
+      };
+    } else {
+      const afterKey = v.msgs.length ? v.msgs[v.msgs.length - 1].key : null;
+      v.notes.push({
+        key: `cmp-${entry.id}`,
+        kind: entry.statusKind ?? "compaction",
+        text: entry.text,
+        at,
+        afterKey,
+        compaction: entry.compaction,
+        compactionAt: at,
+      });
+      if (v.notes.length > 200) v.notes.splice(0, v.notes.length - 200);
+    }
+    if (touch) v.lastAt = at;
+  }
+
   apply(e: ServerEvent): void {
     switch (e.t) {
       case "hello":
@@ -2497,6 +2536,25 @@ export class Cockpit {
           const seen = new Set(e.background.map((b) => b.sessionId));
           for (const b of e.background) this.#view(b.sessionId).background = b.tasks;
           for (const [id, v] of this.byId) if (!seen.has(id) && v.background?.length) v.background = [];
+        }
+        // Structured compaction statuses (issue #179) are STATE for the same reason: a page that
+        // connects or refreshes during a wait must still show that ONE status (never a duplicate),
+        // and a row the server no longer retains (process died, run superseded) must not linger.
+        if (e.compactions) {
+          const seen = new Set<string>();
+          for (const c of e.compactions) {
+            seen.add(c.sessionId);
+            const v = this.#view(c.sessionId);
+            const ids = new Set(c.entries.map((en) => en.id));
+            for (const en of c.entries) this.#applyCompaction(v, en, false);
+            const kept = v.notes.filter((n) => !n.compaction || ids.has(n.compaction.id));
+            if (kept.length !== v.notes.length) v.notes = kept;
+          }
+          for (const [id, v] of this.byId) {
+            if (seen.has(id)) continue;
+            const kept = v.notes.filter((n) => !n.compaction);
+            if (kept.length !== v.notes.length) v.notes = kept;
+          }
         }
         // Requests still waiting for an answer are STATE, not only events: a page that loads or
         // refreshes after they were raised never saw the event, and would show an empty screen
@@ -2703,6 +2761,14 @@ export class Cockpit {
       // own. The row keeps its original `at`, so 「started 13:24:07」 survives the heartbeat rewrite.
       case "status": {
         const v = this.#view(e.sessionId);
+        // Structured compaction (issue #179): one row per compaction id, updated in place — never
+        // appended per heartbeat, never coalesced into a neighbour, never a duplicate notice.
+        if (e.compaction) {
+          this.#applyCompaction(v, {
+            id: e.compaction.id, text: e.text, statusKind: e.statusKind, compaction: e.compaction,
+          });
+          break;
+        }
         const at = Date.now();
         const last = v.notes[v.notes.length - 1];
         const afterKey = v.msgs.length ? v.msgs[v.msgs.length - 1].key : null;

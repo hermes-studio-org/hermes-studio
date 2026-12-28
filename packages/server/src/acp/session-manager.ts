@@ -55,6 +55,11 @@ import type {
   AttachmentSummary,
   BackgroundTask,
   BackendId,
+  CompactionMethod,
+  CompactionPhase,
+  CompactionRetained,
+  CompactionStatus,
+  CompactionStatusEntry,
   ConfigOptionView,
   ModelSwitchResult,
   ModelSwitchScope,
@@ -932,6 +937,11 @@ interface LiveSession {
    *  turn is over. Transient STATE, never a transcript row — 「2 个后台任务在跑」 is true now and false in
    *  five minutes, and a stored row would hang a dead process under a conversation from last month. */
   background: BackgroundTask[];
+  /** Latest structured compaction status per compaction id (issue #179), insertion-ordered (oldest
+   *  first, updated in place). Live STATE: a page that attaches mid-wait is re-sent this snapshot
+   *  (see compactionSnapshots), so a reconnect still shows exactly ONE status. Cleared when the
+   *  agent process dies — a stale wait must not outlive the process that was waiting. */
+  compactions: Map<string, CompactionStatusEntry>;
   /** Completion sentences that arrived while the turn was BUSY (#22), in order. Held rather than
    *  dropped: the agent is the intended reader, and a completion lost to bad timing means work the
    *  operator has to notice and redo by hand. Drained one at a time at turn-end — each opens its own
@@ -1917,7 +1927,7 @@ export class SessionManager {
       },
       child, busy: false, pendingPermissions: new Map(), alwaysAllow: new Set(),
       approvalSeq: new Map(), skillNoticeSeq: new Map(), stderrBuf: [],
-      background: [], pendingCompletions: [],
+      background: [], pendingCompletions: [], compactions: new Map(),
       // A rebuilt LiveSession restarts its turn counter at 0, so the "which turn has this session
       // already finished" watermark no longer describes the same numbering — keeping it would make
       // every registration of the new run look older than the last settled turn and be answered with
@@ -2469,7 +2479,7 @@ export class SessionManager {
       },
       child, busy: false, pendingPermissions: new Map(), alwaysAllow: new Set(),
       approvalSeq: new Map(), skillNoticeSeq: new Map(), stderrBuf: [],
-      background: [], pendingCompletions: [],
+      background: [], pendingCompletions: [], compactions: new Map(),
       // A rebuilt LiveSession restarts its turn counter at 0, so the "which turn has this session
       // already finished" watermark no longer describes the same numbering — keeping it would make
       // every registration of the new run look older than the last settled turn and be answered with
@@ -5486,6 +5496,17 @@ export class SessionManager {
     }));
   }
 
+  /** Every live session's retained structured compaction statuses (issue #179), for a page that
+   *  attaches AFTER the frames that carried them. Like `backgroundSnapshots`: STATE re-sent on
+   *  every `sessions` frame, empties included so "nothing active" is distinguishable from "no news".
+   *  One entry per compaction id — replaying the same id updates that entry, never adds a second. */
+  compactionSnapshots(): { sessionId: string; entries: CompactionStatusEntry[] }[] {
+    return [...this.#sessions.values()].map((s) => ({
+      sessionId: s.info.id,
+      entries: [...s.compactions.values()],
+    }));
+  }
+
   #emitSessions(): void {
     // ALL THREE buckets, every time. This is the SAME event the HTTP path builds (`sessionsEvent()`
     // in index.ts), and the client replaces its lists wholesale from whatever arrives — so emitting
@@ -5501,6 +5522,7 @@ export class SessionManager {
       archived: wireSessions(this.archived()),
       pending: this.pendingPermissions(),
       background: this.backgroundSnapshots(),
+      compactions: this.compactionSnapshots(),
     });
   }
 
@@ -5678,6 +5700,31 @@ export class SessionManager {
     const statusText = statusLineOf(u);
     if (statusText) {
       const statusKind = statusKindOf(u);
+      // issue #179 §4.5: a valid structured `compaction` object keeps native compaction as visible
+      // as traditional text compression. Same carrier, same in-session status area — but this is
+      // live STATE updated in place by id (never appended as rows, never re-notified), retained on
+      // the slot and re-sent on attach. An absent or malformed object falls through to the old path
+      // below (text + statusKind → persisted note), which is what keeps older agents working.
+      const compaction = compactionOf(u);
+      if (compaction) {
+        const entry: CompactionStatusEntry = { id: compaction.id, text: statusText, statusKind, compaction };
+        const prev = live.compactions.get(compaction.id);
+        if (prev && prev.text === entry.text && prev.statusKind === entry.statusKind
+          && JSON.stringify(prev.compaction) === JSON.stringify(entry.compaction)) {
+          // Replayed identical frame: idempotent, no second event, no duplicate notice.
+          return;
+        }
+        // Re-insert so the newest compaction sorts last in the snapshot (Map keeps insertion order).
+        live.compactions.delete(compaction.id);
+        live.compactions.set(compaction.id, entry);
+        while (live.compactions.size > 8) {
+          const oldest = live.compactions.keys().next().value;
+          if (oldest === undefined) break;
+          live.compactions.delete(oldest);
+        }
+        this.#emit({ t: "status", sessionId: live.info.id, text: statusText, statusKind, compaction });
+        return;
+      }
       const category = noteCategoryOf(statusText, statusKind);
       if (category) {
         // 落库（操作者 2026-10-18 选的 A 档）：刷新页面、重连、换设备之后，这行还在。
@@ -5920,6 +5967,12 @@ export class SessionManager {
     if (live.background.length) {
       live.background = [];
       this.#emit({ t: "background", sessionId: live.info.id, tasks: [] });
+    }
+    // A wait owned by the dead process is no longer true; a reconnecting page must not read it as
+    // still running. Clearing the snapshot makes the next `sessions` frame drop the row.
+    if (live.compactions.size) {
+      live.compactions.clear();
+      this.#emitSessions();
     }
     live.pendingCompletions = [];
     // #59：等这一轮的调用方不能永远等下去 —— agent 死了，那一轮不会有结尾
@@ -7003,6 +7056,63 @@ function statusKindOf(u: Record<string, unknown>): string | undefined {
   const meta = u?._meta as { hermes?: { statusKind?: unknown } } | undefined;
   const kind = meta?.hermes?.statusKind;
   return typeof kind === "string" && kind ? kind : undefined;
+}
+
+const COMPACTION_PHASES: readonly CompactionPhase[] = [
+  "started", "waiting", "fallback", "completed", "resumed", "failed", "cancelled",
+];
+const COMPACTION_METHODS: readonly CompactionMethod[] = [
+  "native_inline", "native_checkpoint", "local_summary", "prepared_summary",
+];
+const COMPACTION_RETAINED: readonly CompactionRetained[] = ["new_input", "turn", "tool_results"];
+
+/** The structured compaction detail on a status carrier (issue #179), or null.
+ *
+ *  Shape: `_meta.hermes = { kind: "status", statusKind?, text, compaction: { id, phase, method,
+ *  fallbackReason, elapsedMs, adopted, retained, retryable } }`.
+ *
+ *  Read STRICTLY: every contract field must be present with the contracted type/value. A missing or
+ *  malformed field returns null, which makes the caller fall through to the pre-existing text path
+ *  (status + statusKind → persisted note) — that is the backward-compatibility promise for older
+ *  agents and for a producer mid-deploy. `adopted` is normalised to true only on `completed`: a
+ *  frame that claims adoption in another phase must never make the page show a success.
+ */
+export function compactionOf(u: Record<string, unknown>): CompactionStatus | null {
+  if (hermesKindOf(u) !== "status") return null;
+  const raw = hermesPayload(u).compaction;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const has = (k: string): boolean => Object.prototype.hasOwnProperty.call(r, k);
+  if (!has("id") || !has("phase") || !has("method") || !has("fallbackReason") || !has("elapsedMs")
+    || !has("adopted") || !has("retained") || !has("retryable")) return null;
+  const id = typeof r.id === "string" ? r.id.trim() : "";
+  if (!id) return null;
+  if (typeof r.phase !== "string" || !(COMPACTION_PHASES as readonly string[]).includes(r.phase)) return null;
+  if (typeof r.method !== "string" || !(COMPACTION_METHODS as readonly string[]).includes(r.method)) return null;
+  const fallbackReason = r.fallbackReason === null
+    ? null
+    : typeof r.fallbackReason === "string" ? r.fallbackReason : undefined;
+  if (fallbackReason === undefined) return null;
+  if (typeof r.elapsedMs !== "number" || !Number.isFinite(r.elapsedMs) || r.elapsedMs < 0) return null;
+  if (typeof r.adopted !== "boolean") return null;
+  const retained = r.retained === null
+    ? null
+    : typeof r.retained === "string" && (COMPACTION_RETAINED as readonly string[]).includes(r.retained)
+      ? (r.retained as CompactionRetained) : undefined;
+  if (retained === undefined) return null;
+  const retryable = r.retryable === null ? null : typeof r.retryable === "boolean" ? r.retryable : undefined;
+  if (retryable === undefined) return null;
+  const phase = r.phase as CompactionPhase;
+  return {
+    id,
+    phase,
+    method: r.method as CompactionMethod,
+    fallbackReason,
+    elapsedMs: Math.max(0, Math.round(r.elapsedMs)),
+    adopted: phase === "completed" && r.adopted === true,
+    retained,
+    retryable,
+  };
 }
 
 /** 哪些状态行值得留档（操作者 2026-10-18 选的是 A 档）。
