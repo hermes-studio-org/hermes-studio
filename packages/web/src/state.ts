@@ -2479,14 +2479,19 @@ export class Cockpit {
       // Issue #180 review r2: only a phase change or a genuine elapsed increase moves the ticking
       // clock. A duplicate waiting frame with the same elapsedMs but a new carrier text must not
       // reset `compactionAt` (the displayed elapsed would drop by however long it had been ticking).
-      const clockMoved = prev.compaction?.phase !== merged.phase
-        || merged.elapsedMs > (prev.compaction?.elapsedMs ?? -1);
+      const pc = prev.compaction as CompactionStatus;
+      const prevE = pc.elapsedMs;
+      const prevAt = prev.compactionAt ?? at;
+      const phaseChanged = pc.phase !== merged.phase;
+      // A newer waiting frame whose elapsed grew less than the locally ticked time must not make
+      // the display go backwards: anchor the tick so the shown value is max(previous, merged).
+      const anchor = phaseChanged ? at : Math.min(at, prevAt + Math.max(0, merged.elapsedMs - prevE));
       v.notes[idx] = {
         ...prev,
         kind: entry.statusKind ?? prev.kind ?? "compaction",
         text: entry.text,
         compaction: merged,
-        compactionAt: clockMoved ? at : (prev.compactionAt ?? at),
+        compactionAt: anchor,
       };
     } else {
       const merged = mergeCompactionStatus(null, entry.compaction);

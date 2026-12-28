@@ -1411,9 +1411,10 @@ export interface CompactionStatusEntry {
 }
 
 /** Monotonic order of one compaction run's phases (issue #180 E). A replayed or out-of-order
- *  frame with a LOWER rank must never overwrite a row that has already advanced. `failed` and
- *  `cancelled` share the terminal rank with `completed`; they are different terminal outcomes, so
- *  a same-rank phase switch is rejected too (the first terminal outcome is final). */
+ *  frame with a LOWER rank must never overwrite a row that has already advanced. `failed`,
+ *  `cancelled` and `completed` share the terminal rank: a terminal failure/cancellation is
+ *  final, an ADOPTED completion is final success, but an UNADOPTED completion may still be
+ *  replaced by a real failure/cancellation for the same id. */
 export const COMPACTION_PHASE_RANK: Record<CompactionPhase, number> = {
   started: 0,
   waiting: 1,
@@ -1464,7 +1465,6 @@ export function mergeCompactionStatus(
   const prevRank = COMPACTION_PHASE_RANK[prev.phase];
   const nextRank = COMPACTION_PHASE_RANK[next.phase];
   if (nextRank < prevRank) return null;
-  if (nextRank === prevRank && next.phase !== prev.phase) return null;
   const adopted = prevAdopted || trustedAdoption;
   return { ...next, adopted, elapsedMs };
 }

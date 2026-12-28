@@ -47,7 +47,7 @@ function retryText(retryable: boolean | null, phase: "failed" | "cancelled"): st
   if (retryable === true) return "需要你重试：请重新发送这条消息";
   if (retryable === false) {
     return phase === "cancelled"
-      ? "不可重试：本次压缩已取消，未自动继续"
+      ? "不可重试：未自动继续"
       : "不可重试：请检查模型与上下文窗口设置";
   }
   return "是否可重试未说明";
