@@ -1433,25 +1433,40 @@ export const COMPACTION_PHASE_RANK: Record<CompactionPhase, number> = {
  *  - phase rank never decreases; a terminal `failed`/`cancelled` is final and cannot switch to
  *    another phase (including `resumed`); `resumed` can only follow `completed` or `resumed`;
  *  - adoption is confirmed ONLY by `completed` with `adopted=true`; a lone `resumed` frame with
- *    `adopted=false` is not an adoption event;
- *  - once adoption was independently confirmed, later frames retain it (never downgraded).
+ *    `adopted=false` is not an adoption event. A `resumed` frame (or snapshot entry — the server
+ *    already normalizes live wire frames and merges snapshots) with `adopted=true` carries a
+ *    previously confirmed adoption and is kept;
+ *  - once adoption was independently confirmed, later frames retain it (never downgraded);
+ *  - an ADOPTED `completed` is final success; an UNADOPTED `completed` is not final — a failure
+ *    or cancellation for the same id is allowed to replace it (the task did not take the result);
+ *  - elapsedMs is monotonic for the lifecycle: same-phase or later frames never regress it.
  */
 export function mergeCompactionStatus(
   prev: CompactionStatus | null | undefined,
   next: CompactionStatus,
 ): CompactionStatus | null {
-  const confirmedNow = next.phase === "completed" && next.adopted === true;
-  if (!prev) return { ...next, adopted: confirmedNow };
+  // The server normalizes live wire frames to `adopted=true` only on `completed`, but a snapshot
+  // re-sends its already-merged entry, so a `resumed` row may legitimately arrive adopted=true.
+  const trustedAdoption = (next.phase === "completed" || next.phase === "resumed") && next.adopted === true;
+  if (!prev) return { ...next, adopted: trustedAdoption };
   const prevAdopted = prev.adopted === true;
+  const prevFinalSuccess = prev.phase === "completed" && prevAdopted;
+  const prevUnadoptedCompleted = prev.phase === "completed" && !prevAdopted;
   const terminalFailure = prev.phase === "failed" || prev.phase === "cancelled";
   if (terminalFailure && next.phase !== prev.phase) return null;
-  if (prev.phase === "resumed" && next.phase !== "resumed") return null;
+  // Adopted completion is final success; an unadopted completion may still turn into a real
+  // failure/cancellation for the same id (see the "not final" note above).
+  if (prevFinalSuccess && next.phase !== "completed" && next.phase !== "resumed") return null;
+  const elapsedMs = Math.max(prev.elapsedMs, next.elapsedMs);
+  if (prevUnadoptedCompleted && (next.phase === "failed" || next.phase === "cancelled")) {
+    return { ...next, elapsedMs, adopted: false };
+  }
   const prevRank = COMPACTION_PHASE_RANK[prev.phase];
   const nextRank = COMPACTION_PHASE_RANK[next.phase];
   if (nextRank < prevRank) return null;
   if (nextRank === prevRank && next.phase !== prev.phase) return null;
-  const adopted = prevAdopted || confirmedNow;
-  return { ...next, adopted };
+  const adopted = prevAdopted || trustedAdoption;
+  return { ...next, adopted, elapsedMs };
 }
 
 /** 一条记忆召回条目 —— `note` 行 `payload.items` 的元素（issue #37）。

@@ -41,10 +41,15 @@ const RETAINED: Record<CompactionRetained | "unknown", string> = {
 };
 
 /** Explicit retry guidance: never a bare boolean. A non-retryable failure says so plainly and
- *  never contradicts itself by also instructing a manual retry (issue #180 E). */
-function retryText(retryable: boolean | null): string {
+ *  never contradicts itself by also instructing a manual retry (issue #180 E). The reason is
+ *  phase-aware: a cancelled run is not a model/context-window settings problem (review r2 #4). */
+function retryText(retryable: boolean | null, phase: "failed" | "cancelled"): string {
   if (retryable === true) return "需要你重试：请重新发送这条消息";
-  if (retryable === false) return "不可重试：请检查模型与上下文窗口设置";
+  if (retryable === false) {
+    return phase === "cancelled"
+      ? "不可重试：本次压缩已取消，未自动继续"
+      : "不可重试：请检查模型与上下文窗口设置";
+  }
   return "是否可重试未说明";
 }
 
@@ -80,9 +85,9 @@ export function compactionStatusLine(c: CompactionStatus, elapsedNowMs?: number)
         ? `已恢复执行（${label} 已采纳）`
         : `已恢复执行（${label}）`;
     case "failed":
-      return `压缩失败，任务已停止（${label}）· ${RETAINED[c.retained ?? "unknown"]} · ${retryText(c.retryable)}`;
+      return `压缩失败，任务已停止（${label}）· ${RETAINED[c.retained ?? "unknown"]} · ${retryText(c.retryable, "failed")}`;
     case "cancelled":
-      return `压缩已取消，任务已停止（${label}）· ${RETAINED[c.retained ?? "unknown"]} · ${retryText(c.retryable)}`;
+      return `压缩已取消，任务已停止（${label}）· ${RETAINED[c.retained ?? "unknown"]} · ${retryText(c.retryable, "cancelled")}`;
     default:
       return label;
   }

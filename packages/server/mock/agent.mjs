@@ -1018,6 +1018,18 @@ const agent = () => ({
           "▶ Resumed after compaction");
         emitC({ phase: "resumed", method: "native_checkpoint", elapsedMs: 1600, adopted: false }, 1300,
           "▶ Resumed again after compaction");
+      } else if (scenario === "waitchurn") {
+        // issue #180 review r2: same-phase stale/duplicate waiting frames must neither regress
+        // elapsedMs nor reset the client's ticking clock (each carries a different carrier text).
+        emitC({ phase: "started", method: "native_checkpoint" }, 100, "🗜️ Compacting context — native checkpoint");
+        emitC({ phase: "waiting", method: "native_checkpoint", elapsedMs: 2000 }, 300,
+          "⏳ Waiting for native checkpoint (first carrier)");
+        emitC({ phase: "waiting", method: "native_checkpoint", elapsedMs: 1200 }, 1600,
+          "⏳ Waiting for native checkpoint (stale lower elapsed)");
+        emitC({ phase: "waiting", method: "native_checkpoint", elapsedMs: 2000 }, 2600,
+          "⏳ Waiting for native checkpoint (duplicate carrier text)");
+        emitC({ phase: "completed", method: "native_checkpoint", elapsedMs: 2600, adopted: true }, 4200,
+          "✓ Context compaction complete");
       } else if (scenario === "failed_noretry") {
         // issue #180 E: non-retryable failure must not ask for a manual retry.
         emitC({ phase: "started", method: "native_checkpoint" }, 100, "🗜️ Compacting context — native checkpoint");

@@ -2476,12 +2476,17 @@ export class Cockpit {
       // Stale / replayed / out-of-order frame: no row change, no notice, no clock movement.
       if (!merged) return;
       if (prev.text === entry.text && JSON.stringify(prev.compaction) === JSON.stringify(merged)) return;
+      // Issue #180 review r2: only a phase change or a genuine elapsed increase moves the ticking
+      // clock. A duplicate waiting frame with the same elapsedMs but a new carrier text must not
+      // reset `compactionAt` (the displayed elapsed would drop by however long it had been ticking).
+      const clockMoved = prev.compaction?.phase !== merged.phase
+        || merged.elapsedMs > (prev.compaction?.elapsedMs ?? -1);
       v.notes[idx] = {
         ...prev,
         kind: entry.statusKind ?? prev.kind ?? "compaction",
         text: entry.text,
         compaction: merged,
-        compactionAt: at,
+        compactionAt: clockMoved ? at : (prev.compactionAt ?? at),
       };
     } else {
       const merged = mergeCompactionStatus(null, entry.compaction);

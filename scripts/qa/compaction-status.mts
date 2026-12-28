@@ -288,6 +288,91 @@ console.log("\n[2b] store merge: stale/replayed frames never regress; adoption o
   check("reconnect snapshot merge keeps the completed row (no localStorage-only regression)",
     rowOf("cmp-180")?.compaction?.phase === "completed" && rowOf("cmp-180")?.compaction?.adopted === true,
     JSON.stringify(rowOf("cmp-180")?.compaction ?? null));
+
+  // 9) review r2 #1: a FRESH page seeded from a server snapshot must keep confirmed adoption on a
+  //    `resumed` row (the server already merged completed/adopted -> resumed while retaining it).
+  store.apply({
+    t: "sessions", sessions: [{ id: "s181", title: "fresh", status: "running" }],
+    compactions: [{ sessionId: "s181", entries: [
+      { id: "cmp-180-fresh-resumed", text: "agent sentence", statusKind: "compaction",
+        compaction: base({ id: "cmp-180-fresh-resumed", phase: "resumed", method: "native_checkpoint",
+          elapsedMs: 1500, adopted: true }) },
+    ] }],
+  } as never);
+  const freshRow = (store.byId.get("s181")?.notes ?? []).find((n: { compaction?: CompactionStatus }) =>
+    n.compaction?.id === "cmp-180-fresh-resumed") as { compaction?: CompactionStatus } | undefined;
+  check("fresh page snapshot keeps confirmed adoption on a resumed row",
+    freshRow?.compaction?.phase === "resumed" && freshRow?.compaction?.adopted === true,
+    JSON.stringify(freshRow?.compaction ?? null));
+  check("…and the fresh resumed row's copy shows the retained adoption",
+    Boolean(freshRow?.compaction) && /恢复执行/.test(compactionStatusLine(freshRow!.compaction!))
+    && /已采纳/.test(compactionStatusLine(freshRow!.compaction!)),
+    freshRow?.compaction ? compactionStatusLine(freshRow.compaction) : "missing");
+
+  // 10) review r2 #2: same-phase stale frames must not regress elapsedMs
+  store.apply(ev("started", { method: "native_inline" }, "cmp-180-elapsed-wait") as never);
+  store.apply({ ...ev("waiting", { method: "native_inline", elapsedMs: 5000 }, "cmp-180-elapsed-wait"), text: "waiting newer" } as never);
+  store.apply({ ...ev("waiting", { method: "native_inline", elapsedMs: 1000 }, "cmp-180-elapsed-wait"), text: "waiting stale" } as never);
+  check("same-phase stale waiting keeps the larger elapsedMs (5000, not 1000)",
+    rowOf("cmp-180-elapsed-wait")?.compaction?.elapsedMs === 5000
+    && rowOf("cmp-180-elapsed-wait")?.compaction?.phase === "waiting",
+    JSON.stringify(rowOf("cmp-180-elapsed-wait")?.compaction ?? null));
+
+  store.apply(ev("started", { method: "native_inline" }, "cmp-180-elapsed-done") as never);
+  store.apply(ev("completed", { method: "native_inline", elapsedMs: 5200, adopted: true }, "cmp-180-elapsed-done") as never);
+  store.apply(ev("completed", { method: "native_inline", elapsedMs: 4800, adopted: false }, "cmp-180-elapsed-done") as never);
+  check("same-phase stale completed keeps elapsedMs 5200 and adopted=true",
+    rowOf("cmp-180-elapsed-done")?.compaction?.elapsedMs === 5200
+    && rowOf("cmp-180-elapsed-done")?.compaction?.adopted === true,
+    JSON.stringify(rowOf("cmp-180-elapsed-done")?.compaction ?? null));
+
+  // 11) review r2 #2: duplicate waiting with identical elapsedMs but a new carrier text must not
+  //     move compactionAt (the ticking clock would drop by however long the row had been ticking)
+  store.apply(ev("started", { method: "native_checkpoint" }, "cmp-180-tick") as never);
+  store.apply({ ...ev("waiting", { method: "native_checkpoint", elapsedMs: 1500 }, "cmp-180-tick"), text: "waiting carrier A" } as never);
+  const tickAt = rowOf("cmp-180-tick")?.compactionAt;
+  await sleep(20);
+  store.apply({ ...ev("waiting", { method: "native_checkpoint", elapsedMs: 1500 }, "cmp-180-tick"), text: "waiting carrier B" } as never);
+  const tickRow = rowOf("cmp-180-tick");
+  check("duplicate waiting with new carrier text keeps compactionAt (does not reset the tick)",
+    tickRow?.text === "waiting carrier B" && tickRow?.compactionAt === tickAt
+    && tickRow?.compaction?.elapsedMs === 1500,
+    JSON.stringify(tickRow));
+
+  // 12) review r2 #3: an unadopted `completed` is NOT a final outcome — a real failure or
+  //     cancellation for the same id must be allowed to replace it
+  store.apply(ev("started", { method: "native_checkpoint" }, "cmp-180-latefail") as never);
+  store.apply(ev("completed", { method: "native_checkpoint", elapsedMs: 900, adopted: false }, "cmp-180-latefail") as never);
+  store.apply(ev("failed", { method: "native_checkpoint", retained: "new_input", retryable: true, elapsedMs: 1200 }, "cmp-180-latefail") as never);
+  check("unadopted completed followed by failed same id shows the real failure",
+    rowOf("cmp-180-latefail")?.compaction?.phase === "failed"
+    && rowOf("cmp-180-latefail")?.compaction?.adopted === false
+    && /失败/.test(lineOf("cmp-180-latefail")) && !/未被采纳/.test(lineOf("cmp-180-latefail")),
+    JSON.stringify(rowOf("cmp-180-latefail")?.compaction ?? null));
+
+  store.apply(ev("started", { method: "local_summary" }, "cmp-180-latecancel") as never);
+  store.apply(ev("completed", { method: "local_summary", elapsedMs: 900, adopted: false }, "cmp-180-latecancel") as never);
+  store.apply(ev("cancelled", { method: "local_summary", retained: "turn", retryable: false, elapsedMs: 1100 }, "cmp-180-latecancel") as never);
+  check("unadopted completed followed by cancelled same id shows the cancellation",
+    rowOf("cmp-180-latecancel")?.compaction?.phase === "cancelled"
+    && /取消/.test(lineOf("cmp-180-latecancel")),
+    JSON.stringify(rowOf("cmp-180-latecancel")?.compaction ?? null));
+
+  store.apply(ev("started", { method: "native_checkpoint" }, "cmp-180-finalfail") as never);
+  store.apply(ev("completed", { method: "native_checkpoint", elapsedMs: 900, adopted: true }, "cmp-180-finalfail") as never);
+  store.apply(ev("failed", { method: "native_checkpoint", retained: "new_input", retryable: true, elapsedMs: 1200 }, "cmp-180-finalfail") as never);
+  check("adopted completed stays final: later failed same id is rejected",
+    rowOf("cmp-180-finalfail")?.compaction?.phase === "completed"
+    && rowOf("cmp-180-finalfail")?.compaction?.adopted === true,
+    JSON.stringify(rowOf("cmp-180-finalfail")?.compaction ?? null));
+
+  // 13) review r2 #4: cancelled + retryable=false copy is phase-aware (not a settings problem)
+  store.apply(ev("started", { method: "local_summary" }, "cmp-180-cancel-nr") as never);
+  store.apply(ev("cancelled", { method: "local_summary", retained: "turn", retryable: false, elapsedMs: 1800 }, "cmp-180-cancel-nr") as never);
+  const cancelNr = lineOf("cmp-180-cancel-nr");
+  check("cancelled retryable=false says not retryable without blaming model/context settings",
+    /取消/.test(cancelNr) && /不可重试/.test(cancelNr) && !/模型|上下文窗口/.test(cancelNr)
+    && !/请.*重试|手动重试|请重新发送/.test(cancelNr), cancelNr);
 }
 
 // ── 3. rendered copy ───────────────────────────────────────────────────────────────────────────
@@ -320,12 +405,13 @@ console.log("\n[3] rendered copy: phase copy, labels, durations, no percentages,
   check("failed retryable=true is actionable (no non-retryable wording)",
     /请重新发送/.test(failed) && !/不可重试/.test(failed), failed);
   const cancelled = line({ phase: "cancelled", retained: "turn", retryable: false });
-  check("cancelled says the task stopped, what was retained and retry guidance",
-    /取消/.test(cancelled) && /任务已停止/.test(cancelled) && /当前回合已保留/.test(cancelled) && /重试/.test(cancelled), cancelled);
+  check("cancelled says the task stopped, what was retained and that it is not retryable",
+    /取消/.test(cancelled) && /任务已停止/.test(cancelled) && /当前回合已保留/.test(cancelled)
+    && /不可重试/.test(cancelled), cancelled);
   check("cancelled is distinct from failure and completion (no failure/success claim)",
     !/失败/.test(cancelled) && !/完成/.test(cancelled), cancelled);
-  check("cancelled non-retryable asks for no manual retry",
-    !/请.*重试|手动重试|请重新发送/.test(cancelled), cancelled);
+  check("cancelled non-retryable asks for no manual retry and does not blame model/context settings",
+    !/请.*重试|手动重试|请重新发送/.test(cancelled) && !/模型|上下文窗口/.test(cancelled), cancelled);
   const resumedAlone = line({ phase: "resumed", method: "local_summary", adopted: false });
   check("resumed alone (adopted=false) never asserts adoption",
     /恢复执行/.test(resumedAlone) && !/采纳/.test(resumedAlone), resumedAlone);
