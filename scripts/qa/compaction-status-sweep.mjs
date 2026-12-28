@@ -220,6 +220,8 @@ try {
     && /完成/.test(dDone?.text ?? "") && /总耗时/.test(dDone?.text ?? ""), dDone?.text);
   const dResumed = await waitRow((n) => n.id === delayedId && n.phase === "resumed", 8000);
   check("resumed is shown only when the resumed phase arrives", /恢复执行/.test(dResumed?.text ?? ""), dResumed?.text);
+  check("resumed after confirmed adoption retains adopted=true and shows it",
+    dResumed?.adopted === "true" && /已采纳/.test(dResumed?.text ?? ""), JSON.stringify(dResumed));
   check("started → waiting → completed → resumed remains ONE row", (await rowsForId(delayedId)).length === 1,
     `${(await rowsForId(delayedId)).length} rows`);
   await shot("02-completed-resumed.png");
@@ -244,15 +246,29 @@ try {
   const failed = await waitRow((n) => n.id?.startsWith("cmp-failed-") && n.phase === "failed", 10000);
   check("failed row says the task stopped, what is retained and how to retry",
     /失败/.test(failed?.text ?? "") && /任务已停止/.test(failed?.text ?? "") && /新输入已保留/.test(failed?.text ?? "")
-    && /重试/.test(failed?.text ?? ""), failed?.text);
+    && /需要你重试/.test(failed?.text ?? ""), failed?.text);
   await shot("04-failed.png");
   await waitIdle();
   await prompt("[compaction:cancelled]");
   const cancelled = await waitRow((n) => n.id?.startsWith("cmp-cancelled-") && n.phase === "cancelled", 10000);
-  check("cancelled row says the task stopped, what is retained and how to retry",
+  check("cancelled row says the task stopped, what is retained and that it is not retryable",
     /取消/.test(cancelled?.text ?? "") && /任务已停止/.test(cancelled?.text ?? "") && /当前回合已保留/.test(cancelled?.text ?? "")
-    && /重试/.test(cancelled?.text ?? ""), cancelled?.text);
+    && /不可重试/.test(cancelled?.text ?? "") && !/模型|上下文窗口/.test(cancelled?.text ?? ""), cancelled?.text);
+  check("cancelled is distinct from failure/completion and asks for no manual retry",
+    Boolean(cancelled) && !/失败/.test(cancelled?.text ?? "") && !/完成/.test(cancelled?.text ?? "")
+    && !/请.*重试|手动重试|请重新发送/.test(cancelled?.text ?? ""), cancelled?.text);
   await shot("05-cancelled.png");
+
+  // ---- 4b. non-retryable failure: no manual retry instruction --------------------------------
+  console.log("\n[4b] non-retryable failure");
+  await waitIdle();
+  await prompt("[compaction:failed_noretry]");
+  const failedNoRetry = await waitRow((n) => n.id?.startsWith("cmp-failed_noretry-") && n.phase === "failed", 10000);
+  check("failed retryable=false says not retryable and asks for no manual retry",
+    /失败/.test(failedNoRetry?.text ?? "") && /任务已停止/.test(failedNoRetry?.text ?? "")
+    && /新输入已保留/.test(failedNoRetry?.text ?? "") && /不可重试/.test(failedNoRetry?.text ?? "")
+    && !/请.*重试|手动重试|请重新发送/.test(failedNoRetry?.text ?? ""), failedNoRetry?.text);
+  await shot("05b-failed-noretry.png");
 
   // ---- 5. unadopted completion must NOT read as success ----------------------------------------
   console.log("\n[5] unadopted completion is not success");
@@ -277,6 +293,99 @@ try {
   const ids = allNotes.filter((n) => n.id).map((n) => n.id);
   check("every compaction id has exactly one row in the whole transcript",
     ids.every((id) => ids.filter((x) => x === id).length === 1), JSON.stringify(ids));
+
+  // ---- 5b. resumed semantics: adoption only from confirmed completion --------------------------
+  console.log("\n[5b] resumed adoption semantics");
+  await waitIdle();
+  await prompt("[compaction:resumed_unadopted]");
+  const resumedAlone = await waitRow((n) => n.id?.startsWith("cmp-resumed_unadopted-") && n.phase === "resumed", 10000);
+  check("resumed alone (adopted=false, no prior confirmation) never claims adoption",
+    Boolean(resumedAlone) && resumedAlone?.adopted === "false" && /恢复执行/.test(resumedAlone?.text ?? "")
+    && !/采纳/.test(resumedAlone?.text ?? ""), JSON.stringify(resumedAlone));
+  await waitIdle();
+  await prompt("[compaction:resumed_after_adopt]");
+  const resumedAdopted = await waitRow((n) => n.id?.startsWith("cmp-resumed_after_adopt-") && n.phase === "resumed", 10000);
+  const resumedAdoptedId = resumedAdopted?.id;
+  await sleep(800);
+  const resumedAdoptedAfter = (await rowsForId(resumedAdoptedId))[0];
+  check("confirmed adoption is retained across later resumed frames and still ONE row",
+    Boolean(resumedAdoptedAfter) && resumedAdoptedAfter?.adopted === "true"
+    && /恢复执行/.test(resumedAdoptedAfter?.text ?? "") && /已采纳/.test(resumedAdoptedAfter?.text ?? "")
+    && (await rowsForId(resumedAdoptedId)).length === 1, JSON.stringify(resumedAdoptedAfter));
+  await shot("06a-resumed-adoption.png");
+
+  // review r2 #1: a fresh page loading the reconnect snapshot must keep the confirmed adoption
+  // that the server already merged onto the resumed row.
+  await send("Page.navigate", { url: `${BASE}/?session=${SID}` });
+  await sleep(600);
+  const resumedReload = await waitRow((n) => n.id === resumedAdoptedId && n.phase === "resumed", 15000);
+  check("fresh-page snapshot keeps confirmed adoption on a resumed row (已采纳, one row)",
+    Boolean(resumedReload) && resumedReload?.adopted === "true"
+    && /恢复执行/.test(resumedReload?.text ?? "") && /已采纳/.test(resumedReload?.text ?? "")
+    && (await rowsForId(resumedAdoptedId)).length === 1,
+    JSON.stringify(resumedReload));
+  await shot("06a2-resumed-reload.png");
+
+  // ---- 6b. stale/replayed frames + reconnect snapshot do not regress the row -------------------
+  console.log("\n[6b] stale replay + reconnect snapshot");
+  await waitIdle();
+  await prompt("[compaction:replay]");
+  const replayRow = await waitRow((n) => n.id?.startsWith("cmp-replay-") && n.phase === "completed", 10000);
+  const replayId = replayRow?.id;
+  const replayText = replayRow?.text;
+  const noteCountBeforeStale = (await notes()).length;
+  await sleep(1400);
+  const replayAfterStale = (await rowsForId(replayId))[0];
+  check("stale waiting/started replays never regress the completed row",
+    Boolean(replayAfterStale) && replayAfterStale?.phase === "completed" && replayAfterStale?.adopted === "true",
+    JSON.stringify(replayAfterStale));
+  check("completed elapsed is frozen (copy unchanged after stale replays) and no %",
+    replayAfterStale?.text === replayText && !/%/.test(replayAfterStale?.text ?? ""),
+    `${replayText} | ${replayAfterStale?.text}`);
+  check("stale replays add no repeated status notice", (await notes()).length === noteCountBeforeStale,
+    `${noteCountBeforeStale} → ${(await notes()).length}`);
+  await shot("06b-stale-replay.png");
+  await send("Page.navigate", { url: `${BASE}/?session=${SID}` });
+  await sleep(600);
+  const replayReload = await waitRow((n) => n.id === replayId && n.phase === "completed", 15000);
+  check("reconnect snapshot after stale replays keeps completed/adopted, one row, no %",
+    Boolean(replayReload) && replayReload?.adopted === "true" && /完成/.test(replayReload?.text ?? "")
+    && !/%/.test(replayReload?.text ?? "") && (await rowsForId(replayId)).length === 1,
+    JSON.stringify(replayReload));
+  const reloadNotes = await notes();
+  const reloadIds = reloadNotes.filter((n) => n.id).map((n) => n.id);
+  check("every compaction id has exactly one row after the reconnect snapshot",
+    reloadIds.every((id) => reloadIds.filter((x) => x === id).length === 1), JSON.stringify(reloadIds));
+
+  // ---- 6c. same-phase stale/duplicate waiting frames must not regress elapsed or reset the tick --
+  console.log("\n[6c] same-phase waiting frames keep the ticking clock monotonic");
+  await waitIdle();
+  const wcPrompt = await prompt("[compaction:waitchurn]");
+  check("waitchurn prompt accepted (fixture precondition)", wcPrompt < 300, `HTTP ${wcPrompt}`);
+  const wcStart = await waitRow((n) => n.id?.startsWith("cmp-waitchurn-"), 10000);
+  const wcId = wcStart?.id;
+  check("waitchurn row appeared (fixture precondition)", Boolean(wcId), JSON.stringify(wcStart));
+  const wcSecs = [];
+  let wcDone = null;
+  const wcDeadline = Date.now() + 15000;
+  while (wcId && Date.now() < wcDeadline) {
+    const row = (await rowsForId(wcId))[0];
+    if (row?.phase === "waiting") {
+      const s = secs(row.text);
+      if (Number.isFinite(s)) wcSecs.push(s);
+    }
+    if (row?.phase === "completed") { wcDone = row; break; }
+    await sleep(120);
+  }
+  const wcMax = wcSecs.length ? Math.max(...wcSecs) : 0;
+  check("waiting elapsed seconds never decrease across stale/duplicate waiting frames",
+    wcSecs.length >= 4 && wcSecs.every((v, i) => i === 0 || v >= wcSecs[i - 1]),
+    JSON.stringify(wcSecs.slice(0, 40)));
+  check("duplicate waiting frames keep ticking and finish on ONE adopted row",
+    wcMax >= 3 && Boolean(wcDone) && wcDone?.adopted === "true"
+    && Boolean(wcId) && (await rowsForId(wcId)).length === 1,
+    `max=${wcMax}s ${JSON.stringify(wcDone)}`);
+  await shot("06c-waitchurn.png");
 
   // ---- 7. reconnect during a wait: one row, no duplicate notice --------------------------------
   console.log("\n[7] reconnect during a wait");

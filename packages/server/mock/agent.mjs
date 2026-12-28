@@ -992,6 +992,49 @@ const agent = () => ({
           emitC({ phase: "waiting", method: "native_checkpoint", elapsedMs: 1000 + i * 1000 }, 600 + i * 1000,
             "⏳ Waiting for native checkpoint");
         }
+      } else if (scenario === "replay") {
+        // issue #180 E: completed first, then the older waiting/started frames are replayed out of
+        // order. The server and the store must never regress the completed row; duplicate frames
+        // must not add notices or move the elapsed clock.
+        emitC({ phase: "started", method: "native_inline" }, 100, "🗜️ Compacting context — native inline");
+        emitC({ phase: "waiting", method: "native_inline", elapsedMs: 900 }, 500, "⏳ Waiting inline");
+        emitC({ phase: "completed", method: "native_inline", elapsedMs: 1700, adopted: true }, 900,
+          "✓ Context compaction complete");
+        emitC({ phase: "completed", method: "native_inline", elapsedMs: 1700, adopted: true }, 1100,
+          "✓ Context compaction complete");
+        emitC({ phase: "waiting", method: "native_inline", elapsedMs: 950 }, 1300, "⏳ Stale waiting replay");
+        emitC({ phase: "started", method: "native_inline" }, 1500, "🗜️ Stale started replay");
+      } else if (scenario === "resumed_unadopted") {
+        // issue #180 E: a resumed frame alone with adopted=false is NOT an adoption event.
+        emitC({ phase: "started", method: "local_summary" }, 100, "🗜️ Compacting context — local summary");
+        emitC({ phase: "resumed", method: "local_summary", elapsedMs: 600, adopted: false }, 600,
+          "▶ Resumed after compaction");
+      } else if (scenario === "resumed_after_adopt") {
+        // issue #180 E: confirmed adoption survives one or more later resumed frames.
+        emitC({ phase: "started", method: "native_checkpoint" }, 100, "🗜️ Compacting context — native checkpoint");
+        emitC({ phase: "completed", method: "native_checkpoint", elapsedMs: 1400, adopted: true }, 500,
+          "✓ Context compaction complete");
+        emitC({ phase: "resumed", method: "native_checkpoint", elapsedMs: 1500, adopted: false }, 900,
+          "▶ Resumed after compaction");
+        emitC({ phase: "resumed", method: "native_checkpoint", elapsedMs: 1600, adopted: false }, 1300,
+          "▶ Resumed again after compaction");
+      } else if (scenario === "waitchurn") {
+        // issue #180 review r2: same-phase stale/duplicate waiting frames must neither regress
+        // elapsedMs nor reset the client's ticking clock (each carries a different carrier text).
+        emitC({ phase: "started", method: "native_checkpoint" }, 100, "🗜️ Compacting context — native checkpoint");
+        emitC({ phase: "waiting", method: "native_checkpoint", elapsedMs: 2000 }, 300,
+          "⏳ Waiting for native checkpoint (first carrier)");
+        emitC({ phase: "waiting", method: "native_checkpoint", elapsedMs: 1200 }, 1600,
+          "⏳ Waiting for native checkpoint (stale lower elapsed)");
+        emitC({ phase: "waiting", method: "native_checkpoint", elapsedMs: 2000 }, 2600,
+          "⏳ Waiting for native checkpoint (duplicate carrier text)");
+        emitC({ phase: "completed", method: "native_checkpoint", elapsedMs: 2600, adopted: true }, 4200,
+          "✓ Context compaction complete");
+      } else if (scenario === "failed_noretry") {
+        // issue #180 E: non-retryable failure must not ask for a manual retry.
+        emitC({ phase: "started", method: "native_checkpoint" }, 100, "🗜️ Compacting context — native checkpoint");
+        emitC({ phase: "failed", method: "native_checkpoint", retained: "new_input", retryable: false, elapsedMs: 1500 },
+          900, "✗ Compaction failed");
       } else if (scenario === "invalid") {
         // Malformed object → the server must NOT emit structured detail; old text path applies.
         setTimeout(() => {

@@ -1410,6 +1410,65 @@ export interface CompactionStatusEntry {
   compaction: CompactionStatus;
 }
 
+/** Monotonic order of one compaction run's phases (issue #180 E). A replayed or out-of-order
+ *  frame with a LOWER rank must never overwrite a row that has already advanced. `failed`,
+ *  `cancelled` and `completed` share the terminal rank: a terminal failure/cancellation is
+ *  final, an ADOPTED completion is final success, but an UNADOPTED completion may still be
+ *  replaced by a real failure/cancellation for the same id. */
+export const COMPACTION_PHASE_RANK: Record<CompactionPhase, number> = {
+  started: 0,
+  waiting: 1,
+  fallback: 2,
+  completed: 3,
+  failed: 3,
+  cancelled: 3,
+  resumed: 4,
+};
+
+/**
+ * Merge an incoming compaction frame into the existing status for the same operation id
+ * (issue #180 E). Returns the merged status, or `null` when the frame is stale / replayed /
+ * out-of-order and must be ignored (no regression, no duplicate notice).
+ *
+ * Rules:
+ *  - phase rank never decreases; a terminal `failed`/`cancelled` is final and cannot switch to
+ *    another phase (including `resumed`); `resumed` can only follow `completed` or `resumed`;
+ *  - adoption is confirmed ONLY by `completed` with `adopted=true`; a lone `resumed` frame with
+ *    `adopted=false` is not an adoption event. A `resumed` frame (or snapshot entry — the server
+ *    already normalizes live wire frames and merges snapshots) with `adopted=true` carries a
+ *    previously confirmed adoption and is kept;
+ *  - once adoption was independently confirmed, later frames retain it (never downgraded);
+ *  - an ADOPTED `completed` is final success; an UNADOPTED `completed` is not final — a failure
+ *    or cancellation for the same id is allowed to replace it (the task did not take the result);
+ *  - elapsedMs is monotonic for the lifecycle: same-phase or later frames never regress it.
+ */
+export function mergeCompactionStatus(
+  prev: CompactionStatus | null | undefined,
+  next: CompactionStatus,
+): CompactionStatus | null {
+  // The server normalizes live wire frames to `adopted=true` only on `completed`, but a snapshot
+  // re-sends its already-merged entry, so a `resumed` row may legitimately arrive adopted=true.
+  const trustedAdoption = (next.phase === "completed" || next.phase === "resumed") && next.adopted === true;
+  if (!prev) return { ...next, adopted: trustedAdoption };
+  const prevAdopted = prev.adopted === true;
+  const prevFinalSuccess = prev.phase === "completed" && prevAdopted;
+  const prevUnadoptedCompleted = prev.phase === "completed" && !prevAdopted;
+  const terminalFailure = prev.phase === "failed" || prev.phase === "cancelled";
+  if (terminalFailure && next.phase !== prev.phase) return null;
+  // Adopted completion is final success; an unadopted completion may still turn into a real
+  // failure/cancellation for the same id (see the "not final" note above).
+  if (prevFinalSuccess && next.phase !== "completed" && next.phase !== "resumed") return null;
+  const elapsedMs = Math.max(prev.elapsedMs, next.elapsedMs);
+  if (prevUnadoptedCompleted && (next.phase === "failed" || next.phase === "cancelled")) {
+    return { ...next, elapsedMs, adopted: false };
+  }
+  const prevRank = COMPACTION_PHASE_RANK[prev.phase];
+  const nextRank = COMPACTION_PHASE_RANK[next.phase];
+  if (nextRank < prevRank) return null;
+  const adopted = prevAdopted || trustedAdoption;
+  return { ...next, adopted, elapsedMs };
+}
+
 /** 一条记忆召回条目 —— `note` 行 `payload.items` 的元素（issue #37）。
  *
  *  「recalled 8 memories」只说记忆被用上了，没说用上的是哪几条，于是「召回错了/召回旧了」和
