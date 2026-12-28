@@ -55,7 +55,7 @@ tag。`studio/` 这个前缀也把它和上游自己的 tag（`v1.1.1`、`v1.1.1
 `+build<N>`，一眼能看出基座与第几个 fork 构建。旧的 `studio/vX.Y.Z/...` 把 fork 构建序号写成了像上游版本
 的样子，容易混淆，已停用。`N` 是这一上游基座下的第几个 fork 构建；上游发新版本后重新从 `build1` 起算。最后一段是时间戳，可排序，所以「最新」就是一次 `sort -V`。
 
-**当前集成构建：`studio/hermes-1.1.1+build10/merge-20261228-1237`** —— fork 上最新的那个 tag，基座 Hermes
+**当前集成构建：`studio/hermes-1.1.1+build11/merge-20261228-1513`** —— fork 上最新的那个 tag，基座 Hermes
 `v1.1.1`。它把 fork 的 ACP 补丁重新落到上游 v1.1.1 基座上，并加入真实的压缩生命周期上报（#165），安全时优先原生 Responses 压缩、不可用时回退本地 `llm_summary`（#168），HTTP API steer 的客户端自报标签（#169），ACP 会话的后台任务快照，结算写较慢时提前发出的完成帧，以及 ACP initialize 响应里的 `hermesStudio.surfaceV1` 能力声明。它还携带结构化的 `statusKind` 状态帧，并对驾驶舱传来的未知 toolset 名打日志；两者都取代了旧构建里靠散文和写死名字猜测的静默行为。
 这行只为一眼看个大概，不是权威：下面的 `TAG=$(…)` 每次都会自己解析出最新，觉得这行过期就
 以它为准。
@@ -79,6 +79,13 @@ profile 默认模型（`provider:model`），线上发裸模型 id，并在 `mod
 丢弃。重叠的后台准备复用兼容工作，旧结果不会覆盖更新的上下文。状态帧新增结构化 `compaction` 对象
 （`id`、`phase`、`method`、`fallbackReason`、`elapsedMs`、`adopted`、`retained`、`retryable`），原生与
 本地压缩在同一个会话内状态区里同样可见。
+
+构建 11 收紧压缩之后的下一步与等待回合的恢复（#180）。采纳原生 checkpoint 后，本回合的下一个普通请求
+带的是被省略工具结果的有界表示（原文留在 transcript 里并带可恢复标记；没有归档的原文绝不省略）；同
+历史重试不再跳过 fit 检查，超预算的重试会以明确的终态结束而不是被发送出去。共享准备按 durable 存储与
+会话身份区分，而不是某个 writer handle；等待兼容准备（含 detached gateway 压缩任务）的回合，在同一
+期限内放行后无需新输入只续跑未送出的那一步一次。状态行按 operation id 单调合并，重放或陈旧帧不会把
+已完成的行回退，`resumed` 帧只有在已确认采纳时才说已采纳，不可重试或已取消的结果也不再提示重试。
 
 这个构建会在会话建立时通过 ACP 把工具清单（名称、描述、input schema 和 MCP server 来源）上报给驾驶舱 ——
 gateway 的 `tools.schema` RPC 为用量浮层的 schema 详情提供数据。这项能力需要 gateway 加载这份构建；

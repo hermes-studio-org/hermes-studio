@@ -53,7 +53,7 @@ web bundle、配套 APK —— 然后直接退出，不启动任何东西）。
 以及 **DeepSeek 的 web 后端**（搜索 + 正文抓取，共用模型 key）—— 来自 fork 的集成构建（tag）。
 装法就五行：
 [§ 该跑哪份 Hermes](docs/installation.zh-CN.md#该跑哪份-hermes) —— 当前是 tag
-`studio/hermes-1.1.1+build10/merge-20261228-1237`，基座 Hermes `v1.1.1`。
+`studio/hermes-1.1.1+build11/merge-20261228-1513`，基座 Hermes `v1.1.1`。
 
 这份构建把 fork 重新落到 Hermes `v1.1.1` 基座上，并加入真实的压缩生命周期上报（#165），安全时优先原生 Responses 压缩、不可用时回退本地 `llm_summary`（#168），HTTP API steer 的客户端自报标签（#169），ACP 会话的后台任务快照，结算写较慢时提前发出的完成帧，以及 ACP initialize 响应里的 `hermesStudio.surfaceV1` 能力声明。
 

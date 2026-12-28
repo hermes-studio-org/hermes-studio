@@ -64,7 +64,7 @@ version and `+build<N>` say exactly which baseline and which fork build this is.
 `studio/vX.Y.Z/...` format used a fork-build counter that could be mistaken for an upstream
 version, so it is retired. `N` counts fork builds of that upstream baseline; a new upstream release starts again at `build1`. The timestamp in the last segment sorts, so "newest" is a `sort -V`.
 
-**Current integration build: `studio/hermes-1.1.1+build10/merge-20261228-1237`** — the newest tag on the fork,
+**Current integration build: `studio/hermes-1.1.1+build11/merge-20261228-1513`** — the newest tag on the fork,
 built on Hermes `v1.1.1`. It rebases the fork's ACP patches onto upstream v1.1.1 and adds truthful
 compaction lifecycle reporting (#165), native Responses compaction when safe with a local `llm_summary`
 fallback (#168), a self-reported client label on HTTP API steers (#169), background-task snapshots on
@@ -103,6 +103,18 @@ preparations reuse compatible work and a stale result cannot overwrite a newer c
 frames now carry a structured `compaction` object (`id`, `phase`, `method`, `fallbackReason`,
 `elapsedMs`, `adopted`, `retained`, `retryable`), so native and local compression are equally
 visible in one in-session status area.
+
+Build 11 tightens what happens after a compaction and how a waiting turn recovers (#180). Once a
+native checkpoint is adopted, the next ordinary request of the turn carries the bounded
+representation of the elided tool results (the original stays in the transcript behind a
+recoverable marker, and an original without an archive is never elided); the same-history retry no
+longer skips the fit check, so an over-budget retry ends as an explicit terminal outcome instead of
+being sent. Shared preparation follows the durable store and session identity rather than one
+writer handle, and a turn waiting on a compatible preparation — including the detached gateway
+hygiene pass — resumes only its unsent step once when that pass lands within the deadline,
+without new input. Status rows merge monotonically per operation id, so a replayed or stale frame
+cannot regress a completed row, a `resumed` frame only claims adoption when adoption was already
+confirmed, and non-retryable or cancelled outcomes no longer tell the operator to retry.
 
 This build reports each session's tool inventory (names, descriptions, input schemas and MCP
 server provenance) to the cockpit over ACP at session attach — the gateway's `tools.schema` RPC
