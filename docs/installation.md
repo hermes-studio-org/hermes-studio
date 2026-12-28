@@ -64,7 +64,7 @@ version and `+build<N>` say exactly which baseline and which fork build this is.
 `studio/vX.Y.Z/...` format used a fork-build counter that could be mistaken for an upstream
 version, so it is retired. `N` counts fork builds of that upstream baseline; a new upstream release starts again at `build1`. The timestamp in the last segment sorts, so "newest" is a `sort -V`.
 
-**Current integration build: `studio/hermes-1.1.1+build9/merge-20261227-2243`** — the newest tag on the fork,
+**Current integration build: `studio/hermes-1.1.1+build10/merge-20261228-1237`** — the newest tag on the fork,
 built on Hermes `v1.1.1`. It rebases the fork's ACP patches onto upstream v1.1.1 and adds truthful
 compaction lifecycle reporting (#165), native Responses compaction when safe with a local `llm_summary`
 fallback (#168), a self-reported client label on HTTP API steers (#169), background-task snapshots on
@@ -91,6 +91,18 @@ same history is never compacted twice, and synchronous recovery remains for over
 provider rejection, model changes and forced compaction. Build 9 also decodes provider-prefixed
 profile model defaults (`provider:model`) on the gateway new-session paths, sends the bare model
 id on the wire, and warns when `model.default` and `model.provider` disagree.
+
+Build 10 adds explicit native checkpoint recovery and truthful compaction visibility (#179). The
+final pre-send check now runs the shared policy before the deferral guard, so a rescuable turn
+takes one forced compaction (or waits for compatible in-flight work) instead of being deferred as
+a soft turn, and a soft compression deferral no longer settles as a failed turn. When ordinary
+inference is unsafe but a smaller checkpoint request is independently safe, the build sends one
+Responses request ending in `compaction_trigger`, validates and adopts the returned checkpoint
+before continuing, and drops it when the route or model changes. Overlapping background
+preparations reuse compatible work and a stale result cannot overwrite a newer context. Status
+frames now carry a structured `compaction` object (`id`, `phase`, `method`, `fallbackReason`,
+`elapsedMs`, `adopted`, `retained`, `retryable`), so native and local compression are equally
+visible in one in-session status area.
 
 This build reports each session's tool inventory (names, descriptions, input schemas and MCP
 server provenance) to the cockpit over ACP at session attach — the gateway's `tools.schema` RPC
