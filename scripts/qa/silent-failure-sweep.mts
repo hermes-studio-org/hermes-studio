@@ -139,9 +139,18 @@ function captureWarn(): { lines: string[]; restore: () => void } {
     judgeHolderAlive("gateway:pid=42:turn=t", acquired, probes({ pidStartedAt: () => null })) === true);
   check("#183 malformed acquired_at skips only the reuse comparison",
     judgeHolderAlive("gateway:pid=42:turn=t", 0, probes({ pidStartedAt: () => 8_000 })) === true);
-  const hostile = startedAtOf(process.pid, {
-    ...process.env, LANG: "zh_CN.UTF-8", LC_ALL: "zh_CN.UTF-8", LC_TIME: "zh_CN.UTF-8",
-  });
+  const savedLocale = { LANG: process.env.LANG, LC_ALL: process.env.LC_ALL, LC_TIME: process.env.LC_TIME };
+  let hostile: number | null = null;
+  try {
+    process.env.LANG = "zh_CN.UTF-8";
+    process.env.LC_ALL = "zh_CN.UTF-8";
+    process.env.LC_TIME = "zh_CN.UTF-8";
+    hostile = startedAtOf(process.pid);
+  } finally {
+    for (const [k, v] of Object.entries(savedLocale)) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  }
   check("#183 startedAtOf parses ps lstart under a non-C locale",
     hostile !== null && Math.abs(hostile - Date.now()) < 86_400_000, String(hostile));
 }

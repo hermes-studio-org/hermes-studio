@@ -74,7 +74,9 @@ function localPidNamespace(): string | null {
 const PID_REUSE_SLACK_MS = 2000;
 
 /** watchdog 每秒 + `#awaitTurnGone` 每 120ms 会重复问同一个 pid；活进程的启动时间不会变，缓存 5s
- *  省掉同步 `ps` 子进程。只缓存成功的值：读不到时下次照样重试。 */
+ *  省掉同步 `ps` 子进程。只缓存成功的值：读不到时下次照样重试。
+ *  唯一的误差窗口：旧持有者的 pid 在缓存写入后 5s 内被新进程复用，旧值（≤ acquired_at）会让它
+ *  在这 5s 内仍读成 alive —— 方向是保守延迟回收，不会误抢一个活回合，5s 后重探自愈。 */
 const startedAtCache = new Map<number, { at: number; value: number }>();
 function cachedStartedAt(pid: number): number | null {
   const hit = startedAtCache.get(pid);
