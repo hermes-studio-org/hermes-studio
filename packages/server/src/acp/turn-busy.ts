@@ -10,6 +10,7 @@
 import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import path from "node:path";
+import { startedAtOf } from "../instance-lock.js";
 import { assertSqliteColumns, warnSqliteUnavailable } from "./sqlite-schema.js";
 
 export interface BusyTurnEta {
@@ -19,16 +20,14 @@ export interface BusyTurnEta {
   holder: string;
   /** 这一行自己声明的到期时刻（epoch ms）。 */
   expiresAt: number;
-  /** holder 的 pid 还活着吗：`true` 活着、`false` 确定已经没了（本机 kill 拿到 ESRCH）、`null` 说不清
-   *  （holder 没带 pid，或 pid 就是本进程 —— 同一进程另一轮的租约不算死）。`false` 才允许「不等它、
-   *  直接去试」—— gateway 自己会用同一条判据回收这行，我们去试就是让它回收；`null` 只能老老实实等，
-   *  和 agent 的判断保持一致。
+  /** 持有者身份还在吗：`true` 还是取得租约的那个进程、`false` 确定不是了（pid 没了、PID 被别的新进程
+   *  复用、holder 的 pidns 与本机不同）、`null` 说不清（没带 pid、pid 就是本进程，或本机读不到进程
+   *  启动时间）。判的是**身份**而不是「这个数字现在有没有人用」：容器重建后数字 PID 会被无关进程占住
+   *  （#183）。`false` 才允许「不等它、直接去试」；`null` 只能等。
    *
-   *  边界：这里不做 pidns 感知。同机 / 同一 PID namespace 部署下（含 macOS，它根本没有 PID namespace）
-   *  判据与 fork 的 `_compression_lock_holder_process_is_dead` 一致。跨 namespace 拓扑里一个活的外来
-   *  holder 会读成 `false`（它的 pid 在本 namespace 不存在）—— 这是 #115 能力的边缘限制；而 #117 要
-   *  回收的残留行恰好也带外来 namespace，若照 fork 那样 defer 到 TTL，#117 就修不了。两者无法两全，
-   *  这里按 issue 的死 holder 场景优先。 */
+   *  pidns 边界：同机 / 同一 PID namespace（含 macOS，无 PID namespace）按 fork 的 pid 判据对齐。
+   *  跨 namespace 的行读成 `false` 是 #115 的边缘限制，仍按 issue 的死 holder 场景优先；#183 修的是
+   *  「别人复用数字 PID」被误认成活着的原持有者。 */
   holderAlive: boolean | null;
   /** 这一行租约**还在**。判「agent 侧有没有一轮在跑」只认这个布尔，不认 `remainingMs`：
    *  TTL 只是一句预告（实测 540s、回合中途不续期），超过 9 分钟的回合会读到 `remainingMs === 0`
@@ -43,6 +42,12 @@ function holderPid(holder: string): number {
   return m ? Number(m[1]) : 0;
 }
 
+/** holder 里的 `pidns=<inode>`（fork 的 `holder_namespace_token()` 写进来的）。 */
+function holderPidns(holder: string): string | null {
+  const m = /(?:^|:)pidns=(\d+)(?::|$)/.exec(holder || "");
+  return m ? m[1] : null;
+}
+
 /** 本机的 pid 还活着吗。只认「确定没了」（ESRCH），别人的进程（EPERM）算活着。 */
 function pidAlive(pid: number): boolean {
   try {
@@ -51,6 +56,63 @@ function pidAlive(pid: number): boolean {
   } catch (e) {
     return (e as NodeJS.ErrnoException).code !== "ESRCH";
   }
+}
+
+/** 本进程所在 PID namespace 的 inode（Linux `/proc/self/ns/pid`）；非 Linux 或读不到返回 null。 */
+function localPidNamespace(): string | null {
+  if (process.platform !== "linux") return null;
+  try {
+    const m = /\[(\d+)\]/.exec(fs.readlinkSync("/proc/self/ns/pid"));
+    return m ? m[1] : null;
+  } catch {
+    return null;
+  }
+}
+
+/** `ps -o lstart=` 只有秒精度，租约时间戳可带毫秒；这个容差避免把同秒启动的进程误判成复用。 */
+const PID_REUSE_SLACK_MS = 2000;
+
+export interface HolderIdentityProbes {
+  pidAlive(pid: number): boolean;
+  pidStartedAt(pid: number): number | null;
+  localPidNamespace(): string | null;
+  selfPid: number;
+}
+
+const DEFAULT_PROBES: HolderIdentityProbes = {
+  pidAlive,
+  pidStartedAt: startedAtOf,
+  localPidNamespace,
+  selfPid: process.pid,
+};
+
+/**
+ * 这一个租约的持有者还是「取得租约的那个进程」吗？
+ *
+ * `acquired_at` 是原持有者写下这行的时间；原持有者必然在该时刻之前就已经启动。所以当同一个数字 PID
+ * 现在对应的进程启动时间**晚于** acquired_at，它只可能是后来复用的无关进程（#183），不能当原持有者。
+ * pidns 对得上/读不到时才用这条 pid 探测；pidns 明确不同说明根本不是本 namespace 的进程。
+ */
+export function judgeHolderAlive(
+  holder: string,
+  acquiredAtMs: number,
+  probes: HolderIdentityProbes = DEFAULT_PROBES,
+): boolean | null {
+  const pid = holderPid(holder);
+  if (!(pid > 0) || pid === probes.selfPid) return null;
+  if (!probes.pidAlive(pid)) return false;
+
+  const holderNs = holderPidns(holder);
+  const localNs = holderNs ? probes.localPidNamespace() : null;
+  if (holderNs && localNs && holderNs !== localNs) return false;
+
+  const startedAt = probes.pidStartedAt(pid);
+  if (startedAt === null) {
+    // 探测不到启动时间（ps 短暂失败/权限）：刚读活着的进程可能已退出，保守地再确认一次。
+    return probes.pidAlive(pid) ? true : false;
+  }
+  if (acquiredAtMs > 0 && startedAt > acquiredAtMs + PID_REUSE_SLACK_MS) return false;
+  return true;
 }
 
 /** 会话在 agent 侧有没有一轮（以及还剩多久）。**读到行就返回**（哪怕已经过期，`held` 说明它还在）；
@@ -78,21 +140,21 @@ export function busyTurnState(
   try {
     db = new DatabaseSync(dbPath, { readOnly: true, timeout: 250 });
     // #136: validate ONCE at open time. A renamed column is a schema drift, NOT an empty result.
-    assertSqliteColumns(db, dbPath, "session_turn_leases", ["conversation_id", "holder", "expires_at"]);
+    assertSqliteColumns(db, dbPath, "session_turn_leases", ["conversation_id", "holder", "acquired_at", "expires_at"]);
     const placeholders = ids.map(() => "?").join(",");
     const row = db
-      .prepare(`SELECT holder, expires_at FROM session_turn_leases WHERE conversation_id IN (${placeholders})`)
-      .get(...ids) as { holder?: string; expires_at?: number } | undefined;
+      .prepare(`SELECT holder, acquired_at, expires_at FROM session_turn_leases WHERE conversation_id IN (${placeholders})`)
+      .get(...ids) as { holder?: string; acquired_at?: number; expires_at?: number } | undefined;
     if (!row || typeof row.expires_at !== "number") return { eta: null, unavailable: null };
     const holder = String(row.holder ?? "");
-    const pid = holderPid(holder);
+    const acquiredAtMs = typeof row.acquired_at === "number" ? Math.round(row.acquired_at * 1000) : 0;
     return {
       eta: {
         remainingMs: Math.max(0, Math.round(row.expires_at * 1000 - Date.now())),
         held: true,
         holder,
         expiresAt: Math.round(row.expires_at * 1000),
-        holderAlive: pid > 0 && pid !== process.pid ? pidAlive(pid) : null,
+        holderAlive: judgeHolderAlive(holder, acquiredAtMs),
       },
       unavailable: null,
     };
@@ -109,10 +171,11 @@ export function busyTurnEta(home: string | null, conversationIds: (string | null
   return busyTurnState(home, conversationIds).eta;
 }
 
-/** 残留租约：行还在，但 holder 的进程确定已经没了（容器整体 SIGKILL / 换镜像重建后的现场，#117）。
+/** 残留租约：行还在，但持有者身份确定不在了（进程没了 / PID 被复用 / 换了 pidns；#117、#183）。
  *  gateway 只在下一次 acquire 时回收这行，期间它自己也会按同一条 pid 判据认为「没人在跑」；
  *  驾驶舱若只看「行在不在」就会把残留当成在跑的回合 —— 每条消息都去 cancel 一个死回合，
- *  15 s 超时后报错，永不自愈。判据只用 holderAlive===false，不用 `remainingMs`：TTL 是静态预告、
+ *  15 s 超时后报错，永不自愈。PID 被无关进程复用不等于原持有者活着（#183），所以判据是身份而不是
+ *  数字 PID 的存活。只用 holderAlive===false，不用 `remainingMs`：TTL 是静态预告、
  *  长回合中途不续期，拿过期当判据会把任何长回合读成「没有回合」（#107 消灭过的那句谎）。 */
 export function isStaleTurnLease(eta: BusyTurnEta | null): boolean {
   return eta !== null && eta.holderAlive === false;

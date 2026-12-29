@@ -93,14 +93,15 @@ const createSession = async (inst, title) => {
   }
   throw new Error(`${title} never reached ready`);
 };
-const writeLease = (inst, conversationId, holder, ttlSec = 300) => {
+const writeLease = (inst, conversationId, holder, ttlSec = 300, acquiredAgoSec = 0) => {
   const db = new DatabaseSync(path.join(inst.agentHome, "state.db"));
   try {
     db.exec(`CREATE TABLE IF NOT EXISTS session_turn_leases (
       conversation_id TEXT PRIMARY KEY, holder TEXT NOT NULL,
       acquired_at REAL NOT NULL, expires_at REAL NOT NULL)`);
+    const now = Date.now() / 1000;
     db.prepare("INSERT OR REPLACE INTO session_turn_leases VALUES (?,?,?,?)").run(
-      conversationId, holder, Date.now() / 1000, (Date.now() + ttlSec * 1000) / 1000);
+      conversationId, holder, now - acquiredAgoSec, now + ttlSec);
   } finally { try { db.close(); } catch { /* closed */ } }
 };
 const clearLease = (inst, conversationId) => {
@@ -162,6 +163,44 @@ try {
   const plainLanded = JSON.stringify(plainMsgs.body?.messages ?? []).includes(PLAIN_SENTINEL);
   check("a plain prompt (no interrupt) also gets through a stale lease",
     plainLanded, plainLanded ? "text reached the transcript" : "text was swallowed — the #117 symptom");
+
+  // #183：原持有者已退出，但它的数字 PID 被一个无关进程复用（容器重建后常见）。探针只证明
+  // 「这个数字现在有人用」，不证明那就是租约持有者 —— 租约的 acquired_at 早于这个进程的
+  // 启动时间，所以它不可能是原持有者。旧代码只看 pid 活着，会永久 foreignBusy。
+  const reused = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" });
+  try {
+    await sleep(150);
+    writeLease(inst, acpId, `gateway:pid=${reused.pid}`, 300, 10); // 先取得租约，后来才出现这个进程
+    await sleep(2300);
+    const reusedRow = await rowOf(inst, s.id);
+    check("a lease whose PID was REUSED by a newer process must NOT mark foreignBusy",
+      reusedRow?.foreignBusy !== true,
+      JSON.stringify({ status: reusedRow?.status, foreignBusy: reusedRow?.foreignBusy, pid: reused.pid }));
+    const REUSED_SENTINEL = "STALE-LEASE-REUSED-PID-5d8c";
+    await inst.api(`/api/sessions/${s.id}/prompt`, {
+      method: "POST", body: JSON.stringify({ text: REUSED_SENTINEL }),
+    });
+    await sleep(1500);
+    const reusedMsgs = await inst.api(`/api/sessions/${s.id}/messages`);
+    const reusedLanded = JSON.stringify(reusedMsgs.body?.messages ?? []).includes(REUSED_SENTINEL);
+    check("a plain prompt gets through a reused-PID stale lease",
+      reusedLanded, reusedLanded ? "text reached the transcript" : "text was swallowed by a reused PID");
+  } finally {
+    try { reused.kill("SIGKILL"); } catch { /* exited */ }
+  }
+
+  // #107/#183：原持有者真在跑一个长回合，TTL 只是固定预告（回合中途不续期）。即使 expires_at 已过，
+  // 只要进程身份还是取得租约的那个进程，就必须保持忙态 —— 不能拿 TTL 过期当「没有回合」。
+  writeLease(inst, acpId, `gateway:pid=${process.pid}`, -30, 0);
+  await sleep(2300);
+  const longRow = await rowOf(inst, s.id);
+  check("a LIVE original holder stays foreignBusy after its TTL expired (no TTL-only reclaim)",
+    longRow?.foreignBusy === true,
+    JSON.stringify({ status: longRow?.status, foreignBusy: longRow?.foreignBusy }));
+
+  clearLease(inst, acpId);
+  await sleep(2300);
+  check("…and clears once that lease is released", (await rowOf(inst, s.id))?.foreignBusy !== true);
 
   // 竞态窗口：foreignBusy 已由活 holder 置位、holder 刚变死、watchdog 还没到下一 tick（1s）。
   // prompt 不能只信内存里的 foreignBusy（那是旧的），必须自己查租约发现 holder 死了才放行 ——

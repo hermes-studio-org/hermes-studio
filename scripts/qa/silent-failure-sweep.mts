@@ -10,7 +10,7 @@ import { createServer as createTcp } from "node:net";
 import { DatabaseSync } from "node:sqlite";
 import { noteCategoryOf } from "../../packages/server/src/acp/session-manager.js";
 import { replayConfigOption, cockpitHandshakeMeta } from "../../packages/server/src/acp/replay-and-handshake.js";
-import { busyTurnState } from "../../packages/server/src/acp/turn-busy.js";
+import { busyTurnState, judgeHolderAlive } from "../../packages/server/src/acp/turn-busy.js";
 import { agentStateTitle } from "../../packages/server/src/title-repair.js";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
@@ -105,6 +105,39 @@ function captureWarn(): { lines: string[]; restore: () => void } {
   }
   const clean = busyTurnState(goodHome, ["nothing-here"]);
   check("#136 genuine no-row is eta=null WITH unavailable=null", clean.eta === null && clean.unavailable === null, JSON.stringify(clean));
+}
+
+// ---------- #183: lease holder identity, not "is this number alive somewhere" ----------
+{
+  const probes = (over: Partial<Parameters<typeof judgeHolderAlive>[2]> = {}) => ({
+    pidAlive: () => true,
+    pidStartedAt: () => 1_000,
+    localPidNamespace: () => "111",
+    selfPid: 9,
+    ...over,
+  });
+  const acquired = 5_000;
+  check("#117 dead pid is still stale",
+    judgeHolderAlive("gateway:pid=42:turn=t", acquired, probes({ pidAlive: () => false })) === false);
+  check("#183 live holder whose process predates the lease stays alive",
+    judgeHolderAlive("gateway:pid=42:turn=t", acquired, probes()) === true);
+  check("#183 a PID reused by a process started after the lease is stale",
+    judgeHolderAlive("gateway:pid=42:turn=t", acquired, probes({ pidStartedAt: () => 8_000 })) === false);
+  check("#183 sub-2s clock granularity does not create a false reuse",
+    judgeHolderAlive("gateway:pid=42:turn=t", acquired, probes({ pidStartedAt: () => 6_500 })) === true);
+  check("#183 foreign pidns holder is not our live process",
+    judgeHolderAlive("gateway:pid=42:pidns=222:turn=t", acquired, probes()) === false);
+  check("#183 matching pidns still checks the probe",
+    judgeHolderAlive("gateway:pid=42:pidns=111:turn=t", acquired, probes()) === true);
+  check("#183 without a local pidns (macOS) an old start time still proves the holder",
+    judgeHolderAlive("gateway:pid=42:pidns=222:turn=t", acquired, probes({ localPidNamespace: () => null })) === true);
+  check("#183 missing pid or our own pid is unknown, never stale",
+    judgeHolderAlive("gateway:turn=t", acquired, probes()) === null
+      && judgeHolderAlive("gateway:pid=9:turn=t", acquired, probes()) === null);
+  check("#183 unreadable start time does not steal a live pid",
+    judgeHolderAlive("gateway:pid=42:turn=t", acquired, probes({ pidStartedAt: () => null })) === true);
+  check("#183 malformed acquired_at skips only the reuse comparison",
+    judgeHolderAlive("gateway:pid=42:turn=t", 0, probes({ pidStartedAt: () => 8_000 })) === true);
 }
 
 // ---------- #138: a reaped session is woken before delivery; unknown ids fail loudly ----------
