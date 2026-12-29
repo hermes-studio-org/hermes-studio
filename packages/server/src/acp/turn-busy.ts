@@ -21,9 +21,10 @@ export interface BusyTurnEta {
   /** 这一行自己声明的到期时刻（epoch ms）。 */
   expiresAt: number;
   /** 持有者身份还在吗：`true` 还是取得租约的那个进程、`false` 确定不是了（pid 没了、PID 被别的新进程
-   *  复用、holder 的 pidns 与本机不同）、`null` 说不清（没带 pid、pid 就是本进程，或本机读不到进程
-   *  启动时间）。判的是**身份**而不是「这个数字现在有没有人用」：容器重建后数字 PID 会被无关进程占住
-   *  （#183）。`false` 才允许「不等它、直接去试」；`null` 只能等。
+   *  复用、holder 的 pidns 与本机不同）、`null` 说不清（没带 pid，或 pid 就是本进程）。判的是**身份**
+   *  而不是「这个数字现在有没有人用」：容器重建后数字 PID 会被无关进程占住（#183）。启动时间读不到时
+   *  保守地以「pid 仍在」为准（宁可多等一下，也不抢一个可能还在跑的回合）。`false` 才允许「不等它、
+   *  直接去试」；`null` 只能等。
    *
    *  pidns 边界：同机 / 同一 PID namespace（含 macOS，无 PID namespace）按 fork 的 pid 判据对齐。
    *  跨 namespace 的行读成 `false` 是 #115 的边缘限制，仍按 issue 的死 holder 场景优先；#183 修的是
@@ -72,6 +73,19 @@ function localPidNamespace(): string | null {
 /** `ps -o lstart=` 只有秒精度，租约时间戳可带毫秒；这个容差避免把同秒启动的进程误判成复用。 */
 const PID_REUSE_SLACK_MS = 2000;
 
+/** watchdog 每秒 + `#awaitTurnGone` 每 120ms 会重复问同一个 pid；活进程的启动时间不会变，缓存 5s
+ *  省掉同步 `ps` 子进程。只缓存成功的值：读不到时下次照样重试。 */
+const startedAtCache = new Map<number, { at: number; value: number }>();
+function cachedStartedAt(pid: number): number | null {
+  const hit = startedAtCache.get(pid);
+  if (hit && Date.now() - hit.at < 5000) return hit.value;
+  const value = startedAtOf(pid);
+  if (value === null) return null;
+  if (startedAtCache.size > 512) startedAtCache.clear();
+  startedAtCache.set(pid, { at: Date.now(), value });
+  return value;
+}
+
 export interface HolderIdentityProbes {
   pidAlive(pid: number): boolean;
   pidStartedAt(pid: number): number | null;
@@ -81,7 +95,7 @@ export interface HolderIdentityProbes {
 
 const DEFAULT_PROBES: HolderIdentityProbes = {
   pidAlive,
-  pidStartedAt: startedAtOf,
+  pidStartedAt: cachedStartedAt,
   localPidNamespace,
   selfPid: process.pid,
 };
@@ -172,7 +186,9 @@ export function busyTurnEta(home: string | null, conversationIds: (string | null
 }
 
 /** 残留租约：行还在，但持有者身份确定不在了（进程没了 / PID 被复用 / 换了 pidns；#117、#183）。
- *  gateway 只在下一次 acquire 时回收这行，期间它自己也会按同一条 pid 判据认为「没人在跑」；
+ *  gateway 只在下一次 acquire 时回收这行；已过期的行它会立刻回收（本 issue 的复现条件），未过期的
+ *  跨 pidns 残留行 gateway 仍保守 defer 到 TTL（不抢 sibling namespace 的活租约，#115）—— Studio
+ *  先解除自己的挡板，不会永久 foreignBusy，但那种行要等 TTL 才真正开新回合。
  *  驾驶舱若只看「行在不在」就会把残留当成在跑的回合 —— 每条消息都去 cancel 一个死回合，
  *  15 s 超时后报错，永不自愈。PID 被无关进程复用不等于原持有者活着（#183），所以判据是身份而不是
  *  数字 PID 的存活。只用 holderAlive===false，不用 `remainingMs`：TTL 是静态预告、

@@ -12,6 +12,7 @@ import { noteCategoryOf } from "../../packages/server/src/acp/session-manager.js
 import { replayConfigOption, cockpitHandshakeMeta } from "../../packages/server/src/acp/replay-and-handshake.js";
 import { busyTurnState, judgeHolderAlive } from "../../packages/server/src/acp/turn-busy.js";
 import { agentStateTitle } from "../../packages/server/src/title-repair.js";
+import { startedAtOf } from "../../packages/server/src/instance-lock.js";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -138,6 +139,11 @@ function captureWarn(): { lines: string[]; restore: () => void } {
     judgeHolderAlive("gateway:pid=42:turn=t", acquired, probes({ pidStartedAt: () => null })) === true);
   check("#183 malformed acquired_at skips only the reuse comparison",
     judgeHolderAlive("gateway:pid=42:turn=t", 0, probes({ pidStartedAt: () => 8_000 })) === true);
+  const hostile = startedAtOf(process.pid, {
+    ...process.env, LANG: "zh_CN.UTF-8", LC_ALL: "zh_CN.UTF-8", LC_TIME: "zh_CN.UTF-8",
+  });
+  check("#183 startedAtOf parses ps lstart under a non-C locale",
+    hostile !== null && Math.abs(hostile - Date.now()) < 86_400_000, String(hostile));
 }
 
 // ---------- #138: a reaped session is woken before delivery; unknown ids fail loudly ----------

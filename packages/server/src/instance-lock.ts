@@ -61,11 +61,14 @@ export function commandLineOf(pid: number): string | null {
   }
 }
 
-/** Kernel start time of a pid (ms), or null when it cannot be read. Used only to detect pid REUSE. */
-export function startedAtOf(pid: number): number | null {
+/** Kernel start time of a pid (ms), or null when it cannot be read. Used only to detect pid REUSE.
+ *  `ps -o lstart=` 按 locale 输出（zh_CN 是 `二 12月/29 19:59:13 2026`），不锁 C 会让 Date.parse
+ *  得到 NaN、调用方静默退回「pid 活着就是原持有者」（#183）。调用方传入的 env 只用于测试模拟恶劣 locale。 */
+export function startedAtOf(pid: number, env: NodeJS.ProcessEnv = process.env): number | null {
   try {
     const out = execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
       encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+      env: { ...env, LC_ALL: "C", LANG: "C" },
     }).trim();
     if (!out) return null;
     const t = Date.parse(out); // "Thu Oct 22 23:42:48 2026" under the C locale ps uses
