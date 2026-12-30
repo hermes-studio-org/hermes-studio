@@ -1800,12 +1800,13 @@ export class Cockpit {
 
   /** Read a file for the panel: text plus what the panel needs to render and edit it
    *  (`kind`, `hash`, `editable` — see the server's fs.ts, one table decides both sides). */
-  async readFile(path: string, sessionId?: string): Promise<{
+  async readFile(path: string, sessionId?: string, maxBytes?: number): Promise<{
     path: string; name: string; size: number; content: string; truncated: boolean; binary: boolean;
     kind: string; contentType: string; mtimeMs: number; hash: string; editable: boolean;
   }> {
     const q = new URLSearchParams({ path });
     if (sessionId) q.set("sessionId", sessionId);
+    if (maxBytes) q.set("maxBytes", String(maxBytes));
     return await this.#req(`/api/fs/file?${q.toString()}`);
   }
 

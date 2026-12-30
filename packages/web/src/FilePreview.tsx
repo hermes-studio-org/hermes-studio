@@ -22,7 +22,13 @@ import { cockpit, rawFileUrl } from "./state";
 import { renderMarkdown } from "./Markdown";
 import { attachImageLightbox, openImageLightbox } from "./ImageLightbox";
 import { enhanceTables } from "./tableSort";
-import { IconArrowLeft, IconDownload, IconExternal, IconFile } from "./Icons";
+import { IconArrowLeft, IconCollapse, IconDownload, IconExpand, IconExternal, IconFile } from "./Icons";
+import { HtmlViewer } from "./preview/HtmlViewer";
+import { CsvViewer } from "./preview/CsvViewer";
+import { DiagramViewer } from "./preview/DiagramViewer";
+import { XlsxViewer } from "./preview/XlsxViewer";
+import { DocxViewer } from "./preview/DocxViewer";
+import { PptxViewer } from "./preview/PptxViewer";
 
 interface StatInfo {
   path: string;
@@ -50,7 +56,17 @@ function humanSize(bytes?: number): string {
 
 /** Kinds whose bytes are text and therefore come through /api/fs/file. Everything else is
  *  served to an <img>/<iframe>/<audio> straight from /api/fs/raw. */
-const TEXT_KINDS = new Set(["markdown", "code", "text", "csv", "html"]);
+const TEXT_KINDS = new Set(["markdown", "code", "text", "csv", "html", "svg", "mermaid"]);
+
+/** Larger read budget for formats whose whole document matters (a report's inline script,
+ *  a CSV export). The server still clamps this to 8 MB; an incomplete HTML file is shown as
+ *  source only and never run. */
+const TEXT_BUDGET: Record<string, number> = {
+  html: 2 * 1024 * 1024,
+  csv: 2 * 1024 * 1024,
+  svg: 1024 * 1024,
+  mermaid: 512 * 1024,
+};
 
 function isConflict(e: unknown): { content: string; hash: string } | null {
   const body = (e as { httpBody?: { error?: string; content?: string; hash?: string } } | null)?.httpBody;
@@ -72,6 +88,7 @@ export function FilePreviewPane({ path, line, sessionId, onClose }: {
   const [conflict, setConflict] = useState<{ content: string; hash: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
+  const [expanded, setExpanded] = useState(false);
   // The path this pane believes it loaded — a poll must not apply an answer for an older file.
   const wantRef = useRef(path);
 
@@ -89,7 +106,7 @@ export function FilePreviewPane({ path, line, sessionId, onClose }: {
         setConflict(null);
         return;
       }
-      const body = await cockpit.readFile(target, sessionId);
+      const body = await cockpit.readFile(target, sessionId, TEXT_BUDGET[st.kind]);
       if (wantRef.current !== target) return;
       setFile({ ...st, content: body.content, truncated: body.truncated, binary: body.binary });
       if (!opts.keepDraft) {
@@ -187,7 +204,7 @@ export function FilePreviewPane({ path, line, sessionId, onClose }: {
         />
       );
     }
-    return <TextBody file={file} line={line} />;
+    return <TextBody key={`${file.path}:${file.hash}:${file.kind}:${sessionId ?? ""}`} file={file} line={line} sessionId={sessionId} />;
   }, [file, editing, draft, line, sessionId]);
 
   // One spelling of "which file" and "what it is called" for the whole head — the download's
@@ -196,7 +213,7 @@ export function FilePreviewPane({ path, line, sessionId, onClose }: {
   const fileName = file?.name ?? (filePath.split("/").pop() || "download");
 
   return (
-    <div className="file-preview">
+    <div className={`file-preview ${expanded ? "is-expanded" : ""}`}>
       <div className="file-preview-head">
         <button className="icon-btn" title="close preview" aria-label="close preview" onClick={onClose}>
           <IconArrowLeft size={14} />
@@ -213,6 +230,14 @@ export function FilePreviewPane({ path, line, sessionId, onClose }: {
           {loading && file ? " · loading…" : ""}
         </span>
         <span className="head-spacer" />
+        <button
+          className="icon-btn"
+          title={expanded ? "exit full screen" : "full screen"}
+          aria-label={expanded ? "exit full screen" : "full screen"}
+          onClick={() => setExpanded((v) => !v)}
+        >
+          {expanded ? <IconCollapse size={13} /> : <IconExpand size={13} />}
+        </button>
         {/* Save, not show. This used to be a download ICON wired to `window.open(...)` on the
             inline route, so clicking it navigated: a PDF opened in the tab, a text file was shown as
             plain text, and nothing ever reached the download folder — the operator's «好像是直接
@@ -323,11 +348,17 @@ function RichBody({ file, sessionId }: { file: Loaded; sessionId?: string }): JS
   if (file.kind === "video") {
     return <video className="file-video" src={url} controls preload="metadata" />;
   }
-  // office / archive / anything else: say so plainly instead of pretending, and give both actions
-  // that do work — save it, or let the browser hand it to whatever can read it.
+  if (file.kind === "xlsx") return <XlsxViewer path={file.path} name={file.name} size={file.size} sessionId={sessionId} />;
+  if (file.kind === "docx") return <DocxViewer path={file.path} name={file.name} size={file.size} sessionId={sessionId} />;
+  if (file.kind === "pptx") return <PptxViewer path={file.path} name={file.name} size={file.size} sessionId={sessionId} />;
+  // Legacy office formats, archives and anything else: say so plainly instead of pretending, and
+  // give both actions that do work — save it, or let the browser hand it to whatever can read it.
+  const unsupported = file.kind === "office"
+    ? "preview supports .xlsx, .docx and .pptx; this older Office format is not supported"
+    : `no preview for this type yet (${file.kind})`;
   return (
     <div className="tool-note">
-      no preview for this type yet ({file.kind})
+      {unsupported}
       <div className="file-fallback">
         <a className="icon-btn" href={rawFileUrl(file.path, { download: true, sessionId })} download={file.name}>download</a>
         <a className="icon-btn" href={url} target="_blank" rel="noopener noreferrer">open in a new tab</a>
@@ -339,7 +370,7 @@ function RichBody({ file, sessionId }: { file: Loaded; sessionId?: string }): JS
 /** Text-ish files: markdown is RENDERED (same pipeline as a reply), code/csv/text are shown as
  *  source. `line` (from a `#L12` / `:12` link) starts markdown in source so the pointed-at line
  *  is actually visible, and highlights it wherever source is shown. */
-function TextBody({ file, line }: { file: Loaded; line?: number }): JSX.Element {
+function TextBody({ file, line, sessionId }: { file: Loaded; line?: number; sessionId?: string }): JSX.Element {
   const [showSource, setShowSource] = useState(Boolean(line) || file.kind !== "markdown");
   const ref = useRef<HTMLDivElement>(null);
   const mdRef = useRef<HTMLDivElement>(null);
@@ -363,6 +394,23 @@ function TextBody({ file, line }: { file: Loaded; line?: number }): JSX.Element 
   }, [line, showSource, file.content]);
 
   if (file.binary) return <div className="tool-note">binary file — no preview</div>;
+  if (file.kind === "html") {
+    return <HtmlViewer key={`${file.path}:${file.hash}:${sessionId ?? ""}`} content={file.content} line={line} truncated={file.truncated} />;
+  }
+  if (file.kind === "csv") {
+    return (
+      <CsvViewer
+        key={`${file.path}:${file.hash}:${sessionId ?? ""}`}
+        content={file.content}
+        delimiter={file.name.toLowerCase().endsWith(".tsv") ? "\t" : ","}
+        line={line}
+        fileTruncated={file.truncated}
+      />
+    );
+  }
+  if (file.kind === "svg" || file.kind === "mermaid") {
+    return <DiagramViewer key={`${file.path}:${file.hash}:${file.kind}`} content={file.content} kind={file.kind} line={line} />;
+  }
 
   return (
     <>
