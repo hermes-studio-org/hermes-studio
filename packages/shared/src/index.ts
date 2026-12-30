@@ -996,7 +996,7 @@ export function estimateStreamTokens(text: string): number {
 
 export type ServerEvent =
   | { t: "hello"; clientId: string; resumed: boolean }
-  | { t: "sessions"; sessions: SessionInfo[]; /** current background snapshots, for a page that connects AFTER the frame that carried them */ background?: { sessionId: string; tasks: BackgroundTask[] }[]; /** latest structured compaction statuses per live session (issue #179) — STATE, re-sent on attach so a reload during a wait still shows exactly that one status */ compactions?: { sessionId: string; entries: CompactionStatusEntry[] }[]; /** rows on disk with NO process and no archive flag — they belong in 工作空间 beside the live ones (a crashed slot must not look archived, and must not vanish from the rail either) */ cold?: SessionInfo[]; /** rows the operator explicitly archived (archivedAt set) — the 已归档 section, whatever their process state */ archived?: SessionInfo[]; /** requests already waiting for an answer, so a page that connects or refreshes learns about them (they are STATE; the events happened before it existed) */ pending?: PermissionRequestView[] }
+  | { t: "sessions"; sessions: SessionInfo[]; /** current background snapshots, for a page that connects AFTER the frame that carried them */ background?: { sessionId: string; tasks: BackgroundTask[] }[]; /** latest structured compaction statuses per live session (issue #179) — STATE, re-sent on attach so a reload during a wait still shows exactly that one status */ compactions?: { sessionId: string; entries: CompactionStatusEntry[] }[]; /** native Hermes goal snapshots per live session (issue #186) — STATE, re-sent so refresh/reconnect/switching restores the bar even when no frame arrives again */ goals?: { sessionId: string; goal: SessionGoal | null }[]; /** rows on disk with NO process and no archive flag — they belong in 工作空间 beside the live ones (a crashed slot must not look archived, and must not vanish from the rail either) */ cold?: SessionInfo[]; /** rows the operator explicitly archived (archivedAt set) — the 已归档 section, whatever their process state */ archived?: SessionInfo[]; /** requests already waiting for an answer, so a page that connects or refreshes learns about them (they are STATE; the events happened before it existed) */ pending?: PermissionRequestView[] }
   | { t: "session"; session: SessionInfo }
   | { t: "messages"; sessionId: string; messages: StoredMessage[]; hasMore: boolean; partial?: boolean }
   | { t: "message"; message: StoredMessage; /** text to APPEND for a streamed block that grew (absent
@@ -1100,6 +1100,10 @@ export type ServerEvent =
    *  witness it ever ended. Empty `tasks` = nothing runs; the page shows nothing.
    *  Carrier on the ACP side: an empty thought chunk tagged `_meta.hermes.kind = "background"`. */
   | { t: "background"; sessionId: string; tasks: BackgroundTask[] }
+  /** The session's native Hermes goal (issue #186). STATE, replaced wholesale, never a transcript
+   *  row. `null` is the explicit "no goal / cleared" value that retires the goal bar; frames arrive
+   *  on attach and on every owner `session.control.update`. */
+  | { t: "goal"; sessionId: string; goal: SessionGoal | null }
   /** The session's plan object — the TRUTH the card renders, not the transcript's frames. Sent on
    *  every change, and the same object is available over GET /api/sessions/:id/plan, so a page that
    *  loads after the agent process died still renders the real plan instead of nothing. */
@@ -1165,6 +1169,57 @@ export interface BackgroundTask {
    *  show it anyway". */
   notifyOnComplete?: boolean;
 }
+
+/** Native Hermes goal contract (issue #186). Only the visible, operator-authored fields cross the
+ *  wire — no route, credentials or internal round keys. */
+export interface SessionGoalContract {
+  outcome: string;
+  verification: string;
+  constraints: string;
+  boundaries: string;
+  stopWhen: string;
+}
+
+export interface SessionGoalGate {
+  command: string;
+  timeoutSeconds: number;
+  maxRetries: number;
+  attempts: number;
+  lastExitCode: number | null;
+}
+
+export interface SessionGoalWaitBarrier {
+  type: "until" | "session" | "pid";
+  untilAt?: number;
+  target?: string | number;
+  reason?: string;
+}
+
+/** One session's persistent Hermes goal as the cockpit renders it. `status` is whatever the owner
+ *  says (active / paused / done); the page derives 「needs you / waiting / budget」 from the same
+ *  snapshot fields the desktop card uses. */
+export interface SessionGoal {
+  title: string;
+  status: "active" | "paused" | "done" | string;
+  turnsUsed: number;
+  maxTurns: number;
+  contract: SessionGoalContract;
+  subgoals: string[];
+  gates: SessionGoalGate[];
+  createdAt?: number;
+  updatedAt?: number;
+  pausedReason?: string;
+  lastVerdict?: string;
+  lastReason?: string;
+  waitBarrier?: SessionGoalWaitBarrier;
+}
+
+/** Structured controls the goal bar may send. The gateway validates every argument again. */
+export const GOAL_CONTROL_ACTIONS = [
+  "goal.pause", "goal.resume", "goal.clear", "goal.unwait",
+  "goal.edit", "subgoal.add", "subgoal.remove", "subgoal.clear",
+] as const;
+export type GoalControlAction = typeof GOAL_CONTROL_ACTIONS[number];
 
 /** 一条**已经结束**的后台任务，落库那一行的结构化字段（issue #97）。
  *

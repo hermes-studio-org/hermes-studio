@@ -955,6 +955,66 @@ button { font: inherit; }
   .plan-explanation { font-size: 11.5px; }
   .plan-head { font-size: 12.5px; }
 }
+/* Native Hermes goal bar (issue #186): one collapsed line above the composer, expandable to the
+   objective, criteria, gates and next step. Same card family as `.plan-bar` — the band above the
+   input already has a visual language, and a second one would read as a different feature. */
+.goal-bar { border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 8px; padding: 1px 8px; margin-bottom: 6px; background: var(--bg-panel); }
+.goal-bar.phase-waiting { border-left-color: var(--warn); }
+.goal-bar.phase-needs_user { border-left-color: var(--warn); }
+.goal-bar.phase-paused { border-left-color: var(--text-dim); }
+.goal-bar.phase-budget { border-left-color: var(--err); }
+.goal-bar-head { display: flex; align-items: center; gap: 4px; }
+.goal-head { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 7px; width: 100%; padding: 3px 0; border: 0; background: none; color: var(--text); font: inherit; font-size: 13px; cursor: pointer; text-align: start; }
+.goal-head:hover { color: var(--accent-text); }
+.goal-label { flex: 0 0 auto; font-weight: 600; }
+.goal-badge { flex: 0 0 auto; font-size: 11.5px; padding: 0 6px; border-radius: 999px; line-height: 18px; }
+.goal-badge.running { color: var(--accent-text); background: rgba(var(--accent-rgb, 90, 140, 255), 0.12); }
+.goal-badge.waiting, .goal-badge.needs_user { color: var(--warn); background: rgba(255, 193, 7, 0.12); }
+.goal-badge.paused { color: var(--text-dim); background: var(--bg-raised); }
+.goal-badge.budget { color: var(--err); background: rgba(var(--err-rgb), 0.10); }
+.goal-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.goal-turns { flex: 0 0 auto; font-size: 11.5px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.goal-quick { flex: 0 0 auto; min-height: 26px; padding: 2px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg-raised); color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
+.goal-quick:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-text); }
+.goal-quick:disabled { opacity: .5; cursor: default; }
+.goal-body { max-height: 46vh; overflow-y: auto; padding: 6px 0 5px; border-top: 1px dashed var(--line); font-size: 12.5px; }
+.goal-reason { margin: 0 0 2px; color: var(--text); overflow-wrap: anywhere; }
+.goal-next { margin: 0 0 5px; color: var(--text-dim); }
+.goal-progress { margin: 0 0 5px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.goal-section { margin: 6px 0 2px; font-size: 11.5px; font-weight: 600; color: var(--text-dim); }
+.goal-contract { margin: 4px 0; display: grid; gap: 2px; }
+.goal-contract > div { display: flex; gap: 8px; align-items: baseline; }
+.goal-contract dt { flex: 0 0 auto; min-width: 4.5em; color: var(--text-dim); }
+.goal-contract dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.goal-subgoals { list-style: decimal; margin: 2px 0 0; padding-inline-start: 18px; }
+.goal-subgoals li { display: flex; align-items: baseline; gap: 4px; padding: 1px 0; overflow-wrap: anywhere; }
+.goal-subgoals li span { flex: 1 1 auto; min-width: 0; }
+.goal-empty { margin: 2px 0; color: var(--text-dim); }
+.goal-mini { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-dim); cursor: pointer; }
+.goal-mini:hover:not(:disabled) { color: var(--err); background: var(--bg-raised); }
+.goal-edit, .goal-add { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 5px; }
+.goal-edit input, .goal-add input { flex: 1 1 160px; min-width: 0; min-height: 28px; padding: 3px 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; }
+.goal-edit-actions { display: inline-flex; gap: 5px; }
+.goal-body button { min-height: 28px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg-raised); color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
+.goal-body button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-text); }
+.goal-body button:disabled { opacity: .5; cursor: default; }
+.goal-body button.danger { color: var(--err); border-color: var(--err); }
+.goal-body button.danger-quiet { color: var(--err); }
+.goal-gates { margin-top: 2px; }
+.goal-gate { display: flex; gap: 8px; align-items: baseline; padding: 1px 0; }
+.goal-gate code { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; font-family: var(--mono); font-size: 11.5px; }
+.goal-gate span { flex: 0 0 auto; color: var(--text-dim); font-size: 11.5px; }
+.goal-error { margin: 6px 0 0; color: var(--err); font-size: 11.5px; overflow-wrap: anywhere; }
+.goal-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+.goal-clear-note { margin: 6px 0 2px; color: var(--text-dim); font-size: 11px; }
+@media (max-width: 700px) {
+  .goal-head { font-size: 12.5px; gap: 5px; }
+  .goal-title { font-size: 12.5px; }
+  .goal-turns { display: none; }
+  .goal-body { font-size: 12px; }
+  .goal-body button, .goal-quick { min-height: 32px; }
+  .goal-mini { width: 28px; height: 28px; }
+}
 pre.code {
   background: var(--code-bg); color: var(--code-fg); border: 1px solid var(--line); border-radius: 8px;
   padding: 10px 12px; overflow-x: auto; font-family: var(--mono); font-size: 12.8px;

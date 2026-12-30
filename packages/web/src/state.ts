@@ -13,6 +13,8 @@ import type {
   PlanSnapshot,
   PromptAttachment,
   ServerEvent,
+  SessionGoal,
+  GoalControlAction,
   SessionInfo,
   SessionStage,
   StatusNoteItem,
@@ -340,6 +342,8 @@ export interface SessionView {
    *  desktop status stack. A SNAPSHOT: the server replaces it wholesale and clears it when the agent
    *  process dies. Empty array = nothing running (the row disappears, never 「0 个」). */
   background?: BackgroundTask[];
+  /** Native Hermes goal STATE for this session (issue #186). `null`/undefined = no goal bar. */
+  goal?: SessionGoal | null;
   loaded: boolean; // history fetched
   /** The operator opened a cold slot and the agent process is still coming up (spawn + session/load
    *  takes seconds). The transcript is ALREADY on screen — it is our own rows — so this flag only
@@ -2408,6 +2412,26 @@ export class Cockpit {
     }
   }
 
+  /** Structured native-goal control (issue #186). The owner publishes the new snapshot as a `goal`
+   *  event, so this only surfaces failures as rejections for the bar to show. */
+  async goalControl(id: string, action: GoalControlAction, args: Record<string, unknown> = {}): Promise<SessionGoal | null> {
+    const res = await this.#req<{ goal: SessionGoal | null }>(
+      `/api/sessions/${encodeURIComponent(id)}/goal`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action, args }),
+      },
+      { retry: false },
+    );
+    const v = this.byId.get(id);
+    if (v && JSON.stringify(v.goal ?? null) !== JSON.stringify(res.goal ?? null)) {
+      v.goal = res.goal ?? null;
+      this.bump();
+    }
+    return res.goal ?? null;
+  }
+
   /** Ask for the plan object when a session opens. A failure here is not a hole: the replayed
    *  frames are still whatever they are. When the server holds NO plan (never made, or explicitly
    *  retired), clear any live plan the transcript replay may have reconstructed — otherwise a
@@ -2432,6 +2456,7 @@ export class Cockpit {
       msgs: [], notes: [], perms: [], busy: false, busySince: null, loaded: false, hasOlder: false, loadingOlder: false,
       minSeq: null, lastAt: Date.now(), rev: 0, seen: new Set(), blocks: new Map(),
       plan: null, turn: 0, turnStart: 0,
+      goal: null,
       queue: this.#loadQueue(id),
     };
   }
@@ -2555,6 +2580,13 @@ export class Cockpit {
           const seen = new Set(e.background.map((b) => b.sessionId));
           for (const b of e.background) this.#view(b.sessionId).background = b.tasks;
           for (const [id, v] of this.byId) if (!seen.has(id) && v.background?.length) v.background = [];
+        }
+        // Native goal snapshots (issue #186), same STATE rule: refresh/reconnect/switch must show
+        // the current goal without waiting for another owner event. Missing = no news.
+        if (e.goals) {
+          const seen = new Set(e.goals.map((g) => g.sessionId));
+          for (const g of e.goals) this.#view(g.sessionId).goal = g.goal;
+          for (const [id, v] of this.byId) if (!seen.has(id) && v.goal) v.goal = null;
         }
         // Structured compaction statuses (issue #179) are STATE for the same reason: a page that
         // connects or refreshes during a wait must still show that ONE status (never a duplicate),
@@ -2800,6 +2832,11 @@ export class Cockpit {
           if (v.notes.length > 200) v.notes.splice(0, v.notes.length - 200);
         }
         v.lastAt = at;
+        break;
+      }
+      case "goal": {
+        // Whole snapshot, replaced; never touches the transcript (issue #186).
+        this.#view(e.sessionId).goal = e.goal;
         break;
       }
       case "background": {

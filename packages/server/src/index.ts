@@ -74,7 +74,7 @@ import {
 import {
   NODE_STATUS_LABEL, INSTANCE_STATUS_LABEL, JUDGE_VERDICT_LABEL,
 } from "../../shared/src/index.js";
-import { isSessionStage } from "../../shared/src/index.js";
+import { isSessionStage, GOAL_CONTROL_ACTIONS } from "../../shared/src/index.js";
 import { relayEchoKey, voiceTurnId } from "./live-echo.js";
 import { wireSessions } from "./session-wire.js";
 import { resolveBrand, setBrand, getBrand } from "./brand.js";
@@ -484,6 +484,9 @@ const sessionsEvent = (): ServerEvent => ({
   // Structured compaction statuses (issue #179) are STATE too: a page that refreshes mid-wait must
   // still show the one status that is current instead of an empty history.
   compactions: mgr.compactionSnapshots(),
+  // Native Hermes goal snapshots (issue #186) are STATE too: a refresh or reconnect gets the
+  // one current goal (or its explicit null) without waiting for another owner event.
+  goals: mgr.goalSnapshots(),
 });
 
 const TOPO_WINDOW_DEFAULT = 3 * 86400_000;
@@ -3291,6 +3294,27 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
       const out = mgr.clearPlanByOperator(decodeURIComponent(planReq[1]));
       if (!out.ok) return send(res, out.status, { error: out.error, ...(out.code ? { code: out.code } : {}) });
       return send(res, 200, { cleared: out.cleared, plan: out.plan });
+    }
+    // Structured controls for the native Hermes goal bar (issue #186). The live snapshot itself is
+    // pushed as `goal`/`sessions` events; this route is the action door and never persists state.
+    const goalReq = /^\/api\/sessions\/([^/]+)\/goal$/.exec(url.pathname);
+    if (goalReq && req.method === "POST") {
+      const body = await readJson(req).catch(() => null);
+      if (!body) return send(res, 400, { error: "malformed JSON body", code: "bad_request" });
+      const action = typeof body.action === "string" ? body.action.trim() : "";
+      if (!(GOAL_CONTROL_ACTIONS as readonly string[]).includes(action)) {
+        return send(res, 400, { error: "unsupported goal action", code: "bad_action" });
+      }
+      const rawArgs = body.args ?? {};
+      if (!rawArgs || typeof rawArgs !== "object" || Array.isArray(rawArgs)) {
+        return send(res, 400, { error: "args must be an object", code: "bad_request" });
+      }
+      try {
+        return send(res, 200, await mgr.goalControl(
+          decodeURIComponent(goalReq[1]), action, rawArgs as Record<string, unknown>));
+      } catch (e) {
+        return send(res, 409, { error: explainAcpError(e), code: "goal_control_failed" });
+      }
     }
     // Directory browser for the new-slot workspace picker (dirs only, one level).
     if (url.pathname === "/api/fs/dirs" && req.method === "GET") {
