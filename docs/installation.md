@@ -64,14 +64,18 @@ version and `+build<N>` say exactly which baseline and which fork build this is.
 `studio/vX.Y.Z/...` format used a fork-build counter that could be mistaken for an upstream
 version, so it is retired. `N` counts fork builds of that upstream baseline; a new upstream release starts again at `build1`. The timestamp in the last segment sorts, so "newest" is a `sort -V`.
 
-**Current integration build: `studio/hermes-1.1.2+build1/merge-20261228-2321`** — the newest tag on the fork,
-built on Hermes `v1.1.2`. It rebases the fork's ACP patches onto upstream v1.1.2 (65 carried commits plus one
-alignment fix), re-implements the compaction fixes on the new `agent/compaction/` architecture, and exposes
-prompt refresh as `/refresh` over ACP and gateway `slash.exec` (#181). It also carries a self-reported client
-label on HTTP API steers (#169), background-task snapshots on ACP sessions, early completion frames when
-settlement writes are slow, and the `hermesStudio.surfaceV1` capability declaration on the ACP initialize
-response. It still carries structured `statusKind` values on status frames and logs unknown toolset names
-requested by a cockpit; both replace silent prose/name guessing in older builds.
+**Current integration build: `studio/hermes-1.1.2+build2/merge-20261230-2307`** — the newest tag on the fork,
+built on Hermes `v1.1.2`. Build 1 rebased the fork's ACP patches onto upstream v1.1.2 (65 carried commits plus
+one alignment fix) and re-implemented the compaction fixes on the new `agent/compaction/` architecture; build 2
+adds the ACP side of the native Hermes goal bar (#186): goal snapshots as `_meta.hermes.kind="goal"` state
+frames (revision-deduplicated, `null` = cleared), the `hermes/session_control` extension forwarding only
+goal/subgoal actions to the owner's `session.control` RPC, a `goal.resume` dispatch submitted as a hidden
+continuation turn, `/goal` listed in the available commands, and Stop pausing an active goal. It also carries
+prompt refresh as `/refresh` over ACP and gateway `slash.exec` (#181), a self-reported client label on HTTP API
+steers (#169), background-task snapshots on ACP sessions, early completion frames when settlement writes are
+slow, and the `hermesStudio.surfaceV1` capability declaration on the ACP initialize response. It still carries
+structured `statusKind` values on status frames and logs unknown toolset names requested by a cockpit; both
+replace silent prose/name guessing in older builds.
 This line is for orientation only, not the source of truth: the
 `TAG=$(…)` step below resolves the newest one on every run, so read it there if this sentence
 never looks stale.
@@ -127,6 +131,14 @@ its unsent step at most once within the deadline. It also exposes `/refresh` (al
 `/refresh-prompts`) over ACP and gateway `slash.exec` (#181): a refresh records an epoch for the
 current session so the next turn rebuilds its system prompt while keeping history; `/refresh all`
 stays messaging-only.
+
+Build 2 on Hermes v1.1.2 projects the session's native Hermes goal over ACP (#186): the goal snapshot
+travels as `_meta.hermes.kind="goal"` state frames on attach and on every owner `session.control.update`,
+deduplicated by revision and cleared by `null`; the `hermes/session_control` extension forwards only
+goal/subgoal actions to the owner's `session.control` RPC and submits a `goal.resume` dispatch as a hidden
+continuation turn (rolling back to `goal.pause` if that launch fails); `/goal` is listed in the available
+commands; and ACP cancel pauses an active goal, with interrupts carrying `hold_queue=False` so a paused goal
+is not auto-resumed by the queue.
 
 This build reports each session's tool inventory (names, descriptions, input schemas and MCP
 server provenance) to the cockpit over ACP at session attach — the gateway's `tools.schema` RPC

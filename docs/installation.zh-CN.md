@@ -55,10 +55,13 @@ tag。`studio/` 这个前缀也把它和上游自己的 tag（`v1.1.1`、`v1.1.1
 `+build<N>`，一眼能看出基座与第几个 fork 构建。旧的 `studio/vX.Y.Z/...` 把 fork 构建序号写成了像上游版本
 的样子，容易混淆，已停用。`N` 是这一上游基座下的第几个 fork 构建；上游发新版本后重新从 `build1` 起算。最后一段是时间戳，可排序，所以「最新」就是一次 `sort -V`。
 
-**当前集成构建：`studio/hermes-1.1.2+build1/merge-20261228-2321`** —— fork 上最新的那个 tag，基座 Hermes
-`v1.1.2`。它把 fork 的 ACP 补丁重新落到上游 v1.1.2 基座上（65 条携带提交加 1 条对齐修正），在新的
-`agent/compaction/` 结构上重做压缩修复，并把 prompt refresh 作为 `/refresh` 暴露到 ACP 与 gateway
-`slash.exec`（#181）。它仍然携带 HTTP API steer 的客户端自报标签（#169）、ACP 会话的后台任务快照、结算写较慢时
+**当前集成构建：`studio/hermes-1.1.2+build2/merge-20261230-2307`** —— fork 上最新的那个 tag，基座 Hermes
+`v1.1.2`。构建 1 把 fork 的 ACP 补丁重新落到上游 v1.1.2 基座上（65 条携带提交加 1 条对齐修正），在新的
+`agent/compaction/` 结构上重做压缩修复；构建 2 补上原生 Hermes 目标栏的 ACP 侧（#186）：目标快照以
+`_meta.hermes.kind="goal"` 状态帧上报（按 revision 去重，`null` 表示清除），`hermes/session_control`
+扩展只转发 goal/subgoal 动作到属主的 `session.control` RPC，`goal.resume` 的下发作为隐藏续跑回合提交，
+`/goal` 出现在可用命令列表里，Stop 会暂停活跃目标。它还把 prompt refresh 作为 `/refresh` 暴露到 ACP 与
+gateway `slash.exec`（#181），仍然携带 HTTP API steer 的客户端自报标签（#169）、ACP 会话的后台任务快照、结算写较慢时
 提前发出的完成帧，以及 ACP initialize 响应里的 `hermesStudio.surfaceV1` 能力声明；也继续携带结构化的
 `statusKind` 状态帧，并对驾驶舱传来的未知 toolset 名打日志，两者都取代了旧构建里靠散文和写死名字猜测的静默行为。
 这行只为一眼看个大概，不是权威：下面的 `TAG=$(…)` 每次都会自己解析出最新，觉得这行过期就
@@ -98,6 +101,13 @@ checkpoint 后的有界工具结果重放、durable 准备认领、带真实输�
 continuation（#180）。未知输出预留不再当成 0；等待中的回合在期限内至多续跑未送出的那一步一次。它还
 把 `/refresh`（别名 `/refresh-prompts`）暴露到 ACP 与 gateway `slash.exec`（#181）：刷新为当前会话记录
 一个 epoch，下一回合重建 system prompt 同时保留历史；`/refresh all` 仍然只限消息平台。
+
+Hermes v1.1.2 的构建 2 把会话的原生 Hermes 目标经 ACP 上报（#186）：目标快照以
+`_meta.hermes.kind="goal"` 状态帧在 attach 与每次属主 `session.control.update` 时发出，按 revision
+去重、`null` 表示清除；`hermes/session_control` 扩展只转发 goal/subgoal 动作到属主的
+`session.control` RPC，并把 `goal.resume` 的下发作为隐藏续跑回合提交（拉起失败会回滚到
+`goal.pause`）；`/goal` 出现在可用命令列表里；ACP cancel 会暂停活跃目标，interrupt 带
+`hold_queue=False`，被暂停的目标不会被队列自动拉起。
 
 这个构建会在会话建立时通过 ACP 把工具清单（名称、描述、input schema 和 MCP server 来源）上报给驾驶舱 ——
 gateway 的 `tools.schema` RPC 为用量浮层的 schema 详情提供数据。这项能力需要 gateway 加载这份构建；

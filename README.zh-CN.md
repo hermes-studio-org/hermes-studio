@@ -50,11 +50,13 @@ web bundle、配套 APK —— 然后直接退出，不启动任何东西）。
 **ACP 会话自己写日志**（`agent.log`/`errors.log`，驾驶舱里出的问题事后可查），
 **surface_v1 注入**（派活、完成回推、通话边界走 ACP 的 `api_content` 旁路，回合正文只留操作者原话、
 持久 transcript 不留操作者元信息），**会话内 prompt refresh**（`/refresh` 斜杠命令，走 ACP 与 gateway
-`slash.exec`，改过的 prompt 下一回合生效、历史保留），
+`slash.exec`，改过的 prompt 下一回合生效、历史保留），**原生 Hermes 目标状态与控制走 ACP**
+（会话的持久目标以 `_meta.hermes.kind="goal"` 状态帧上报，`/goal` 的暂停/恢复/清除/编辑/验收条件
+动作经 `hermes/session_control` 扩展转发，驾驶舱因此能渲染并操作目标栏，不必自建调度器），
 以及 **DeepSeek 的 web 后端**（搜索 + 正文抓取，共用模型 key）—— 来自 fork 的集成构建（tag）。
 装法就五行：
 [§ 该跑哪份 Hermes](docs/installation.zh-CN.md#该跑哪份-hermes) —— 当前是 tag
-`studio/hermes-1.1.2+build1/merge-20261228-2321`，基座 Hermes `v1.1.2`。
+`studio/hermes-1.1.2+build2/merge-20261230-2307`，基座 Hermes `v1.1.2`。
 
 这份构建把 fork 重新落到 Hermes `v1.1.2` 基座上，并在新的上游压缩架构上重做压缩修复：真实的中止与在途摘要
 采纳（#165），原生 checkpoint 优先与独立的原生 checkpoint 入口（#168/#182），统一的压缩决策点（#178），
@@ -63,6 +65,12 @@ checkpoint 恢复与结构化压缩状态（#179），checkpoint 后的有界工
 `slash.exec`（#181）：刷新记录一个 epoch，下一回合重建 system prompt 同时保留历史，`/refresh all` 仍然只限
 消息平台。它保留 HTTP API steer 的客户端自报标签（#169）、ACP 会话的后台任务快照、结算写较慢时提前发出的
 完成帧，以及 ACP initialize 响应里的 `hermesStudio.surfaceV1` 能力声明。
+
+Hermes `v1.1.2` 的构建 2 补上原生 Hermes 目标栏的 ACP 侧（#186）：会话的持久目标以
+`_meta.hermes.kind="goal"` 状态帧在 attach 时及每次 `session.control.update` 时上报（按 revision 去重，
+`null` 表示清除），`hermes/session_control` 扩展只转发 goal/subgoal 动作到属主的 `session.control` RPC，
+并把 `goal.resume` 的下发作为隐藏续跑回合提交，`/goal` 出现在可用命令列表里，Stop 会暂停活跃目标
+（interrupt 带 `hold_queue=False`，被暂停的目标不会被队列自动拉起）。
 
 这个构建还补齐了 Studio 完成唤醒的静默契约：机器回合无话可说时只回 `[SILENT]`、不产生聊天气泡，完成通知里也带上这条说明，避免模型多发确认消息。
 
