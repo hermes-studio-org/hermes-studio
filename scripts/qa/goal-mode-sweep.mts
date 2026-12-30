@@ -6,7 +6,7 @@
 //   npx tsx scripts/qa/goal-mode-sweep.mts
 const { goalUpdateOf } = await import("../../packages/server/src/acp/session-manager.ts");
 const { goalNextStepOf, goalPhaseOf, goalReasonOf } = await import("../../packages/web/src/goalState.ts");
-const { slashPaletteMatches } = await import("../../packages/web/src/slashPalette.ts");
+const { slashPaletteMatches, slashQueryOf, slashSubcommandMatches } = await import("../../packages/web/src/slashPalette.ts");
 
 let pass = 0, fail = 0;
 const check = (name: string, ok: boolean, detail = ""): void => {
@@ -89,6 +89,49 @@ check("slash palette finds /goal for /go", queried.length === 1 && queried[0]?.n
 const allMatches = slashPaletteMatches(commands, "");
 check("bare / lists every command including /goal", allMatches.length === commands.length
   && allMatches.some((c) => c.name === "goal"), `${allMatches.length}/${commands.length}`);
+
+// ---- 5) two-level completion is generic, but only for subcommands Studio can route ------------
+const subStart = slashQueryOf("/goal ");
+check("/goal + space opens subcommands", subStart?.kind === "subcommand"
+  && subStart.command === "goal" && subStart.query === "", JSON.stringify(subStart));
+const goalSubs = subStart?.kind === "subcommand" ? slashSubcommandMatches(subStart.command, subStart.query) : [];
+check("/goal subcommand list is non-empty and includes controls", goalSubs.length >= 10
+  && ["pause", "resume", "clear", "add", "status"].every((n) => goalSubs.some((s) => s.name === n)),
+  goalSubs.map((s) => s.name).join(","));
+const subPrefix = slashQueryOf("/goal st");
+const prefixMatches = subPrefix?.kind === "subcommand"
+  ? slashSubcommandMatches(subPrefix.command, subPrefix.query) : [];
+check("/goal st filters to status", prefixMatches.length === 1 && prefixMatches[0]?.name === "status",
+  prefixMatches.map((s) => s.name).join(","));
+const subText = slashQueryOf("/goal 优化首页");
+const textMatches = subText?.kind === "subcommand"
+  ? slashSubcommandMatches(subText.command, subText.query) : [];
+check("free text after /goal hides subcommands", textMatches.length === 0, `matches=${textMatches.length}`);
+check("arguments after a chosen subcommand hide subcommands", slashQueryOf("/goal add 某个条件") === null);
+check("a completed subcommand with space hides the palette", slashQueryOf("/goal pause ") === null);
+const modelSub = slashQueryOf("/model ");
+const modelMatches = modelSub?.kind === "subcommand"
+  ? slashSubcommandMatches(modelSub.command, modelSub.query) : [];
+check("/model exposes its reset subcommand", modelMatches.length === 1 && modelMatches[0]?.name === "reset",
+  modelMatches.map((s) => s.name).join(","));
+const modelText = slashQueryOf("/model 优化首页");
+const modelTextMatches = modelText?.kind === "subcommand"
+  ? slashSubcommandMatches(modelText.command, modelText.query) : [];
+check("free text after /model hides subcommands", modelTextMatches.length === 0, `matches=${modelTextMatches.length}`);
+const contextSub = slashQueryOf("/context ");
+const contextMatches = contextSub?.kind === "subcommand"
+  ? slashSubcommandMatches(contextSub.command, contextSub.query) : [];
+check("/context exposes its all subcommand", contextMatches.length === 1 && contextMatches[0]?.name === "all",
+  contextMatches.map((s) => s.name).join(","));
+for (const name of ["tools", "queue"]) {
+  const q = slashQueryOf(`/${name} `);
+  const matches = q?.kind === "subcommand" ? slashSubcommandMatches(q.command, q.query) : [];
+  check(`/${name} does not advertise unrouted CLI subcommands`, matches.length === 0,
+    matches.map((s) => s.name).join(","));
+}
+const bareGoal = slashQueryOf("/goal");
+check("/goal without a space is still a top-level command", bareGoal?.kind === "command"
+  && bareGoal.query === "goal", JSON.stringify(bareGoal));
 
 console.log(`\n${fail === 0 ? "PASS" : "FAIL"} — ${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);
