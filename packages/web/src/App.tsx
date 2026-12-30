@@ -21,7 +21,7 @@ import { clockHM, messageTime, relTime, stamp } from "./time";
 import { durationWords, turnLineLabel, turnLinePhase, turnPulseState } from "./turn-state";
 import { compactionStatusLine } from "./compaction";
 import { backendChoices, markOf } from "./agents";
-import { slashPaletteMatches } from "./slashPalette";
+import { slashPaletteMatches, slashQueryOf, slashSubcommandMatches } from "./slashPalette";
 import { CallMode } from "./CallMode";
 import { LiveCall } from "./LiveCall";
 import { loadServerTheme } from "./theme";
@@ -6210,9 +6210,16 @@ function Composer({ v, call, onCloseCall }: { v: SessionView; call: boolean; onC
 
   // Slash palette (AionUi F-DISPLAY-10): the commands are the AGENT's own
   // (available_commands_update over ACP) — we never invent a command list here.
-  const slashQuery = /^\/\S*$/.test(text) ? text.slice(1).toLowerCase() : null;
-  const matches = slashQuery === null ? [] : slashPaletteMatches(v.info.commands, slashQuery);
-  const paletteOpen = slashQuery !== null && v.info.status === "ready" && !paletteHidden;
+  const slash = slashQueryOf(text);
+  const commandMatches = slash?.kind === "command" ? slashPaletteMatches(v.info.commands, slash.query) : [];
+  const subcommandMatches = slash?.kind === "subcommand" ? slashSubcommandMatches(slash.command, slash.query) : [];
+  const slashQuery = slash?.kind === "command" ? slash.query : "";
+  const subcommandCommand = slash?.kind === "subcommand" ? slash.command : "";
+  const paletteRows = slash?.kind === "subcommand"
+    ? subcommandMatches.map((s) => ({ kind: "subcommand" as const, command: slash.command, name: s.name, args: s.args, description: s.description }))
+    : commandMatches.map((c) => ({ kind: "command" as const, name: c.name, description: c.description }));
+  const paletteOpen = slash !== null && v.info.status === "ready" && !paletteHidden
+    && (slash.kind === "command" || subcommandMatches.length > 0);
 
   // ---- @ 跨工作空间转交 ------------------------------------------------------
   // 排序与过滤的规则全在 mention.ts（单测在那儿）；这里只做三件事：把列表算出来、接键盘、
@@ -6306,6 +6313,20 @@ function Composer({ v, call, onCloseCall }: { v: SessionView; call: boolean; onC
     setText(`/${name} `);
     setPick(0);
     ta.current?.focus();
+  };
+  const acceptSubcommand = (command: string, name: string) => {
+    setText(`/${command} ${name} `);
+    setPick(0);
+    requestAnimationFrame(() => {
+      const el = ta.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    });
+  };
+  const acceptPaletteRow = (row: { kind: "command"; name: string } | { kind: "subcommand"; command: string; name: string }) => {
+    if (row.kind === "subcommand") acceptSubcommand(row.command, row.name);
+    else accept(row.name);
   };
 
   const listening = dict.status === "listening" || dict.status === "recording" || dict.status === "requesting" || dict.status === "connecting";
@@ -6424,20 +6445,30 @@ function Composer({ v, call, onCloseCall }: { v: SessionView; call: boolean; onC
       <Toast toast={modelToast} />
       <div className="composer-inner" ref={composerRef}>
         {paletteOpen && (
-          <div className="slash-palette" role="listbox" aria-label="slash commands">
-            {matches.length ? (
-              matches.map((c, i) => (
+          <div className="slash-palette" role="listbox" aria-label={subcommandCommand ? `${subcommandCommand} subcommands` : "slash commands"}>
+            {paletteRows.length ? (
+              paletteRows.map((row, i) => (
                 <div
-                  key={c.name}
+                  key={`${row.kind}:${row.name}`}
                   role="option"
                   aria-selected={i === pick}
                   className={`slash-item ${i === pick ? "sel" : ""}`}
                   onMouseEnter={() => setPick(i)}
-                  onClick={() => accept(c.name)}
+                  onClick={() => acceptPaletteRow(row)}
                 >
-                  <span className="cmd">/{c.name}</span>
-                  {c.description ? <span className="desc">{c.description}</span> : null}
-                  <span className="src" title="advertised by the agent over ACP">agent</span>
+                  {row.kind === "subcommand" ? (
+                    <>
+                      <span className="cmd">{row.name}{row.args ? ` ${row.args}` : ""}</span>
+                      <span className="desc">{row.description}</span>
+                      <span className="src" title={`/${row.command} subcommand`}>/{row.command}</span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="cmd">/{row.name}</span>
+                      {row.description ? <span className="desc">{row.description}</span> : null}
+                      <span className="src" title="advertised by the agent over ACP">agent</span>
+                    </>
+                  )}
                 </div>
               ))
             ) : (
@@ -6794,12 +6825,12 @@ function Composer({ v, call, onCloseCall }: { v: SessionView; call: boolean; onC
                 // 光标落在胶囊内部：先把胶囊作废再说，别让这枚标签继续指向一个已经被改过的位置。
                 if (caretInsideToken(at, token)) dropToken();
               }
-              if (paletteOpen && matches.length) {
-                if (e.key === "ArrowDown") { e.preventDefault(); setPick((i) => (i + 1) % matches.length); return; }
-                if (e.key === "ArrowUp") { e.preventDefault(); setPick((i) => (i - 1 + matches.length) % matches.length); return; }
+              if (paletteOpen && paletteRows.length) {
+                if (e.key === "ArrowDown") { e.preventDefault(); setPick((i) => (i + 1) % paletteRows.length); return; }
+                if (e.key === "ArrowUp") { e.preventDefault(); setPick((i) => (i - 1 + paletteRows.length) % paletteRows.length); return; }
                 if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
                   e.preventDefault();
-                  accept(matches[pick].name);
+                  acceptPaletteRow(paletteRows[pick]);
                   return;
                 }
                 if (e.key === "Escape") { e.preventDefault(); setText(""); return; }
