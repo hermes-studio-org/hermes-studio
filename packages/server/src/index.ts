@@ -3363,6 +3363,13 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
           "content-length": String(info.size),
           "cache-control": "no-store",
           "content-disposition": downloading ? attachmentOf(info.path) : "inline",
+          // Raw HTML/SVG opened from the "open raw" link must not become a same-origin
+          // script host: Studio's cookie would be right there. A sandboxed document with
+          // no same-origin / scripts keeps the raw view inert (and the preview has its own
+          // explicit, separately isolated Run mode).
+          ...(info.kind === "html" || info.kind === "svg"
+            ? { "content-security-policy": "sandbox; default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; font-src data:" }
+            : {}),
         });
         const stream = fs.createReadStream(info.path);
         stream.on("error", () => res.destroy());

@@ -203,13 +203,20 @@ check(await ev(`document.querySelectorAll('.file-preview .file-source .file-line
   String(await ev(`document.querySelectorAll('.file-preview .file-source .file-line').length`)));
 
 check(await openRow('data.csv'), 'clicked data.csv');
-await until(`Boolean(document.querySelector('.file-preview .file-source'))`, 8000);
+await until(`Boolean(document.querySelector('.file-preview .file-table'))`, 8000);
+check(await ev(`Boolean(document.querySelector('.file-preview .file-table'))`), 'CSV opens as a TABLE by default');
+check(await ev(`document.querySelectorAll('.file-preview .file-table tbody tr').length`) === 2,
+  'the CSV table has its two data rows',
+  String(await ev(`document.querySelectorAll('.file-preview .file-table tbody tr').length`)));
+check(await ev(`(() => { const b = [...document.querySelectorAll('.file-preview .file-view-toggle .tool-tab')].find(x => /source/i.test(x.textContent)); if (!b) return false; b.click(); return true })()`),
+  'CSV offers the source toggle');
+await until(`Boolean(document.querySelector('.file-preview .file-source'))`, 5000);
 {
   // A file that ends in a newline has a final EMPTY line, and that is what the source view
   // shows (as every editor does) — so the expected count comes from the file, not a constant.
   const expect = fs.readFileSync(path.join(WORK, 'data.csv'), 'utf8').split('\n').length;
   const got = await ev(`document.querySelectorAll('.file-preview .file-source .file-line').length`);
-  check(got === expect, 'CSV renders one source row per line (final newline included)', `${got} rows of ${expect}`);
+  check(got === expect, 'CSV source shows one row per line (final newline included)', `${got} rows of ${expect}`);
 }
 check(await openRow('app.py'), 'clicked app.py');
 await until(`/def hi/.test(document.querySelector('.file-preview')?.textContent || '')`, 8000);

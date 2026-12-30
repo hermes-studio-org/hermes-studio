@@ -152,15 +152,17 @@ export interface FilePreview {
  *  second extension table that can drift from this one. */
 export type FileKind =
   | "markdown" | "image" | "pdf" | "html" | "csv" | "code" | "text"
-  | "audio" | "video" | "office" | "archive" | "binary";
+  | "audio" | "video" | "svg" | "mermaid" | "xlsx" | "docx" | "pptx" | "office" | "archive" | "binary";
 
 const KIND_BY_EXT: Record<string, FileKind> = {
   md: "markdown", markdown: "markdown", mdx: "markdown",
   png: "image", jpg: "image", jpeg: "image", gif: "image", webp: "image", avif: "image",
-  bmp: "image", ico: "image", svg: "image", tiff: "image", heic: "image",
+  bmp: "image", ico: "image", tiff: "image", heic: "image",
+  svg: "svg",
   pdf: "pdf",
   html: "html", htm: "html",
   csv: "csv", tsv: "csv",
+  mmd: "mermaid", mermaid: "mermaid",
   // languages the panel can syntax-highlight (the web side has the hljs set; anything not
   // listed still renders as text, which is the honest outcome)
   js: "code", mjs: "code", cjs: "code", jsx: "code", ts: "code", tsx: "code", json: "code",
@@ -173,7 +175,7 @@ const KIND_BY_EXT: Record<string, FileKind> = {
   txt: "text", log: "text", text: "text", lock: "text",
   mp3: "audio", wav: "audio", ogg: "audio", m4a: "audio", flac: "audio", aac: "audio", opus: "audio",
   mp4: "video", webm: "video", mov: "video", mkv: "video", m4v: "video",
-  docx: "office", doc: "office", xlsx: "office", xls: "office", pptx: "office", ppt: "office",
+  docx: "docx", doc: "office", xlsx: "xlsx", xls: "xlsx", pptx: "pptx", ppt: "office",
   odt: "office", ods: "office", odp: "office", rtf: "office",
   zip: "archive", tar: "archive", gz: "archive", bz2: "archive", xz: "archive", "7z": "archive",
 };
@@ -192,9 +194,11 @@ const MIME_BY_EXT: Record<string, string> = {
   mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime", mkv: "video/x-matroska", m4v: "video/mp4",
   txt: "text/plain; charset=utf-8", md: "text/markdown; charset=utf-8",
   csv: "text/csv; charset=utf-8", tsv: "text/tab-separated-values; charset=utf-8",
+  mmd: "text/plain; charset=utf-8", mermaid: "text/plain; charset=utf-8",
   zip: "application/zip", gz: "application/gzip", tar: "application/x-tar",
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  xls: "application/vnd.ms-excel",
   pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 };
 
@@ -342,6 +346,10 @@ export class ChangedOnDiskError extends FsError {
 }
 
 const DEFAULT_PREVIEW_BYTES = 256 * 1024;
+/** A caller may ask for a larger text preview (an HTML report or a CSV with embedded
+ *  images), but never an unbounded one: this process should not read a gigabyte into memory
+ *  because a query string asked it to. */
+const MAX_PREVIEW_BYTES = 8 * 1024 * 1024;
 
 /** Read a file for the workspace panel.
  *
@@ -353,7 +361,7 @@ const DEFAULT_PREVIEW_BYTES = 256 * 1024;
  *  binaries. */
 export function readTextFile(input: string, opts: { maxBytes?: number; base?: string | null } = {}): FilePreview {
   const target = expandPath(input, opts.base);
-  const maxBytes = Math.max(1024, opts.maxBytes ?? DEFAULT_PREVIEW_BYTES);
+  const maxBytes = Math.min(MAX_PREVIEW_BYTES, Math.max(1024, opts.maxBytes ?? DEFAULT_PREVIEW_BYTES));
   let st: fs.Stats;
   try {
     st = fs.statSync(target);

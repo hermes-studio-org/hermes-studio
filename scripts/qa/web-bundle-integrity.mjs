@@ -45,9 +45,14 @@ if (!fs.existsSync(assets)) {
   process.exit(2);
 }
 
-const bundles = fs.readdirSync(assets).filter((f) => /^index-.*\.js$/.test(f));
+// Vite code-splits: dynamic imports (xlsx, docx-preview, mermaid, …) plus language chunks mean
+// there are many index-*.js chunks and NOT every one contains xterm. Inspect every emitted JS
+// file for the xterm pattern and fail only if the pattern is missing from the whole build —
+// inspecting only index-* was already wrong once chunk names became non-index, and treating a
+// non-xterm chunk as "xterm gone" blocks every lazy-loaded feature.
+const bundles = fs.readdirSync(assets).filter((f) => /\.js$/.test(f));
 if (bundles.length === 0) {
-  console.error(`[bundle-integrity] FAIL: no index-*.js in ${assets}`);
+  console.error(`[bundle-integrity] FAIL: no .js assets in ${assets}`);
   process.exit(2);
 }
 
@@ -88,19 +93,13 @@ function devBuildSignatures(source) {
 
 let failed = false;
 let checked = 0;
+let xtermBundles = 0;
 
 for (const file of bundles) {
   const source = fs.readFileSync(path.join(assets, file), "utf8");
   const bodies = requestModeBodies(source);
   checked += bodies.length;
-
-  if (bodies.length === 0) {
-    // Not a pass: the assertion below would be vacuous. Either xterm was removed (then delete this
-    // check) or the bundle was mangled past recognition — both need a human.
-    console.error(`[bundle-integrity] FAIL: ${file} contains no InputHandler.requestMode — xterm gone, or renamed beyond recognition`);
-    failed = true;
-    continue;
-  }
+  if (bodies.length > 0) xtermBundles += 1;
 
   for (const body of bodies) {
     if (body.includes("void 0||(") || body.includes("void 0 || (")) {
@@ -123,8 +122,12 @@ for (const file of bundles) {
     );
   }
 
-  if (!failed) console.log(`[bundle-integrity] ok: ${file} (${bodies.length} requestMode definition(s), enum local intact)`);
+  if (bodies.length > 0 && !failed) console.log(`[bundle-integrity] ok: ${file} (${bodies.length} requestMode definition(s), enum local intact)`);
 }
 
 if (failed) process.exit(1);
-console.log(`[bundle-integrity] PASS — ${checked} definition(s) checked across ${bundles.length} bundle(s)`);
+if (checked === 0 || xtermBundles === 0) {
+  console.error("[bundle-integrity] FAIL: no emitted chunk contains InputHandler.requestMode — xterm gone, or renamed beyond recognition");
+  process.exit(1);
+}
+console.log(`[bundle-integrity] PASS — ${checked} definition(s) checked across ${bundles.length} JS file(s)`);
