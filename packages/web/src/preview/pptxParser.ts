@@ -125,13 +125,21 @@ async function readRels(zip: Awaited<ReturnType<typeof openOfficeZip>>, relsPath
   return map;
 }
 
+function hexColor(value: string | null): string | undefined {
+  const v = (value || "").trim().toLowerCase();
+  return /^[0-9a-f]{6}$/.test(v) ? `#${v}` : undefined;
+}
+
 function resolveColor(el: Element | null | undefined, theme: Map<string, string>): string | undefined {
   if (!el) return undefined;
   for (const name of ["srgbClr", "sysClr", "schemeClr", "prstClr"]) {
     const c = descendant(el, name);
     if (!c) continue;
-    if (name === "srgbClr") return `#${c.getAttribute("val") || "000000"}`;
-    if (name === "sysClr") return `#${c.getAttribute("lastClr") || "000000"}`;
+    // Colours become inline CSS backgrounds/borders in the Studio page. Only accept a
+    // six-digit hex value; anything else (notably `fff url(https://…)`) could turn into a
+    // CSS shorthand and make the browser fetch a remote URL.
+    if (name === "srgbClr") return hexColor(c.getAttribute("val"));
+    if (name === "sysClr") return hexColor(c.getAttribute("lastClr"));
     if (name === "schemeClr") {
       const val = (c.getAttribute("val") || "").toLowerCase();
       return theme.get(val) || (val === "bg1" || val === "lt1" ? "#ffffff" : val === "tx1" || val === "dk1" ? "#000000" : undefined);
@@ -284,16 +292,20 @@ async function parsePptx(bytes: ArrayBuffer): Promise<PptxDeck> {
         return null;
       }
       const size = (file as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize;
-      if (typeof size === "number" && size > MAX_IMAGE_BYTES) {
+      if (typeof size !== "number" || !Number.isFinite(size) || size < 0) {
+        warnings.add("cannot verify an embedded image size; skipped");
+        return null;
+      }
+      if (size > MAX_IMAGE_BYTES) {
         warnings.add("large embedded image skipped");
         return null;
       }
-      if (size && imageBytes + size > MAX_IMAGE_TOTAL) {
+      if (imageBytes + size > MAX_IMAGE_TOTAL) {
         warnings.add("image budget exceeded; later images skipped");
         return null;
       }
       const b64 = await file.async("base64");
-      if (typeof size === "number") imageBytes += size;
+      imageBytes += size;
       const mime = ext === "png" ? "image/png" : ext === "gif" ? "image/gif" : ext === "webp" ? "image/webp" : ext === "bmp" ? "image/bmp" : "image/jpeg";
       return `data:${mime};base64,${b64}`;
     })();

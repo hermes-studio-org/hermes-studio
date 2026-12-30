@@ -7,6 +7,10 @@ export const MAX_OOXML_ENTRIES = 20000;
 export async function fetchOfficeBytes(path: string, sessionId: string | undefined, maxBytes = MAX_OFFICE_BYTES): Promise<ArrayBuffer> {
   const res = await fetch(rawFileUrl(path, { sessionId }));
   if (!res.ok) throw new Error(`cannot read file (${res.status})`);
+  const declared = Number(res.headers.get("content-length") || "0");
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    throw new Error(`file too large for preview (${(declared / 1048576).toFixed(1)} MB)`);
+  }
   const buf = await res.arrayBuffer();
   if (buf.byteLength > maxBytes) throw new Error(`file too large for preview (${(buf.byteLength / 1048576).toFixed(1)} MB)`);
   return buf;
@@ -26,8 +30,12 @@ export async function openOfficeZip(data: ArrayBuffer) {
   if (entries.length > MAX_OOXML_ENTRIES) throw new Error(`too many internal files (${entries.length})`);
   let total = 0;
   for (const entry of entries) {
+    if (entry.dir) continue;
     const size = (entry as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize;
-    if (typeof size === "number") total += size;
+    if (typeof size !== "number" || !Number.isFinite(size) || size < 0) {
+      throw new Error("cannot verify the archive's uncompressed size");
+    }
+    total += size;
     if (total > MAX_OOXML_UNCOMPRESSED) throw new Error("uncompressed content is too large to preview");
   }
   return zip;

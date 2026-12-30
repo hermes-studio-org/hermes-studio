@@ -17,7 +17,7 @@ export function XlsxViewer({ path, name, size, sessionId }: {
 }): JSX.Element {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [workbook, setWorkbook] = useState<{ wb: any; names: string[]; utils: any } | null>(null);
+  const [workbook, setWorkbook] = useState<{ wb: any; names: string[]; total: number; utils: any } | null>(null);
   const [active, setActive] = useState("");
   const mounted = useRef(true);
 
@@ -35,9 +35,10 @@ export function XlsxViewer({ path, name, size, sessionId }: {
         const XLSX = await import("xlsx-republish");
         const wb = XLSX.read(new Uint8Array(bytes), { type: "array", cellHTML: false });
         if (!mounted.current) return;
-        const names = (wb.SheetNames || []).slice(0, MAX_SHEETS);
+        const allNames = wb.SheetNames || [];
+        const names = allNames.slice(0, MAX_SHEETS);
         if (!names.length) throw new Error("this workbook has no sheets");
-        setWorkbook({ wb, names, utils: XLSX.utils });
+        setWorkbook({ wb, names, total: allNames.length, utils: XLSX.utils });
         setActive(names[0]);
       } catch (e) {
         if (mounted.current) setError(String((e as Error)?.message ?? e));
@@ -107,6 +108,7 @@ export function XlsxViewer({ path, name, size, sessionId }: {
         {sheet?.hasFormula ? " (this sheet contains formulas)" : ""}
         {sheet?.truncatedRows ? ` · showing the first ${Math.max(0, sheet.rows.length - 1)} data rows` : ""}
         {sheet?.truncatedCols ? ` · first ${Math.max(0, (header?.length ?? 0))} columns` : ""}
+        {workbook.total > workbook.names.length ? ` · first ${MAX_SHEETS} of ${workbook.total} sheets` : ""}
       </div>
       {!sheet || sheet.rows.length === 0 ? (
         <div className="tool-note">this sheet is empty</div>
