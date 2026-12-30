@@ -21,6 +21,7 @@ import { clockHM, messageTime, relTime, stamp } from "./time";
 import { durationWords, turnLineLabel, turnLinePhase, turnPulseState } from "./turn-state";
 import { compactionStatusLine } from "./compaction";
 import { backendChoices, markOf } from "./agents";
+import { slashPaletteMatches } from "./slashPalette";
 import { CallMode } from "./CallMode";
 import { LiveCall } from "./LiveCall";
 import { loadServerTheme } from "./theme";
@@ -78,6 +79,7 @@ import { SESSION_STAGES, STAGE_LABEL } from "../../shared/src/index";
 import { IMAGE_TYPES, MAX_IMAGE_BYTES, attachmentError, draftToAttachment, linkDraft, needsPathUpload, uploadAttachment, type Draft } from "./attachmentDraft";
 import { installNoticeBridge, setNoticeOpener, unlockChime } from "./webNotify";
 import { ImageLightbox } from "./ImageLightbox";
+import { GoalBar } from "./GoalBar";
 
 export function App(): JSX.Element {
   const snap = useSyncExternalStore(cockpit.subscribe, cockpit.getSnapshot);
@@ -6209,9 +6211,7 @@ function Composer({ v, call, onCloseCall }: { v: SessionView; call: boolean; onC
   // Slash palette (AionUi F-DISPLAY-10): the commands are the AGENT's own
   // (available_commands_update over ACP) — we never invent a command list here.
   const slashQuery = /^\/\S*$/.test(text) ? text.slice(1).toLowerCase() : null;
-  const matches = slashQuery === null ? [] : v.info.commands
-    .filter((c) => c.name.toLowerCase().includes(slashQuery))
-    .slice(0, 8);
+  const matches = slashQuery === null ? [] : slashPaletteMatches(v.info.commands, slashQuery);
   const paletteOpen = slashQuery !== null && v.info.status === "ready" && !paletteHidden;
 
   // ---- @ 跨工作空间转交 ------------------------------------------------------
@@ -6418,6 +6418,7 @@ function Composer({ v, call, onCloseCall }: { v: SessionView; call: boolean; onC
           was easy to miss exactly when it mattered — the operator's question 「会话是不是真的结束了」
           comes before 「它还差几步」. */}
       <BackgroundRow v={v} />
+      <GoalBar v={v} />
       <PlanBar v={v} />
       <UsageRow v={v} />
       <Toast toast={modelToast} />

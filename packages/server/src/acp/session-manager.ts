@@ -69,6 +69,7 @@ import type {
   PlanSnapshot,
   PromptAttachment,
   ServerEvent,
+  SessionGoal,
   SessionInfo,
   SessionModeState,
   SessionStage,
@@ -79,7 +80,7 @@ import type {
   TurnOutcome,
 } from "../../../shared/src/index.js";
 export type { TurnOutcome } from "../../../shared/src/index.js";
-import { estimateStreamTokens, mergeCompactionStatus } from "../../../shared/src/index.js";
+import { estimateStreamTokens, mergeCompactionStatus, GOAL_CONTROL_ACTIONS } from "../../../shared/src/index.js";
 import { wireSessions } from "../session-wire.js";
 import { acceptsToolWrite, acceptsWriteFrom, clampExplanation, clampTitle, demoteInProgress, foldPlanUpdate, hasUnfinished, normalizeItems, v2PlanEnabled } from "../plan/plan.js";
 import { PLAN_GUIDANCE_ACTIVE, PLAN_GUIDANCE_INTRO, PLAN_GUIDANCE_NATIVE } from "../../../shared/src/index.js";
@@ -937,6 +938,11 @@ interface LiveSession {
    *  turn is over. Transient STATE, never a transcript row — 「2 个后台任务在跑」 is true now and false in
    *  five minutes, and a stored row would hang a dead process under a conversation from last month. */
   background: BackgroundTask[];
+  /** Latest native Hermes goal snapshot for this session (issue #186). Live STATE, never a
+   *  transcript row. `null` means no goal; a frame with `goal: null` is the explicit clear. The
+   *  revision is the owner's control-snapshot hash, used to avoid double-applying respond+event. */
+  goal: SessionGoal | null;
+  goalRevision: string;
   /** Latest structured compaction status per compaction id (issue #179), insertion-ordered (oldest
    *  first, updated in place). Live STATE: a page that attaches mid-wait is re-sent this snapshot
    *  (see compactionSnapshots), so a reconnect still shows exactly ONE status. Cleared when the
@@ -1928,6 +1934,7 @@ export class SessionManager {
       child, busy: false, pendingPermissions: new Map(), alwaysAllow: new Set(),
       approvalSeq: new Map(), skillNoticeSeq: new Map(), stderrBuf: [],
       background: [], pendingCompletions: [], compactions: new Map(),
+      goal: null, goalRevision: "",
       // A rebuilt LiveSession restarts its turn counter at 0, so the "which turn has this session
       // already finished" watermark no longer describes the same numbering — keeping it would make
       // every registration of the new run look older than the last settled turn and be answered with
@@ -2480,6 +2487,7 @@ export class SessionManager {
       child, busy: false, pendingPermissions: new Map(), alwaysAllow: new Set(),
       approvalSeq: new Map(), skillNoticeSeq: new Map(), stderrBuf: [],
       background: [], pendingCompletions: [], compactions: new Map(),
+      goal: null, goalRevision: "",
       // A rebuilt LiveSession restarts its turn counter at 0, so the "which turn has this session
       // already finished" watermark no longer describes the same numbering — keeping it would make
       // every registration of the new run look older than the last settled turn and be answered with
@@ -5076,6 +5084,48 @@ export class SessionManager {
     return { ok: true, cleared, plan: null };
   }
 
+  /** Structured control for the native Hermes goal bar (issue #186). The fork's ACP extension
+   *  forwards these to the owner's `session.control`, which enforces permissions and state rules;
+   *  this method only validates transport shape and keeps the live snapshot in step with the reply
+   *  (the owner also emits `session.control.update`, so the same revision is applied once). */
+  async goalControl(sessionId: string, action: string, args: Record<string, unknown>):
+    Promise<{ goal: SessionGoal | null }> {
+    if (!(GOAL_CONTROL_ACTIONS as readonly string[]).includes(action)) {
+      throw new Error(`unsupported goal action: ${action}`);
+    }
+    if (!args || typeof args !== "object" || Array.isArray(args)) {
+      throw new Error("args must be an object");
+    }
+    const live = this.#sessions.get(sessionId);
+    if (!live?.conn || !live.info.acpSessionId) {
+      throw new Error("session is not running — resume it first");
+    }
+    const reply = await live.conn.request("_hermes/session_control", {
+      sessionId: live.info.acpSessionId,
+      action,
+      args,
+    });
+    const control = reply && typeof reply === "object"
+      ? (reply as { control?: unknown }).control : null;
+    if (control && typeof control === "object" && !Array.isArray(control)) {
+      const c = control as Record<string, unknown>;
+      const parsed = goalUpdateOf({
+        _meta: { hermes: { kind: "goal", goal: c.goal ?? null, revision: c.revision } },
+      });
+      if (parsed) {
+        const changed = parsed.revision
+          ? parsed.revision !== live.goalRevision
+          : JSON.stringify(live.goal) !== JSON.stringify(parsed.goal);
+        if (changed) {
+          live.goal = parsed.goal;
+          live.goalRevision = parsed.revision;
+          this.#emit({ t: "goal", sessionId, goal: parsed.goal });
+        }
+      }
+    }
+    return { goal: live.goal };
+  }
+
   /** The plan, handed to an agent that just (re)started, as an ACP `resource` content block: a
    *  stable URI plus the steps still owed. The card is fed by the plan OBJECT, but the AGENT's own
    *  copy died with its process — this block is the only thing that tells it the plan exists
@@ -5507,6 +5557,16 @@ export class SessionManager {
     }));
   }
 
+  /** Every live session's current native goal snapshot (issue #186), for a page that connects
+   *  AFTER the frame that carried it. Empties (`goal: null`) are included like background so a
+   *  cleared goal stays retired across refreshes and session switches. */
+  goalSnapshots(): { sessionId: string; goal: SessionGoal | null }[] {
+    return [...this.#sessions.values()].map((s) => ({
+      sessionId: s.info.id,
+      goal: s.goal,
+    }));
+  }
+
   #emitSessions(): void {
     // ALL THREE buckets, every time. This is the SAME event the HTTP path builds (`sessionsEvent()`
     // in index.ts), and the client replaces its lists wholesale from whatever arrives — so emitting
@@ -5523,6 +5583,7 @@ export class SessionManager {
       pending: this.pendingPermissions(),
       background: this.backgroundSnapshots(),
       compactions: this.compactionSnapshots(),
+      goals: this.goalSnapshots(),
     });
   }
 
@@ -5627,6 +5688,17 @@ export class SessionManager {
     // the turn is over and work continues; `completion` is a finished process asking to be read, which
     // the agent must get as a TURN (ACP has no server->agent wake, so the prompt is the wake). Anything
     // else is still ignored silently, which is what lets the fork and this server ship independently.
+    const goalUpdate = goalUpdateOf(u);
+    if (goalUpdate) {
+      const changed = goalUpdate.revision
+        ? goalUpdate.revision !== live.goalRevision
+        : JSON.stringify(live.goal) !== JSON.stringify(goalUpdate.goal);
+      if (!changed) return;
+      live.goal = goalUpdate.goal;
+      live.goalRevision = goalUpdate.revision;
+      this.#emit({ t: "goal", sessionId: live.info.id, goal: goalUpdate.goal });
+      return;
+    }
     const bgTasks = backgroundTasksOf(u);
     if (bgTasks) {
       // 0.44.3 假完成根治（0.44.4 保留）：检测「唤醒型子代理 running→exited」的那一帧。网关注入真正的
@@ -6938,6 +7010,70 @@ function modelNameMaps(
     if (m.description) descriptions[id] = m.description;
   }
   return { names, descriptions };
+}
+
+/** The agent's native Hermes goal snapshot (issue #186), or null when this is not a goal frame.
+ *
+ *  Shape (fork `acp_adapter/events.py::make_goal_update`): empty thought chunk with
+ *  `_meta.hermes = {kind:"goal", goal: {...} | null, revision}`. A malformed payload is ignored
+ *  rather than treated as "no goal" — a dropped frame must never blank a bar the operator reads.
+ *  `null` is the legitimate clear/absent value when the fork actually sent it.
+ */
+export function goalUpdateOf(u: Record<string, unknown>): { goal: SessionGoal | null; revision: string } | null {
+  if (hermesKindOf(u) !== "goal") return null;
+  const payload = hermesPayload(u);
+  if (!Object.prototype.hasOwnProperty.call(payload, "goal")) return null;
+  const revision = typeof payload.revision === "string" ? payload.revision : "";
+  const raw = payload.goal;
+  if (raw === null) return { goal: null, revision };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const text = (v: unknown): string => (typeof v === "string" ? v : "");
+  const count = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+  const c = r.contract && typeof r.contract === "object" && !Array.isArray(r.contract)
+    ? r.contract as Record<string, unknown> : {};
+  const barrierRaw = r.wait_barrier && typeof r.wait_barrier === "object" && !Array.isArray(r.wait_barrier)
+    ? r.wait_barrier as Record<string, unknown> : null;
+  const barrierType = barrierRaw?.type === "until" || barrierRaw?.type === "session" || barrierRaw?.type === "pid"
+    ? barrierRaw.type as "until" | "session" | "pid" : null;
+  const waitBarrier = barrierType ? {
+    type: barrierType,
+    ...(typeof barrierRaw?.until_at === "number" ? { untilAt: barrierRaw.until_at } : {}),
+    ...(typeof barrierRaw?.target === "string" || typeof barrierRaw?.target === "number"
+      ? { target: barrierRaw.target as string | number } : {}),
+    ...(typeof barrierRaw?.reason === "string" ? { reason: barrierRaw.reason } : {}),
+  } : undefined;
+  const goal: SessionGoal = {
+    title: text(r.title),
+    status: text(r.status) || "active",
+    turnsUsed: count(r.turns_used),
+    maxTurns: count(r.max_turns),
+    contract: {
+      outcome: text(c.outcome),
+      verification: text(c.verification),
+      constraints: text(c.constraints),
+      boundaries: text(c.boundaries),
+      stopWhen: text(c.stop_when),
+    },
+    subgoals: Array.isArray(r.subgoals)
+      ? r.subgoals.filter((s): s is string => typeof s === "string" && s.trim().length > 0) : [],
+    gates: Array.isArray(r.gates)
+      ? r.gates.filter((g): g is Record<string, unknown> => !!g && typeof g === "object" && !Array.isArray(g))
+        .map((g) => ({
+          command: text(g.command),
+          timeoutSeconds: count(g.timeout_seconds),
+          maxRetries: count(g.max_retries),
+          attempts: count(g.attempts),
+          lastExitCode: typeof g.last_exit_code === "number" ? g.last_exit_code : null,
+        })) : [],
+    ...(typeof r.created_at === "number" ? { createdAt: r.created_at } : {}),
+    ...(typeof r.updated_at === "number" ? { updatedAt: r.updated_at } : {}),
+    ...(typeof r.paused_reason === "string" && r.paused_reason ? { pausedReason: r.paused_reason } : {}),
+    ...(typeof r.last_verdict === "string" && r.last_verdict ? { lastVerdict: r.last_verdict } : {}),
+    ...(typeof r.last_reason === "string" && r.last_reason ? { lastReason: r.last_reason } : {}),
+    ...(waitBarrier ? { waitBarrier } : {}),
+  };
+  return { goal, revision };
 }
 
 export function backgroundTasksOf(u: Record<string, unknown>): BackgroundTask[] | null {
