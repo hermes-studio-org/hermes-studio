@@ -323,6 +323,7 @@ const attrRun = await attachFrame();
 check(await waitFrame(attrRun.sessionId, `document.getElementById('probe')?.textContent === 'ran'`), "Run executes the trusted page after the load handshake");
 check(await frameEval(attrRun.sessionId, `document.head.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content.includes("connect-src 'none'")`), "Run inserts the full CSP meta as a head child even when an attribute contains >");
 check(await ev(`getComputedStyle(document.querySelector('.file-html-frame')).visibility !== 'hidden'`), "Run iframe is revealed after the handshake");
+check(await frameEval(attrRun.sessionId, `!document.documentElement.outerHTML.includes('__studioHtmlReady') && !document.head.querySelector('script')`), "Run guard removes its script and nonce from the document");
 await detachFrame(attrRun);
 await ev(`(() => { const b=[...document.querySelectorAll('.file-preview-tools button')].find(x=>/stop/i.test(x.textContent)); b?.click(); })()`);
 await sleep(300);

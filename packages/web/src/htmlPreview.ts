@@ -40,6 +40,8 @@ const RUN_CSP = [
 ].join("; ");
 
 const RUN_GUARD = (nonce: string) => `(function () {
+  var me = document.currentScript;
+  if (me) me.remove();
   var block = function (e) { if (e && e.preventDefault) e.preventDefault(); if (e && e.stopPropagation) e.stopPropagation(); };
   document.addEventListener("click", function (e) {
     var t = e.target;
@@ -118,9 +120,11 @@ export function htmlHasNavigationScripts(raw: string): boolean {
   // checks. CSP blocks eval/Function/string timers in Run anyway; failing the Run offer here
   // is defence in depth. Over-blocking only costs interactivity, never safety.
   const bracketAccess = /\b(?:window|self|globalThis|top|parent|document|frames)\s*\[/.test(code);
+  const hiddenGlobals = /\b(?:defaultView|ownerDocument|contentWindow|opener|frames)\b/.test(code);
+  const computedConcat = /\[\s*["'`][^"'`]*["'`]\s*\+/.test(code);
   const dynamicCode = /\beval\s*\(|\bFunction\s*\(|\bsetTimeout\s*\(\s*["'`]|\bsetInterval\s*\(\s*["'`]/.test(code);
   const documentWrite = /\bdocument\s*\.\s*(?:write|writeln)\s*\(/.test(code);
-  return usesLocation || opensWindow || bracketAccess || dynamicCode || documentWrite;
+  return usesLocation || opensWindow || bracketAccess || hiddenGlobals || computedConcat || dynamicCode || documentWrite;
 }
 
 /**
