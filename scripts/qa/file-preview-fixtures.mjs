@@ -192,7 +192,7 @@ export async function makePreviewFixtures(dir) {
     "</script></body></html>\n");
   fs.writeFileSync(path.join(dir, "obf.html"),
     "<!doctype html><body><p>obf test</p><script>\n" +
-    "window['loc' + 'ation'] = 'https://example.com/';\n" +
+    "document.defaultView['loc' + 'ation'] = 'https://example.com/';\n" +
     "</script></body></html>\n");
   fs.writeFileSync(path.join(dir, "fake.svgz"),
     "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>\n");
