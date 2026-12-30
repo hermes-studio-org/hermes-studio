@@ -39,15 +39,20 @@ const RUN_CSP = [
   "form-action 'none'",
 ].join("; ");
 
-const RUN_GUARD = `(function () {
+const RUN_GUARD = (nonce: string) => `(function () {
   var block = function (e) { if (e && e.preventDefault) e.preventDefault(); if (e && e.stopPropagation) e.stopPropagation(); };
   document.addEventListener("click", function (e) {
     var t = e.target;
-    var a = t && t.closest ? t.closest("a[href]") : null;
-    if (a) block(e);
+    var a = t && t.closest ? t.closest("a[href], area[href]") : null;
+    if (!a) return;
+    var href = (a.getAttribute("href") || "").trim();
+    if (!href.startsWith("#")) block(e);
   }, true);
   document.addEventListener("submit", block, true);
   try { window.open = function () { return null; }; } catch (e) {}
+  window.addEventListener("load", function () {
+    try { parent.postMessage({ __studioHtmlReady: ${JSON.stringify(nonce)} }, "*"); } catch (e) {}
+  });
 })();`;
 
 function safeResource(value: string): boolean {
@@ -59,13 +64,22 @@ function stripElement(doc: Document, selector: string): void {
   for (const el of Array.from(doc.querySelectorAll(selector))) el.remove();
 }
 
-function injectHead(html: string, csp: string, guard?: string): string {
-  const meta = `<meta http-equiv="Content-Security-Policy" content="${csp}">`;
-  const guardTag = guard ? `<script>${guard}</script>` : "";
-  const head = `<meta charset="utf-8">${meta}${guardTag}`;
-  if (/<head\b[^>]*>/i.test(html)) return html.replace(/<head\b[^>]*>/i, (m) => `${m}${head}`);
-  if (/<html\b[^>]*>/i.test(html)) return html.replace(/<html\b[^>]*>/i, (m) => `${m}<head>${head}</head>`);
-  return `<!doctype html><html><head>${head}</head><body>${html}</body></html>`;
+function injectHead(doc: Document, csp: string, guard?: string): void {
+  // Build real nodes in the parsed document. Serializing first and regex-replacing `<head…>`
+  // is unsafe: an attribute value may contain `>` (e.g. `<head data-x=">">`), and the CSP
+  // meta would be spliced into that attribute instead of becoming a child of <head>.
+  const charset = doc.createElement("meta");
+  charset.setAttribute("charset", "utf-8");
+  const meta = doc.createElement("meta");
+  meta.setAttribute("http-equiv", "Content-Security-Policy");
+  meta.setAttribute("content", csp);
+  doc.head.insertBefore(charset, doc.head.firstChild);
+  doc.head.insertBefore(meta, charset.nextSibling);
+  if (guard) {
+    const s = doc.createElement("script");
+    s.textContent = guard;
+    doc.head.insertBefore(s, meta.nextSibling);
+  }
 }
 
 /** True when the document has inline scripts, event-handler attributes or javascript: URLs. */
@@ -100,7 +114,13 @@ export function htmlHasNavigationScripts(raw: string): boolean {
   // `location.hash` stays in-document and cannot leave it; any other use of location can.
   const usesLocation = /\blocation\b(?!\s*\.\s*hash\b)/.test(code);
   const opensWindow = /\bopen\s*\(/.test(code);
-  return usesLocation || opensWindow;
+  // Dynamic-code and bracket forms can hide the same identifiers from the plain-token
+  // checks. CSP blocks eval/Function/string timers in Run anyway; failing the Run offer here
+  // is defence in depth. Over-blocking only costs interactivity, never safety.
+  const bracketAccess = /\b(?:window|self|globalThis|top|parent|document|frames)\s*\[/.test(code);
+  const dynamicCode = /\beval\s*\(|\bFunction\s*\(|\bsetTimeout\s*\(\s*["'`]|\bsetInterval\s*\(\s*["'`]/.test(code);
+  const documentWrite = /\bdocument\s*\.\s*(?:write|writeln)\s*\(/.test(code);
+  return usesLocation || opensWindow || bracketAccess || dynamicCode || documentWrite;
 }
 
 /**
@@ -135,8 +155,8 @@ export function prepareStaticHtml(raw: string): string {
       }
     }
   }
-  const html = "<!doctype html>\n" + doc.documentElement.outerHTML;
-  return injectHead(html, STATIC_CSP);
+  injectHead(doc, STATIC_CSP);
+  return "<!doctype html>\n" + doc.documentElement.outerHTML;
 }
 
 /**
@@ -151,9 +171,20 @@ export function prepareStaticHtml(raw: string): string {
  * the navigated document, returning to the static preview; link clicks and form submits are
  * vetoed before a request is made.
  */
-export function prepareRunHtml(raw: string): string {
+export function prepareRunHtml(raw: string, nonce: string): string {
   const doc = new DOMParser().parseFromString(raw, "text/html");
   stripElement(doc, "base, meta[http-equiv]");
-  const html = "<!doctype html>\n" + doc.documentElement.outerHTML;
-  return injectHead(html, RUN_CSP, RUN_GUARD);
+  // javascript: URLs are never needed by an interactive chart; drop them before user
+  // scripts can synthesise a click on them.
+  for (const el of Array.from(doc.querySelectorAll("*"))) {
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase();
+      if ((name === "href" || name === "xlink:href" || name === "src" || name === "action" || name === "formaction")
+        && /^\s*javascript:/i.test(attr.value)) {
+        el.removeAttribute(attr.name);
+      }
+    }
+  }
+  injectHead(doc, RUN_CSP, RUN_GUARD(nonce));
+  return "<!doctype html>\n" + doc.documentElement.outerHTML;
 }

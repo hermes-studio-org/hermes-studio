@@ -203,6 +203,8 @@ check(await ev(`document.querySelector('.file-preview')?.textContent?.includes('
 check(await frameEval(staticFrame.sessionId, `!document.getElementById('escape').getAttribute('href') && !document.querySelector('img').getAttribute('src') && !document.querySelector('form').getAttribute('action')`), "sanitised static page has no external href/src/action");
 const rawCsp = await ev(`fetch(document.querySelector('.file-preview-head a[aria-label="open raw"]').getAttribute('href')).then(r => r.headers.get('content-security-policy') || '')`);
 check(/sandbox/.test(rawCsp) && /default-src 'none'/.test(rawCsp), "open-raw HTML response is sandboxed and script-less", rawCsp.slice(0, 80));
+const svgzProbe = await ev(`fetch('/api/fs/raw?path=' + encodeURIComponent(${JSON.stringify(path.join(WORK, "fake.svgz"))})).then(r => ({ ct: r.headers.get('content-type') || '', csp: r.headers.get('content-security-policy') || '' }))`);
+check(/^application\/octet-stream/i.test(svgzProbe.ct), "a .svgz is never served as executable SVG", svgzProbe.ct);
 const downloadHref = await ev(`document.querySelector('.file-preview-head a[aria-label="download file"]')?.getAttribute('href') || ''`);
 check(downloadHref.includes("download=1") && downloadHref.includes("path="), "Download control points at the attachment URL");
 await detachFrame(staticFrame);
@@ -303,6 +305,27 @@ check(await ev(`document.querySelector('.file-preview')?.textContent?.includes("
 const navFrame = await attachFrame();
 check(await waitFrame(navFrame.sessionId, `document.body?.innerText?.includes('nav test')`), "the navigation-capable page stays on the static document");
 await detachFrame(navFrame);
+await openRow("obf.html");
+await until(`Boolean(document.querySelector('.file-html-frame'))`, 8000);
+check(!(await ev(`Boolean([...document.querySelectorAll('.file-preview-tools button')].find(x=>/run scripts/i.test(x.textContent)))`)), "bracket-obfuscated navigation also keeps Run unavailable");
+
+// Regression for the DOM-injection bug: attributes containing `>` must not swallow the CSP
+// meta or guard, in either static or Run mode. The fixture also exercises the load handshake.
+await openRow("attr.html");
+await until(`Boolean(document.querySelector('.file-html-frame'))`, 8000);
+const attrStatic = await attachFrame();
+check(await waitFrame(attrStatic.sessionId, `document.head.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content.includes("default-src 'none'")`), "static preview inserts the CSP meta as a head child even when an attribute contains >");
+check(await frameEval(attrStatic.sessionId, `document.body?.innerText?.trim() === 'static'`), "static preview removes the script from the attribute-bearing page");
+await detachFrame(attrStatic);
+await ev(`(() => { const b=[...document.querySelectorAll('.file-preview-tools button')].find(x=>/run scripts/i.test(x.textContent)); b?.click(); })()`);
+await until(`document.querySelector('.file-preview')?.textContent?.includes('scripts are running')`, 6000);
+const attrRun = await attachFrame();
+check(await waitFrame(attrRun.sessionId, `document.getElementById('probe')?.textContent === 'ran'`), "Run executes the trusted page after the load handshake");
+check(await frameEval(attrRun.sessionId, `document.head.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content.includes("connect-src 'none'")`), "Run inserts the full CSP meta as a head child even when an attribute contains >");
+check(await ev(`getComputedStyle(document.querySelector('.file-html-frame')).visibility !== 'hidden'`), "Run iframe is revealed after the handshake");
+await detachFrame(attrRun);
+await ev(`(() => { const b=[...document.querySelectorAll('.file-preview-tools button')].find(x=>/stop/i.test(x.textContent)); b?.click(); })()`);
+await sleep(300);
 
 // Truncated HTML: no partial preview, no Run, source remains.
 await openRow("big.html");
@@ -383,6 +406,10 @@ await ev(`document.querySelector('button[aria-label="next page"]')?.click()`);
 await sleep(500);
 check((await visiblePageText()).includes("第二页") && !(await visiblePageText()).includes("120 万"), "DOCX page navigation shows page 2 only");
 check(await ev(`document.querySelector('.file-preview')?.textContent?.includes('page 2 / 2')`), "DOCX page counter follows navigation");
+// A direct DOCX -> corrupt DOCX switch must remove the previously rendered document.
+await openRow("corrupt.docx");
+await until(`Boolean(document.querySelector('.file-preview .tool-error'))`, 10000);
+check(await ev(`!document.querySelector('.file-docx-host .docx-wrapper')`), "DOCX failure clears the previously rendered document");
 
 console.log("== #185 PPTX slides, images, tables and warnings ==");
 await openRow("演示文稿.pptx");

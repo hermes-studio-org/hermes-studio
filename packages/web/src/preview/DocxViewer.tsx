@@ -23,7 +23,7 @@ function sanitizeDocxDom(root: HTMLElement): void {
 function docxWarnings(documentXml: string): string[] {
   const out: string[] = [];
   if (/<m:oMath\b/.test(documentXml)) out.push("equations");
-  if (/<w:object\b|<w:drawing\b(?![^]*?<\/w:drawing>)/.test(documentXml) && /<w:object\b/.test(documentXml)) out.push("embedded objects");
+  if (/<w:object\b/.test(documentXml)) out.push("embedded objects");
   if (/<w:commentReference\b/.test(documentXml)) out.push("comments");
   if (/<w:ins\b|<w:del\b/.test(documentXml)) out.push("tracked changes");
   if (/<w:footnoteReference\b/.test(documentXml)) out.push("footnotes");
@@ -54,6 +54,8 @@ export function DocxViewer({ path, name, size, sessionId }: {
     setPages(0);
     setPage(0);
     setWarnings([]);
+    // Never leave the previous document on screen while the next one is loading or if it fails.
+    if (hostRef.current) hostRef.current.innerHTML = "";
     void (async () => {
       try {
         if (size > MAX_OFFICE_BYTES) throw new Error(`file too large for preview (${(size / 1048576).toFixed(1)} MB)`);
@@ -66,8 +68,11 @@ export function DocxViewer({ path, name, size, sessionId }: {
         const docx = await import("docx-preview");
         const host = hostRef.current;
         if (!host || !alive.current) return;
-        host.innerHTML = "";
-        await docx.renderAsync(bytes, host, undefined, {
+        // Render into a detached container, sanitize there, and only then attach the nodes.
+        // This closes the window where a crafted hyperlink or attribute would exist in the
+        // Studio document before sanitizeDocxDom had a chance to remove it.
+        const scratch = document.createElement("div");
+        await docx.renderAsync(bytes, scratch, undefined, {
           className: "docx",
           inWrapper: true,
           breakPages: true,
@@ -82,7 +87,9 @@ export function DocxViewer({ path, name, size, sessionId }: {
           useBase64URL: true,
         });
         if (!alive.current) return;
-        sanitizeDocxDom(host);
+        sanitizeDocxDom(scratch);
+        host.innerHTML = "";
+        while (scratch.firstChild) host.appendChild(scratch.firstChild);
         let nodes = Array.from(host.querySelectorAll<HTMLElement>(".docx-wrapper > section.docx"));
         if (!nodes.length) nodes = Array.from(host.querySelectorAll<HTMLElement>("section.docx"));
         if (nodes.length > MAX_PAGES) {

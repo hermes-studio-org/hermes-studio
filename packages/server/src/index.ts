@@ -3358,6 +3358,10 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
         // purpose: the panel's <img>/<iframe>/<audio> viewers and every `![](shot.png)` in a reply
         // fetch the same URL and must render, not hand the operator a file dialog.
         const downloading = url.searchParams.get("download") === "1";
+        const contentType = info.contentType.split(";")[0].trim().toLowerCase();
+        const inertDocument = contentType === "text/html"
+          || contentType === "application/xhtml+xml"
+          || contentType === "image/svg+xml";
         res.writeHead(200, {
           "content-type": info.contentType,
           "content-length": String(info.size),
@@ -3366,8 +3370,9 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
           // Raw HTML/SVG opened from the "open raw" link must not become a same-origin
           // script host: Studio's cookie would be right there. A sandboxed document with
           // no same-origin / scripts keeps the raw view inert (and the preview has its own
-          // explicit, separately isolated Run mode).
-          ...(info.kind === "html" || info.kind === "svg"
+          // explicit, separately isolated Run mode). Check the actual MIME, not just the
+          // panel kind: a renamed file can still be served as image/svg+xml.
+          ...(inertDocument
             ? { "content-security-policy": "sandbox; default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; font-src data:" }
             : {}),
         });

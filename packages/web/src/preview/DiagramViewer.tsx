@@ -57,6 +57,7 @@ export function DiagramViewer({ content, kind, line }: {
   useEffect(() => {
     let alive = true;
     let objectUrl = "";
+    let tempId = "";
     setError("");
     setUrl("");
     const run = async (): Promise<void> => {
@@ -72,6 +73,7 @@ export function DiagramViewer({ content, kind, line }: {
             theme: document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "default",
           });
           const id = `hs-mermaid-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+          tempId = id;
           const rendered = await mermaid.render(id, content);
           svg = sanitizeSvg(rendered.svg);
         }
@@ -81,6 +83,9 @@ export function DiagramViewer({ content, kind, line }: {
         setScale(1);
         setPan({ x: 0, y: 0 });
       } catch (e) {
+        // Mermaid can leave its temporary `#d<id>` / `#<id>` node in document.body when
+        // parsing fails; do not leak that node into Studio.
+        if (tempId) document.querySelectorAll(`#d${tempId}, #${tempId}`).forEach((n) => n.remove());
         if (alive) setError(String((e as Error)?.message ?? e));
       }
     };

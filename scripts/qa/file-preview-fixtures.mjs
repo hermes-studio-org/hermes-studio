@@ -185,6 +185,17 @@ export async function makePreviewFixtures(dir) {
     "<!doctype html><html><body><p id=s>nav test</p><script>\n" +
     "setTimeout(function () { location.href = 'https://example.com/'; }, 250);\n" +
     "</script></body></html>\n");
+  fs.writeFileSync(path.join(dir, "attr.html"),
+    "<!doctype html><html data-a=\"<head>\"><head data-x=\">\"><title>attr</title></head>" +
+    "<body><p id=\"probe\">static</p><script>\n" +
+    "document.getElementById('probe').textContent = 'ran';\n" +
+    "</script></body></html>\n");
+  fs.writeFileSync(path.join(dir, "obf.html"),
+    "<!doctype html><body><p>obf test</p><script>\n" +
+    "window['loc' + 'ation'] = 'https://example.com/';\n" +
+    "</script></body></html>\n");
+  fs.writeFileSync(path.join(dir, "fake.svgz"),
+    "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>\n");
   fs.writeFileSync(path.join(dir, "chart.html"), `<!doctype html>
 <html>
 <head>
