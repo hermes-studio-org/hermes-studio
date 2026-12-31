@@ -18,7 +18,8 @@ export function useMermaidBlocks(root: { current: HTMLElement | null }, signatur
   useEffect(() => {
     const el = root.current;
     if (!el) return;
-    const blocks = Array.from(el.querySelectorAll<HTMLElement>(".md-code[data-mermaid]"));
+    const blocks = Array.from(el.querySelectorAll<HTMLElement>(".md-code[data-mermaid]"))
+      .filter((b) => !b.closest(".md-mermaid"));
     if (!blocks.length) return;
 
     let alive = true;

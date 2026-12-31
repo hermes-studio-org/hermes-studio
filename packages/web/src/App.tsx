@@ -3643,6 +3643,7 @@ function DelegationCard({ m, busy }: { m: Extract<MsgView, { kind: "user" }>; bu
 }
 
 function Bubble({ m, sid, backend, last, busy, live, base }: { m: MsgView; sid: string; backend: string; last: boolean; busy: boolean; live?: boolean; base?: string }): JSX.Element | null {
+  const streaming = Boolean(busy && last);
   switch (m.kind) {
     case "user":
       // #133: a receipt that carries its answer is drawn as a card; everything else — including
@@ -3701,7 +3702,7 @@ function Bubble({ m, sid, backend, last, busy, live, base }: { m: MsgView; sid: 
             {markOf(backend).label || "AGENT"}
           </div>
           <div className="bubble">
-            <Markdown text={shown} base={base} />
+            <Markdown text={shown} base={base} streaming={streaming} />
             <div className="bubble-actions">
               {m.at ? <span className="msg-at" title={stamp(m.at)}>{messageTime(m.at)}</span> : null}
               <CopyButton text={shown} what="这条回复" />
@@ -3745,7 +3746,7 @@ function Bubble({ m, sid, backend, last, busy, live, base }: { m: MsgView; sid: 
         <div className={`msg ${isUser ? "user" : "agent"} voice-call-msg`}>
           <div className="role">🎙 实时通话 · {isUser ? "你" : "助手"}</div>
           <div className="bubble">
-            {isUser ? shown : <Markdown text={shown} base={base} />}
+            {isUser ? shown : <Markdown text={shown} base={base} streaming={streaming} />}
             {m.at ? <div className="bubble-actions"><span className="msg-at" title={stamp(m.at)}>{messageTime(m.at)}</span><CopyButton text={shown} what="这条语音文字" /></div> : null}
           </div>
         </div>

@@ -24,6 +24,9 @@ import { openLocalFile } from "./fileBus";
 import { attachImageLightbox } from "./ImageLightbox";
 import { enhanceTables } from "./tableSort";
 import { rawFileUrl } from "./state";
+import { parseMarkdownBlocks } from "./markdownBlocks";
+import { useMarkdownImages } from "./markdownImages";
+import { DiagramViewer } from "./preview/DiagramViewer";
 import { useMermaidBlocks } from "./preview/useMermaidBlocks";
 import MarkdownIt from "markdown-it";
 import type { MarkdownIt as MarkdownItInstance, RendererRule } from "markdown-it";
@@ -294,16 +297,24 @@ export function renderMarkdown(text: string, base?: string): string {
   });
 }
 
-export function Markdown({ text, base }: { text: string; base?: string }): JSX.Element {
-  const html = useMemo(() => renderMarkdown(text, base), [text, base]);
+export function Markdown({ text, base, streaming = false }: { text: string; base?: string; streaming?: boolean }): JSX.Element {
+  const blocks = useMemo(() => parseMarkdownBlocks(text), [text]);
+  const rendered = useMemo(() => blocks.map((block) => (
+    block.kind === "prose"
+      ? { ...block, html: renderMarkdown(block.text, base) }
+      : block
+  )), [blocks, base]);
   const ref = useRef<HTMLDivElement>(null);
-  useMermaidBlocks(ref, html);
+  // Top-level mermaid fences are real React blocks below; this hook keeps nested fences
+  // (inside lists/quotes) working via the old after-settle path.
+  useMermaidBlocks(ref, text);
+  useMarkdownImages(ref, text);
 
   // Tables are enhanced AFTER the paint: the reply is an HTML string, so React never owned the
   // cells and cannot re-render a sorted one (see tableSort.ts).
   useEffect(() => {
     enhanceTables(ref.current);
-  }, [html]);
+  }, [text]);
 
   // One delegated handler per message: copy buttons, and a click on a local file link (a path
   // is not a URL — it must open the workspace panel, not navigate).
@@ -337,5 +348,27 @@ export function Markdown({ text, base }: { text: string; base?: string }): JSX.E
     return () => { el.removeEventListener("click", onClick); detachImages(); };
   }, []);
 
-  return <div className="md" ref={ref} dangerouslySetInnerHTML={{ __html: html }} />;
+  return (
+    <div className="md" ref={ref}>
+      {rendered.map((block) => (
+        block.kind === "mermaid" ? (
+          <div className="md-mermaid" key={block.key} data-mermaid-key={block.key}>
+            <DiagramViewer
+              content={block.source}
+              kind="mermaid"
+              closed={block.closed}
+              live={streaming}
+              chat
+            />
+          </div>
+        ) : (
+          <div
+            className="md-seg"
+            key={block.key}
+            dangerouslySetInnerHTML={{ __html: block.html }}
+          />
+        )
+      ))}
+    </div>
+  );
 }

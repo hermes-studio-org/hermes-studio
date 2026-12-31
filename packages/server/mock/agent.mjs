@@ -1764,6 +1764,122 @@ const agent = () => ({
         content: { type: "text", text: "" },
       });
     }
+    // `[image-probe]` — markdown image sizing/grouping/long-screenshot fixture. The QA sweep
+    // writes the PNG files into the session cwd before sending this prompt.
+    if (/\[image-probe\]/.test(text)) {
+      const reply = [
+        "image probe start",
+        "",
+        "small image",
+        "",
+        "![small](img-small.png)",
+        "",
+        "wide image",
+        "",
+        "![wide](img-wide.png)",
+        "",
+        "remote wide image",
+        "",
+        "![remote wide](http://127.0.0.1:9341/remote-wide.png)",
+        "",
+        "portrait image",
+        "",
+        "![portrait](img-portrait.png)",
+        "",
+        "long screenshot image",
+        "",
+        "![long screenshot](img-long.png)",
+        "",
+        "pair one",
+        "",
+        "![pair one](img-pair1.png)",
+        "",
+        "![pair two](img-pair2.png)",
+        "",
+        "caption between images",
+        "",
+        "![explained](img-explained.png)",
+        "explained caption stays with its image",
+        "",
+        "![after caption](img-after.png)",
+        "",
+        "linked image below",
+        "",
+        "[![linked image](img-link.png)](https://example.com/target)",
+        "",
+        "image probe end",
+      ].join("\n");
+      await send(agent._conn, sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        messageId,
+        content: { type: "text", text: reply },
+      });
+      await sleep(350);
+      return { stopReason: "end_turn" };
+    }
+    // `[mermaid-stream-probe]` — exercises per-block streaming: an invalid half-line pause, a
+    // valid progressive preview, backticks arriving one at a time, a closed first diagram, a
+    // reading pause for zoom/pan, then appended prose and a second diagram.
+    if (/\[mermaid-stream-probe\]/.test(text)) {
+      const chunk = async (s) => {
+        await send(agent._conn, sessionId, {
+          sessionUpdate: "agent_message_chunk",
+          messageId,
+          content: { type: "text", text: s },
+        });
+      };
+      await chunk("stream probe before\n\n```mermaid\nflowchart TD\n  A[Alpha] -->\n");
+      await sleep(700);
+      await chunk("  B[Beta]\n");
+      await sleep(700);
+      await chunk("  B --> C[Gamma]\n");
+      await sleep(700);
+      await chunk("`");
+      await sleep(240);
+      await chunk("`");
+      await sleep(240);
+      await chunk("`\n");
+      await sleep(140);
+      await sleep(3000);
+      await chunk("\n\nafter stream prose\n\n");
+      await sleep(250);
+      await chunk("```mermaid\nflowchart LR\n  X[One] --> Y[Two]\n```\n");
+      await sleep(300);
+      await chunk("\nstream probe end\n");
+      return { stopReason: "end_turn" };
+    }
+    // `[mermaid-bad-final-probe]` — a valid streaming preview that becomes invalid when the
+    // fence closes: the old preview must not be passed off as the final diagram.
+    if (/\[mermaid-bad-final-probe\]/.test(text)) {
+      const chunk = async (s) => {
+        await send(agent._conn, sessionId, {
+          sessionUpdate: "agent_message_chunk",
+          messageId,
+          content: { type: "text", text: s },
+        });
+      };
+      await chunk("bad final before\n\n```mermaid\nflowchart TD\n  Good1[Good] --> Good2[Good2]\n");
+      await sleep(650);
+      await chunk("  this is not a diagram line\n");
+      await sleep(350);
+      await chunk("```\n");
+      await sleep(350);
+      return { stopReason: "end_turn" };
+    }
+    // `[mermaid-interrupt-probe]` — an unclosed fence at turn end: status + source, never treated
+    // as a finished diagram.
+    if (/\[mermaid-interrupt-probe\]/.test(text)) {
+      await send(agent._conn, sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        messageId,
+        content: {
+          type: "text",
+          text: "interrupt probe before\n\n```mermaid\nflowchart TD\n  P[Partial] --> Q[End]\n",
+        },
+      });
+      await sleep(400);
+      return { stopReason: "end_turn" };
+    }
     // `[mermaid-probe]` — 一条带 ```mermaid 代码块的回复，钉住聊天消息里的图渲染（与文件预览同一
     // 个 DiagramViewer）。第二块故意是坏语法，验证错误不会把整条消息吞掉、源码仍可看。
     if (/\[mermaid-probe\]/.test(text)) {

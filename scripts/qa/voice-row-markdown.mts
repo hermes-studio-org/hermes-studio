@@ -35,7 +35,7 @@ check("the voice branch is a bounded block (we are asserting on the right slice)
   block.includes("voice-call-msg") && block.length < 1600, `${block.length} chars`);
 
 check("助手语音行渲染 Markdown（不再是 {m.text} 裸插值）",
-  /<Markdown\s+text=\{shown\}\s+base=\{base\}\s*\/>/.test(block), block.slice(0, 400));
+  /<Markdown\s+text=\{shown\}\s+base=\{base\}(?:\s+streaming=\{streaming\})?\s*\/>/.test(block), block.slice(0, 400));
 check("…and the same [emo:xxx] stripping the agent branch does (#147 口径一致)",
   /stripEmoTags\(m\.text\)/.test(block));
 check("用户原话行仍是纯文本（口述内容不该被当 Markdown 解析）",
