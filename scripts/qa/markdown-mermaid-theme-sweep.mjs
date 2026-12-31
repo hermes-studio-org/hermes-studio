@@ -244,6 +244,19 @@ const waitDiagrams = async (prev = []) => {
   return changed;
 };
 
+const waitLineTheme = (theme) => {
+  const expected = theme === "dark" ? "rgb(232, 233, 247)" : "rgb(31, 34, 64)";
+  return until(`(async () => {
+    const rows = await window.__qaDiag();
+    if (rows.length !== 5) return false;
+    const want = ${JSON.stringify(expected)}.replace(/\\s+/g, '');
+    const same = (c) => String(c || '').replace(/\\s+/g, '') === want;
+    return rows[0].flowLinks.length >= 2 && rows[0].flowLinks.every(same)
+      && rows[1].flowLinks.length >= 2 && same(rows[1].flowLinks[1])
+      && same(rows[3].classLine) && same(rows[4].stateLine);
+  })()`, 12000);
+};
+
 let failed = false;
 try {
   await openSettings();
@@ -282,32 +295,37 @@ try {
   };
 
   // 1) The exact #189 shape: system + dark OS must use Mermaid dark, not default.
+  await waitLineTheme('dark');
   await inspect('system-dark');
 
   // 2) Switch to light: same page, no reload, every diagram re-rendered.
   const beforeLight = await blobUrls();
   await ev(`window.__qaThemeMarker = 'still-here'`);
   check(await pickMode("亮", beforeLight), 'all diagrams re-render after switching to 亮');
-  check(await ev(`document.documentElement.getAttribute('data-theme') === 'light'`), 'theme is light after switching to 亮');
+  check(await until(`document.documentElement.getAttribute('data-theme') === 'light'`, 5000), 'theme is light after switching to 亮');
+  check(await waitLineTheme('light'), 'every diagram uses light-theme default edges');
   check(await ev(`window.__qaThemeMarker === 'still-here'`), 'theme switch did not reload the page');
   await inspect('light');
 
   // 3) Back to explicit dark.
   const beforeDark = await blobUrls();
   check(await pickMode("暗", beforeDark), 'all diagrams re-render after switching to 暗');
-  check(await ev(`document.documentElement.getAttribute('data-theme') === 'dark'`), 'theme is dark after switching to 暗');
+  check(await until(`document.documentElement.getAttribute('data-theme') === 'dark'`, 5000), 'theme is dark after switching to 暗');
+  check(await waitLineTheme('dark'), 'every diagram uses dark-theme default edges');
   await inspect('explicit-dark');
 
   // 4) System + light OS, then OS flips to dark while mode stays "system".
   await setMedia("light");
   const beforeSystemLight = await blobUrls();
   check(await pickMode("跟随系统", beforeSystemLight), 'all diagrams re-render for system-light');
-  check(await ev(`document.documentElement.getAttribute('data-theme') === 'system' && !matchMedia('(prefers-color-scheme: dark)').matches`), 'system mode sees a light OS');
+  check(await until(`document.documentElement.getAttribute('data-theme') === 'system' && !matchMedia('(prefers-color-scheme: dark)').matches`, 5000), 'system mode sees a light OS');
+  check(await waitLineTheme('light'), 'every diagram uses light-theme default edges for system-light');
   await inspect('system-light');
   const beforeOsFlip = await blobUrls();
   await setMedia("dark");
   check(await until(`matchMedia('(prefers-color-scheme: dark)').matches === true`, 5000), 'emulated OS flips to dark');
   check(await waitDiagrams(beforeOsFlip), 'all diagrams re-render when the OS palette flips');
+  check(await waitLineTheme('dark'), 'every diagram uses dark-theme default edges after the OS flip');
   await inspect('system-dark-after-os-flip');
 } catch (e) {
   failed = true;
