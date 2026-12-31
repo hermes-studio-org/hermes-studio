@@ -26,6 +26,7 @@ import { IconArrowLeft, IconCollapse, IconDownload, IconExpand, IconExternal, Ic
 import { HtmlViewer } from "./preview/HtmlViewer";
 import { CsvViewer } from "./preview/CsvViewer";
 import { DiagramViewer } from "./preview/DiagramViewer";
+import { useMermaidBlocks } from "./preview/useMermaidBlocks";
 import { XlsxViewer } from "./preview/XlsxViewer";
 import { DocxViewer } from "./preview/DocxViewer";
 import { PptxViewer } from "./preview/PptxViewer";
@@ -374,6 +375,7 @@ function TextBody({ file, line, sessionId }: { file: Loaded; line?: number; sess
   const [showSource, setShowSource] = useState(Boolean(line) || file.kind !== "markdown");
   const ref = useRef<HTMLDivElement>(null);
   const mdRef = useRef<HTMLDivElement>(null);
+  useMermaidBlocks(mdRef, showSource ? "" : file.content);
 
   // A table in a previewed markdown file sorts exactly like one in a reply.
   useEffect(() => {
