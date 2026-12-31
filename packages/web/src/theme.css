@@ -2502,7 +2502,7 @@ body.pane-dragging-row * { cursor: row-resize !important; }
 .md-mermaid .file-preview-tools .tool-tab { color: #9fb0c0; }
 .md-mermaid .file-preview-tools .tool-tab:hover,
 .md-mermaid .file-preview-tools .tool-tab.active { color: #e3ebf4; }
-.md-mermaid .file-diagram { flex: none; height: clamp(320px, 45vh, 520px); min-height: 0; touch-action: pan-y; }
+.md-mermaid .file-diagram { flex: none; height: clamp(320px, 45vh, 520px); min-height: 0; touch-action: none; }
 .diagram-status { padding: 4px 8px; font-size: 11px; color: var(--text-dim); border-bottom: 1px solid var(--line); }
 .md-mermaid-error-note { padding: 4px 8px 6px; font-size: 11px; color: var(--text-dim); }
 /* #187 — full-screen diagram reader; portalled to body so chat transforms/overflow cannot clip it. */

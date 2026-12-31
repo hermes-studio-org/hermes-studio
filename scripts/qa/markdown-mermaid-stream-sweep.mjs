@@ -67,6 +67,29 @@ const drag = async (x1, y1, x2, y2) => {
   await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: x2, y: y2, button: "left", buttons: 0, clickCount: 1 });
   await sleep(160);
 };
+const touchDrag = async (x1, y1, x2, y2) => {
+  await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+  const pts = (x, y) => [{ x, y, id: 1 }];
+  await send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: pts(x1, y1) });
+  await sleep(30);
+  for (const [x, y] of [[x1 + (x2 - x1) * 0.35, y1 + (y2 - y1) * 0.35], [x2, y2]]) {
+    await send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: pts(x, y) });
+    await sleep(60);
+  }
+  await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await sleep(80);
+  await send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await sleep(160);
+};
+const touchTap = async (x, y) => {
+  await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+  await send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y, id: 1 }] });
+  await sleep(40);
+  await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await sleep(120);
+  await send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await sleep(160);
+};
 const key = async (name, code, vk) => {
   await send("Input.dispatchKeyEvent", { type: "keyDown", key: name, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk });
   await send("Input.dispatchKeyEvent", { type: "keyUp", key: name, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk });
@@ -160,6 +183,8 @@ check(early.ready && !early.afterText && early.count === 1,
   JSON.stringify({ afterText: early.afterText, count: early.count }));
 
 // zoom twice + drag before the continuation arrives
+await ev(`document.querySelectorAll('.msg.agent .md-mermaid')[0]?.scrollIntoView({ block: 'center' })`);
+await sleep(300);
 await ev(`document.querySelectorAll('.msg.agent .md-mermaid')[0].querySelector('button[aria-label="zoom in"]')?.click()`);
 await ev(`document.querySelectorAll('.msg.agent .md-mermaid')[0].querySelector('button[aria-label="zoom in"]')?.click()`);
 await sleep(160);
@@ -168,8 +193,8 @@ await drag(stageBox.x, stageBox.y, stageBox.x + 55, stageBox.y + 35);
 const preserved = await ev(`document.querySelectorAll('.msg.agent .md-mermaid')[0].querySelector('.file-diagram-img')?.style.transform || ''`);
 check(preserved.includes("scale(1.5625)") && !/translate\(0px, 0px\)/.test(preserved), "first diagram can be zoomed and panned while streaming pauses", preserved);
 check((await ev(`!document.querySelector('.diagram-fullscreen')`)), "dragging the inline diagram does not trigger full-screen");
-check((await ev(`getComputedStyle(document.querySelectorAll('.msg.agent .md-mermaid')[0].querySelector('.file-diagram')).touchAction`)) === "pan-y",
-  "inline diagram lets the chat scroll vertically");
+check((await ev(`getComputedStyle(document.querySelectorAll('.msg.agent .md-mermaid')[0].querySelector('.file-diagram')).touchAction`)) === "none",
+  "inline diagram claims touch drags (single-finger pan), not browser scrolling");
 
 check(await until(`document.querySelectorAll('.msg.agent .md-mermaid').length === 2 && (document.querySelector('.msg.agent .md')?.innerText || '').includes('stream probe end')`, 12000, 150),
   "second diagram and final prose arrive");
@@ -182,6 +207,28 @@ const after = JSON.parse(await ev(`(() => {
 check(after.same, "unchanged first diagram is not rebuilt when prose/second diagram append");
 check(after.transform === preserved, "zoom and pan of the first diagram survive later streamed blocks", `${preserved} -> ${after.transform}`);
 check(after.status === "", "finished first diagram ends in a settled state, not a streaming status");
+
+// single-finger touch drag pans an inline diagram, leaves the chat where it was and must not
+// be mistaken for a tap that opens full-screen.
+await ev(`document.querySelectorAll('.msg.agent .md-mermaid')[0]?.scrollIntoView({ block: 'center' })`);
+await sleep(350);
+const touchBox = JSON.parse(await ev(`(() => { const r = document.querySelectorAll('.msg.agent .md-mermaid')[0].querySelector('.file-diagram').getBoundingClientRect(); return JSON.stringify({ x: r.x + r.width / 2, y: r.y + r.height / 2 }); })()`));
+const touchTransformBefore = await ev(`document.querySelectorAll('.msg.agent .md-mermaid')[0].querySelector('.file-diagram-img')?.style.transform || ''`);
+const touchScrollBefore = await ev(`document.querySelector('.stream')?.scrollTop || 0`);
+await touchDrag(touchBox.x, touchBox.y, touchBox.x + 64, touchBox.y + 42);
+const touchTransformAfter = await ev(`document.querySelectorAll('.msg.agent .md-mermaid')[0].querySelector('.file-diagram-img')?.style.transform || ''`);
+const touchScrollAfter = await ev(`document.querySelector('.stream')?.scrollTop || 0`);
+check(touchTransformAfter !== touchTransformBefore && /translate/.test(touchTransformAfter),
+  "single-finger touch drag pans the inline diagram", `${touchTransformBefore} -> ${touchTransformAfter}`);
+check(!(await ev(`Boolean(document.querySelector('.diagram-fullscreen'))`)),
+  "single-finger drag does not open the full-screen reader");
+check(Math.abs(touchScrollAfter - touchScrollBefore) <= 2,
+  "single-finger inline diagram drag does not scroll the chat", `${touchScrollBefore} -> ${touchScrollAfter}`);
+await touchTap(touchBox.x, touchBox.y);
+check(await until(`Boolean(document.querySelector('.diagram-fullscreen'))`, 3000, 100),
+  "single-finger tap still opens the full-screen reader");
+await key("Escape", "Escape", 27);
+await sleep(250);
 
 // plain wheel over an inline diagram scrolls the chat, never zooms or blocks the page
 await ev(`document.querySelectorAll('.msg.agent .md-mermaid')[0]?.scrollIntoView({ block: 'center' })`);

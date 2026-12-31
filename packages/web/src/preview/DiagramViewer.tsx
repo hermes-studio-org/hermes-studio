@@ -146,14 +146,12 @@ function ZoomStage({
     moved.current = false;
     suppressClick.current = false;
     if (pointers.current.size === 1) {
-      // Inline touch is left to the scroller (touch-action: pan-y); mouse can always drag.
-      if (fullscreen || ev.pointerType === "mouse") {
-        dragFrom.current = { x: ev.clientX, y: ev.clientY, view: viewRef.current };
-      } else {
-        dragFrom.current = null;
-      }
+      // One pointer (mouse or a single finger) drags the diagram inline as well as in the
+      // full-screen reader. touch-action: none on the stage keeps the chat scroll available
+      // from the space around the diagram; a tap without movement still opens full-screen.
+      dragFrom.current = { x: ev.clientX, y: ev.clientY, view: viewRef.current };
       pinch.current = null;
-      setDragging(Boolean(dragFrom.current));
+      setDragging(true);
     } else if (pointers.current.size === 2) {
       const [a, b] = [...pointers.current.values()];
       pinch.current = {
