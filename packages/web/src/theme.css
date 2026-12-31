@@ -2334,6 +2334,40 @@ body.pane-dragging-row * { cursor: row-resize !important; }
 .md-file-line { color: var(--text-dim); }
 /* images in a reply (local byte URLs or remote http URLs) are zoomable — see ImageLightbox.tsx */
 .md img.md-img { max-width: 100%; border-radius: 6px; border: 1px solid var(--line); display: block; margin: 6px 0; cursor: zoom-in; }
+/* Chat markdown is rendered as stable prose segments around real React mermaid blocks. */
+.md-seg { display: contents; }
+.md-seg > :first-child { margin-top: 0; }
+.md-seg > :last-child { margin-bottom: 0; }
+/* #188 — chat body images: never upscale small pictures; cap width to the reading column and
+   height to a fraction of the viewport so a tall screenshot cannot swallow another paragraph. */
+.md img.md-img[data-md-image] {
+  width: auto; height: auto;
+  max-width: min(100%, 480px);
+  max-height: min(40vh, 520px);
+  object-fit: contain;
+}
+/* Long screenshots keep a readable column width and crop to the top slice; the whole image is
+   one click away in the fit-width reader, so the row is not shrunk into an unreadable sliver. */
+.md img.md-img[data-md-long="true"] {
+  width: min(100%, 480px);
+  height: min(40vh, 520px);
+  object-fit: cover;
+  object-position: top;
+}
+@media (max-width: 640px) {
+  .md img.md-img[data-md-image] { max-height: 33.333vh; }
+  .md img.md-img[data-md-long="true"] { height: 33.333vh; }
+}
+/* only adjacent image-only paragraphs are grouped; prose between images breaks the run */
+.md-image-group { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; margin: 6px 0; }
+.md-image-group > p { margin: 0; }
+.md-image-group img.md-img { margin: 0; }
+.md-img-long-note { display: block; margin: 2px 0 8px; font-size: 11.5px; color: var(--text-dim); }
+.md-img-long-open {
+  margin-left: 4px; padding: 0; font: inherit; color: var(--accent-text);
+  background: transparent; border: 0; border-bottom: 1px solid var(--accent-dim); cursor: pointer;
+}
+.md-img-long-open:hover { border-bottom-color: var(--accent-text); }
 /* #124 — the one full-screen image viewer. `studio-lightbox-*` is a private namespace: no other
    rule in this global stylesheet may accidentally pick up a fixed full-viewport overlay.
    Portalled to <body> and fixed, so overflow/transform ancestors of the chat cannot clip it. */
@@ -2375,6 +2409,12 @@ body.pane-dragging-row * { cursor: row-resize !important; }
   white-space: nowrap; cursor: pointer;
 }
 .studio-lightbox-action:hover { color: #fff; border-bottom-color: #fff; }
+.studio-lightbox-btn {
+  padding: 5px 10px; border-radius: 6px; cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.2); background: transparent; color: #e6edf2;
+  font-size: 12px;
+}
+.studio-lightbox-btn:hover { background: rgba(255, 255, 255, 0.12); }
 .studio-lightbox-close {
   padding: 5px 12px; border-radius: 6px; cursor: pointer;
   border: 1px solid rgba(255, 255, 255, 0.2); background: transparent; color: #e6edf2;
@@ -2462,7 +2502,22 @@ body.pane-dragging-row * { cursor: row-resize !important; }
 .md-mermaid .file-preview-tools .tool-tab { color: #9fb0c0; }
 .md-mermaid .file-preview-tools .tool-tab:hover,
 .md-mermaid .file-preview-tools .tool-tab.active { color: #e3ebf4; }
-.md-mermaid .file-diagram { flex: none; height: clamp(320px, 45vh, 520px); min-height: 0; }
+.md-mermaid .file-diagram { flex: none; height: clamp(320px, 45vh, 520px); min-height: 0; touch-action: pan-y; }
+.diagram-status { padding: 4px 8px; font-size: 11px; color: var(--text-dim); border-bottom: 1px solid var(--line); }
+.md-mermaid-error-note { padding: 4px 8px 6px; font-size: 11px; color: var(--text-dim); }
+/* #187 — full-screen diagram reader; portalled to body so chat transforms/overflow cannot clip it. */
+.diagram-fullscreen {
+  position: fixed; inset: 0; z-index: 20010; display: flex; flex-direction: column;
+  background: rgba(5, 8, 11, 0.96); color: #e6edf2; outline: none;
+}
+.diagram-fullscreen-bar { padding: 8px 12px; background: rgba(12, 17, 22, 0.98); border-bottom: 1px solid rgba(255, 255, 255, 0.12); }
+.diagram-fullscreen-bar .tool-tab { color: #9fb0c0; }
+.diagram-fullscreen-bar .tool-tab:hover,
+.diagram-fullscreen-bar .tool-tab.active { color: #e3ebf4; }
+.diagram-fullscreen-close { margin-left: auto; }
+.diagram-fullscreen .file-diagram { flex: 1; min-height: 0; height: auto; touch-action: none; }
+.diagram-fullscreen .file-diagram-img { max-width: none; max-height: none; }
+.diagram-fullscreen-source { flex: 1; min-height: 0; overflow: auto; padding: 8px; }
 /* a small highlight palette (dark theme) — hljs emits classes, not colours */
 .md .hljs-comment, .md .hljs-quote { color: #7f8c98; font-style: italic; }
 .md .hljs-keyword, .md .hljs-selector-tag, .md .hljs-literal, .md .hljs-section, .md .hljs-doctag, .md .hljs-name { color: #c792ea; }

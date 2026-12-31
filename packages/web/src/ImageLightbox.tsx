@@ -16,6 +16,8 @@ import { createPortal } from "react-dom";
 interface LightboxImage {
   src: string;
   alt: string;
+  /** "width" is long-screenshot reading: start at the top, fit to the viewport width. */
+  fit?: "contain" | "width";
 }
 
 interface View {
@@ -44,11 +46,11 @@ function emit(): void {
 /** Open the shared viewer. `src` may be a remote http(s) URL or a same-origin /api/fs/raw
  *  byte URL — the viewer treats both as an image source, so "open original in a new tab"
  *  points at exactly the bytes that were displayed. */
-export function openImageLightbox(src: string, alt = ""): void {
+export function openImageLightbox(src: string, alt = "", options?: { fit?: "contain" | "width" }): void {
   const url = String(src ?? "").trim();
   if (!url || /^javascript:/i.test(url)) return;
   if (!current) focusBeforeOpen = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  current = { src: url, alt: String(alt ?? "") };
+  current = { src: url, alt: String(alt ?? ""), fit: options?.fit ?? "contain" };
   emit();
 }
 
@@ -74,10 +76,20 @@ export function attachImageLightbox(root: HTMLElement | null): () => void {
   if (!root) return () => undefined;
   const onClick = (ev: MouseEvent): void => {
     const hit = ev.target as HTMLElement | null;
+    const longOpen = hit?.closest<HTMLButtonElement>("button.md-img-long-open");
+    if (longOpen && !hit?.closest("a")) {
+      ev.preventDefault();
+      openImageLightbox(longOpen.dataset.lightboxSrc ?? "", longOpen.dataset.lightboxAlt ?? "", { fit: "width" });
+      return;
+    }
     const img = hit?.closest<HTMLImageElement>("img[data-lightbox-src]");
     if (!img || hit?.closest("a")) return;
     ev.preventDefault();
-    openImageLightbox(img.dataset.lightboxSrc ?? img.src, img.dataset.lightboxAlt ?? img.alt);
+    openImageLightbox(
+      img.dataset.lightboxSrc ?? img.src,
+      img.dataset.lightboxAlt ?? img.alt,
+      { fit: img.dataset.mdLong === "true" ? "width" : "contain" },
+    );
   };
   root.addEventListener("click", onClick);
   return () => root.removeEventListener("click", onClick);
@@ -103,6 +115,20 @@ function fitScale(width: number, height: number): number {
   ));
 }
 
+function stageSize(): { width: number; height: number } {
+  const rect = document.querySelector<HTMLElement>(".studio-lightbox-stage")?.getBoundingClientRect();
+  return { width: rect?.width ?? window.innerWidth, height: rect?.height ?? Math.max(100, window.innerHeight - 54) };
+}
+
+/** Long screenshots read from the top at viewport width. A short image simply centres. */
+function widthView(width: number, height: number): View {
+  const s = stageSize();
+  const scale = clampScale(Math.max(100, s.width - 24) / width);
+  const scaledHeight = height * scale;
+  const y = scaledHeight > s.height - 24 ? 12 - s.height / 2 + scaledHeight / 2 : 0;
+  return { scale, x: 0, y };
+}
+
 function LightboxLayer({ image }: { image: LightboxImage }): JSX.Element {
   const rootRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
@@ -112,6 +138,9 @@ function LightboxLayer({ image }: { image: LightboxImage }): JSX.Element {
   const [natural, setNatural] = useState<Point>({ x: 0, y: 0 });
   const naturalRef = useRef<Point>({ x: 0, y: 0 });
   const statusRef = useRef(status);
+  const [fitMode, setFitMode] = useState<"contain" | "width">(image.fit ?? "contain");
+  const fitModeRef = useRef(fitMode);
+  fitModeRef.current = fitMode;
   const pointers = useRef(new Map<number, Point>());
   const dragFrom = useRef<Point | null>(null);
   const pinch = useRef<{ distance: number; mid: Point; view: View } | null>(null);
@@ -147,7 +176,15 @@ function LightboxLayer({ image }: { image: LightboxImage }): JSX.Element {
   const resetView = useCallback((): void => {
     if (statusRef.current !== "ready") return;
     const n = naturalRef.current;
+    setFitMode("contain");
     setView({ scale: fitScale(n.x, n.y), x: 0, y: 0 });
+  }, [setView]);
+
+  const fitWidth = useCallback((): void => {
+    if (statusRef.current !== "ready") return;
+    const n = naturalRef.current;
+    setFitMode("width");
+    setView(widthView(n.x, n.y));
   }, [setView]);
 
   const toggleFitOneToOne = useCallback((): void => {
@@ -156,6 +193,7 @@ function LightboxLayer({ image }: { image: LightboxImage }): JSX.Element {
     const fit = fitScale(n.x, n.y);
     const v = viewRef.current;
     const atFit = Math.abs(v.scale - fit) < 0.02 && Math.abs(v.x) < 1 && Math.abs(v.y) < 1;
+    setFitMode("contain");
     setView(atFit ? { scale: 1, x: 0, y: 0 } : { scale: fit, x: 0, y: 0 });
   }, [setView]);
 
@@ -168,8 +206,14 @@ function LightboxLayer({ image }: { image: LightboxImage }): JSX.Element {
     setNatural({ x: w, y: h });
     setStatus("ready");
     statusRef.current = "ready";
-    setView({ scale: fitScale(w, h), x: 0, y: 0 });
-  }, [setView]);
+    if (image.fit === "width") {
+      setFitMode("width");
+      setView(widthView(w, h));
+    } else {
+      setFitMode("contain");
+      setView({ scale: fitScale(w, h), x: 0, y: 0 });
+    }
+  }, [image.fit, setView]);
 
   // Cached images can finish before React attaches onLoad; check once on mount.
   useEffect(() => {
@@ -187,6 +231,13 @@ function LightboxLayer({ image }: { image: LightboxImage }): JSX.Element {
     const onWheel = (ev: WheelEvent): void => {
       ev.preventDefault();
       if (statusRef.current !== "ready") return;
+      // Long-screenshot reading mode: two-finger scroll moves down the tall image; pinch
+      // (ctrl-wheel on macOS) still zooms about the pointer.
+      if (fitModeRef.current === "width" && !ev.ctrlKey) {
+        const v = viewRef.current;
+        setView({ scale: v.scale, x: v.x - ev.deltaX, y: v.y - ev.deltaY });
+        return;
+      }
       const rect = stage.getBoundingClientRect();
       zoomAt(Math.exp(-ev.deltaY * 0.0018), {
         x: ev.clientX - (rect.left + rect.width / 2),
@@ -343,8 +394,14 @@ function LightboxLayer({ image }: { image: LightboxImage }): JSX.Element {
         )}
       </div>
       <div className="studio-lightbox-bar">
-        <span className="studio-lightbox-hint">scroll to zoom · drag to pan · double-click for 1:1 · Esc to close</span>
+        <span className="studio-lightbox-hint">{fitMode === "width"
+          ? "scroll to read · pinch to zoom · Esc to close"
+          : "scroll to zoom · drag to pan · double-click for 1:1 · Esc to close"}</span>
         <span className="studio-lightbox-spacer" />
+        <button type="button" className="studio-lightbox-btn" aria-label="fit image to width" onClick={fitWidth}>fit width</button>
+        <button type="button" className="studio-lightbox-btn" aria-label="fit whole image" onClick={resetView}>fit</button>
+        <button type="button" className="studio-lightbox-btn" aria-label="actual size"
+          onClick={() => { setFitMode("contain"); setView({ scale: 1, x: 0, y: 0 }); }}>1:1</button>
         <a className="studio-lightbox-action" href={image.src} target="_blank" rel="noopener noreferrer"
           title="open the original file in a new tab">open original in a new tab</a>
         <button type="button" className="studio-lightbox-close" aria-label="close image viewer"
