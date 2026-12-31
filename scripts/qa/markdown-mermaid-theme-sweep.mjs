@@ -99,9 +99,10 @@ const until = async (expr, ms = 15000) => {
   return false;
 };
 
-const setMedia = (value) => send("Emulation.setEmulatedMedia", {
-  features: [{ name: "prefers-color-scheme", value }],
-});
+const setMedia = async (value) => {
+  await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value }] });
+  await until(`matchMedia('(prefers-color-scheme: dark)').matches === ${value === "dark"}`, 5000);
+};
 await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
 await setMedia("dark");
 
