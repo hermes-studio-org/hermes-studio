@@ -1764,6 +1764,33 @@ const agent = () => ({
         content: { type: "text", text: "" },
       });
     }
+    // `[mermaid-probe]` — 一条带 ```mermaid 代码块的回复，钉住聊天消息里的图渲染（与文件预览同一
+    // 个 DiagramViewer）。第二块故意是坏语法，验证错误不会把整条消息吞掉、源码仍可看。
+    if (/\[mermaid-probe\]/.test(text)) {
+      const reply = [
+        "mermaid probe before",
+        "",
+        "```mermaid",
+        "flowchart TD",
+        "  A[开始] --> B{检查}",
+        "  B -->|通过| C[完成]",
+        "  B -->|重试| A",
+        "```",
+        "",
+        "```mermaid",
+        "not a mermaid diagram",
+        "```",
+        "",
+        "mermaid probe after",
+      ].join("\n");
+      await send(agent._conn, sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        messageId,
+        content: { type: "text", text: reply },
+      });
+      await sleep(400);
+      return { stopReason: "end_turn" };
+    }
     const words = `Mock echo (${effort} effort) to: "${text}". `.repeat(2).split(" ");
     for (const w of words) {
       if (s.cancelled) return { stopReason: "cancelled" };

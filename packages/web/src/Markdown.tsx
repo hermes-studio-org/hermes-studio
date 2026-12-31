@@ -24,6 +24,7 @@ import { openLocalFile } from "./fileBus";
 import { attachImageLightbox } from "./ImageLightbox";
 import { enhanceTables } from "./tableSort";
 import { rawFileUrl } from "./state";
+import { useMermaidBlocks } from "./preview/useMermaidBlocks";
 import MarkdownIt from "markdown-it";
 import type { MarkdownIt as MarkdownItInstance, RendererRule } from "markdown-it";
 import DOMPurify from "dompurify";
@@ -271,7 +272,11 @@ const fence: RendererRule = (tokens, idx, options, env, self) => {
   const token = tokens[idx];
   const info = (token.info || "").trim().split(/\s+/)[0] ?? "";
   const body = defaultFence(tokens, idx, options, env, self);
-  return `<div class="md-code"><div class="md-code-bar"><span class="md-lang">${md.utils.escapeHtml(info || "code")}</span>`
+  // Mermaid keeps its code block as the no-JS fallback; useMermaidBlocks reads the source
+  // and swaps in DiagramViewer after the reply settles. It must stay a fence (not raw HTML)
+  // so markdown-it still owns the escaping and the block can live inside a list or quote.
+  const mermaid = info.toLowerCase() === "mermaid";
+  return `<div class="md-code"${mermaid ? ' data-mermaid="true"' : ""}><div class="md-code-bar"><span class="md-lang">${md.utils.escapeHtml(info || "code")}</span>`
     + `<button class="md-copy" type="button" data-copy>copy</button></div>${body}</div>`;
 };
 md.renderer.rules.fence = fence;
@@ -283,7 +288,7 @@ md.renderer.rules.fence = fence;
 export function renderMarkdown(text: string, base?: string): string {
   const html = md.render(String(text ?? ""), { base });
   return DOMPurify.sanitize(html, {
-    ADD_ATTR: ["target", "rel", "data-copy", "data-file-path", "data-file-line", "loading", "data-lightbox-src", "data-lightbox-alt"],
+    ADD_ATTR: ["target", "rel", "data-copy", "data-mermaid", "data-file-path", "data-file-line", "loading", "data-lightbox-src", "data-lightbox-alt"],
     // hljs classes and our own wrappers
     ADD_TAGS: ["div", "span", "button", "table", "thead", "tbody", "tr", "th", "td"],
   });
@@ -292,6 +297,7 @@ export function renderMarkdown(text: string, base?: string): string {
 export function Markdown({ text, base }: { text: string; base?: string }): JSX.Element {
   const html = useMemo(() => renderMarkdown(text, base), [text, base]);
   const ref = useRef<HTMLDivElement>(null);
+  useMermaidBlocks(ref, html);
 
   // Tables are enhanced AFTER the paint: the reply is an HTML string, so React never owned the
   // cells and cannot re-render a sorted one (see tableSort.ts).
