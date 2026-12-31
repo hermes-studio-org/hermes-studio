@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useResolvedDark } from "../theme";
 import { SourceLines } from "./SourceLines";
 
 /** Remove the active/external parts of an SVG before it is shown as an image.
@@ -284,7 +285,12 @@ export function DiagramViewer({ content, kind, line, closed = true, live = false
     setPan({ x: next.x, y: next.y });
   }, []);
   const overlayRef = useRef<HTMLDivElement>(null);
-  const lastValid = useRef<{ content: string; url: string } | null>(null);
+  const resolvedDark = useResolvedDark();
+  // Mermaid's "default" theme has dark navy lines (#1f2240); using it on Studio's dark surface
+  // made unstyled edges nearly invisible (#189). Resolve "system" through the OS preference too,
+  // and re-render when the palette changes so an already visible diagram follows the switch.
+  const mermaidTheme = resolvedDark ? "dark" : "default";
+  const lastValid = useRef<{ content: string; url: string; theme: string } | null>(null);
   const ownedUrls = useRef(new Set<string>());
   const renderSeq = useRef(0);
 
@@ -328,33 +334,35 @@ export function DiagramViewer({ content, kind, line, closed = true, live = false
   }, [fullscreen]);
 
   useEffect(() => {
-    if (kind === "svg") {
-      const token = ++renderSeq.current;
-      let alive = true;
-      setError("");
-      setPhase("loading");
-      try {
-        const svg = sanitizeSvg(content);
-        if (!alive || token !== renderSeq.current) return;
-        const nextUrl = makeBlobUrl(svg);
-        replaceUrl(nextUrl);
-        setUrl(nextUrl);
-        setPhase("ready");
-        setScale(1);
-        setPan({ x: 0, y: 0 });
-      } catch (e) {
-        if (!alive || token !== renderSeq.current) return;
-        setUrl("");
-        setError(String((e as Error)?.message ?? e));
-        setPhase("error");
-      }
-      return () => { alive = false; };
+    if (kind !== "svg") return;
+    const token = ++renderSeq.current;
+    let alive = true;
+    setError("");
+    setPhase("loading");
+    try {
+      const svg = sanitizeSvg(content);
+      if (!alive || token !== renderSeq.current) return;
+      const nextUrl = makeBlobUrl(svg);
+      replaceUrl(nextUrl);
+      setUrl(nextUrl);
+      setPhase("ready");
+      setScale(1);
+      setPan({ x: 0, y: 0 });
+    } catch (e) {
+      if (!alive || token !== renderSeq.current) return;
+      setUrl("");
+      setError(String((e as Error)?.message ?? e));
+      setPhase("error");
     }
+    return () => { alive = false; };
+  }, [content, kind]);
 
+  useEffect(() => {
+    if (kind !== "mermaid") return;
     const token = ++renderSeq.current;
     const source = content;
-    // The fence closed on exactly the content we already parsed (streaming preview → final).
-    if (closed && lastValid.current?.content === source) {
+    // The fence closed on exactly the content/theme we already parsed (streaming preview → final).
+    if (closed && lastValid.current?.content === source && lastValid.current.theme === mermaidTheme) {
       setError("");
       setPhase("ready");
       return;
@@ -380,7 +388,7 @@ export function DiagramViewer({ content, kind, line, closed = true, live = false
           mermaid.initialize({
             startOnLoad: false,
             securityLevel: "strict",
-            theme: document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "default",
+            theme: mermaidTheme,
           });
           const id = `hs-mermaid-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
           tempId = id;
@@ -389,7 +397,7 @@ export function DiagramViewer({ content, kind, line, closed = true, live = false
           if (!alive || token !== renderSeq.current) return;
           const next = makeBlobUrl(svg);
           replaceUrl(next);
-          lastValid.current = { content: source, url: next };
+          lastValid.current = { content: source, url: next, theme: mermaidTheme };
           setUrl(next);
           setError("");
           setPhase("ready");
@@ -418,7 +426,7 @@ export function DiagramViewer({ content, kind, line, closed = true, live = false
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [content, kind, closed, live]);
+  }, [content, kind, closed, live, mermaidTheme]);
 
   const reset = useCallback((): void => {
     setScale(1);

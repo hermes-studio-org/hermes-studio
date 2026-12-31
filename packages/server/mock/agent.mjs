@@ -1880,6 +1880,56 @@ const agent = () => ({
       await sleep(400);
       return { stopReason: "end_turn" };
     }
+    // `[mermaid-theme-probe]` — #189: default diagram colours must follow the resolved Studio
+    // palette (including "system" dark), while explicit node/link colours stay untouched.
+    if (/\[mermaid-theme-probe\]/.test(text)) {
+      const reply = [
+        "mermaid theme probe before",
+        "",
+        "```mermaid",
+        "flowchart LR; A[开始] -->|通过| B[处理]; B -.-> C[结束]; style A fill:#dbeafe,stroke:#2563eb,color:#111827",
+        "```",
+        "",
+        "```mermaid",
+        "flowchart LR; A[开始] -->|通过| B[处理]; B -.-> C[结束]; linkStyle 0 stroke:#ff0000,stroke-width:3px",
+        "```",
+        "",
+        "```mermaid",
+        "sequenceDiagram",
+        "  participant A as 甲方",
+        "  participant B as 乙方",
+        "  A->>B: 请求",
+        "  B-->>A: 响应",
+        "```",
+        "",
+        "```mermaid",
+        "classDiagram",
+        "  class Animal {",
+        "    +String name",
+        "    +eat()",
+        "  }",
+        "  class Dog",
+        "  Animal <|-- Dog",
+        "  Dog : +bark()",
+        "```",
+        "",
+        "```mermaid",
+        "stateDiagram-v2",
+        "  [*] --> Idle",
+        "  Idle --> Running: start",
+        "  Running --> Idle: stop",
+        "```",
+        "",
+        "mermaid theme probe after",
+      ].join("\n");
+      await send(agent._conn, sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        messageId,
+        content: { type: "text", text: reply },
+      });
+      await sleep(400);
+      return { stopReason: "end_turn" };
+    }
     // `[mermaid-probe]` — 一条带 ```mermaid 代码块的回复，钉住聊天消息里的图渲染（与文件预览同一
     // 个 DiagramViewer）。第二块故意是坏语法，验证错误不会把整条消息吞掉、源码仍可看。
     if (/\[mermaid-probe\]/.test(text)) {
