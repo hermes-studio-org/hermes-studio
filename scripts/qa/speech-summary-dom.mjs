@@ -120,6 +120,30 @@ try {
     check("a model call reports which account paid (route/provider)", false, JSON.stringify(route));
   }
 
+  // ---- 固定 Provider 和模型：不走会话，也能总结（Codex 会话的出路）----
+  let fixedRoute = null;
+  if (lastKey && String(sessionModel ?? '').includes(':')) {
+    const fp = String(sessionModel).split(':')[0];
+    const fm = String(sessionModel).split(':').slice(1).join(':');
+    fixedRoute = await ev(`(async () => {
+      const s = await (await fetch('/api/settings')).json();
+      const orig = s.summary;
+      try {
+        await fetch('/api/settings', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ summary: { ...orig, followSession: false, provider: ${JSON.stringify(fp)}, model: ${JSON.stringify(fm)} } }) });
+        const r = await fetch('/api/sessions/${sid}/speech-summary', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key: ${JSON.stringify(lastKey)} }) });
+        const b = await r.json().catch(() => ({}));
+        return { status: r.status, route: b.route, provider: b.provider, model: b.model, note: b.routeNote, via: b.via, error: b.error };
+      } finally {
+        await fetch('/api/settings', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ summary: orig }) });
+      }
+    })()`);
+  }
+  check("a fixed Provider+model pick reports route=fixed with that provider/model (not the session)",
+    fixedRoute?.status === 200 && fixedRoute?.route === 'fixed' && fixedRoute?.via === 'model'
+      && fixedRoute?.provider === String(sessionModel ?? '').split(':')[0]
+      && fixedRoute?.model === String(sessionModel ?? '').split(':').slice(1).join(':'),
+    JSON.stringify(fixedRoute));
+
   // ---- UI：长按 → 菜单 → 播报稿 ----
   await ev(`(() => { window.__sumCalls = 0; window.__sumBodies = []; const f = window.fetch; window.fetch = (...a) => { const u = String(a[0]); if (u.includes('/speech-summary')) { window.__sumCalls++; window.__sumBodies.push(String(a[1]?.body ?? '')); } return f(...a); }; })()`);
   const speaks = `.bubble-actions .bubble-btn.speak`;
@@ -210,6 +234,41 @@ try {
   check("…showing the built-in prompt it will actually send",
     /改写|摘要/.test(await ev(`document.querySelector('#set-summary .set-builtin-text')?.textContent ?? ''`)));
 
+  // 两种方式：跟随会话 / 固定 Provider 和模型（设置里选，不依赖当前 Codex 会话）
+  const origSummaryUi = await ev(`(async () => (await (await fetch('/api/settings')).json()).summary)()`);
+  check("语音总结 offers both modes (跟随会话模型 / 固定 Provider 和模型)",
+    await ev(`Boolean(document.querySelector('#set-summary input[name="summary-route"]'))
+      && [...document.querySelectorAll('#set-summary label')].some(l => l.textContent.includes('固定 Provider 和模型'))`));
+  await ev(`document.querySelector('[data-testid="summary-fixed-mode"]').click()`);
+  check("choosing 固定 reveals the Provider and model pickers",
+    await waitFor(`Boolean(document.querySelector('[data-testid="summary-provider"]')) && Boolean(document.querySelector('[data-testid="summary-model"]'))`));
+  const providerOpts = await ev(`[...document.querySelectorAll('[data-testid="summary-provider"] option')].map(o => o.value)`);
+  check("the Provider picker lists the usable providers (incl. tencent-tokenhub) and the legacy option",
+    providerOpts.includes('tencent-tokenhub') && providerOpts.includes(''), JSON.stringify(providerOpts));
+  await ev(`(() => {
+    const s = document.querySelector('[data-testid="summary-provider"]');
+    s.value = 'tencent-tokenhub';
+    s.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  })()`);
+  await sleep(900);
+  await ev(`(() => {
+    const n = document.querySelector('[data-testid="summary-model"]');
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    set.call(n, "hy4-flash");
+    n.dispatchEvent(new Event('input', { bubbles: true }));
+    n.focus(); n.blur();
+    n.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    return true;
+  })()`);
+  await sleep(1000);
+  const fixedSaved = await ev(`(async () => (await (await fetch('/api/settings')).json()).summary)()`);
+  check("choosing a Provider + model persists as the fixed route (followSession=false)",
+    fixedSaved?.followSession === false && fixedSaved?.provider === 'tencent-tokenhub' && fixedSaved?.model === 'hy4-flash',
+    JSON.stringify({ followSession: fixedSaved?.followSession, provider: fixedSaved?.provider, model: fixedSaved?.model }));
+  check("…and the card says which fixed model will be used",
+    (await ev(`document.getElementById('set-summary')?.innerText ?? ''`)).includes('tencent-tokenhub / hy4-flash'));
+
   const beforeChars = await ev(`(async () => (await (await fetch('/api/settings')).json()).summary.maxChars)()`);
   await ev(`(() => {
     const n = document.querySelector('#set-summary input[type=number]');
@@ -226,6 +285,10 @@ try {
   await ev(`(async () => { await fetch('/api/settings', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ summary: { maxChars: ${Number(beforeChars)} } }) }); })()`);
   await sleep(400);
   check("…and the sweep puts it back", (await ev(`(async () => (await (await fetch('/api/settings')).json()).summary.maxChars)()`)) === beforeChars);
+  await ev(`(async () => { const orig = ${JSON.stringify(origSummaryUi)}; await fetch('/api/settings', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ summary: orig }) }); })()`);
+  await sleep(300);
+  check("…and restores the original 语音总结 mode/provider/model",
+    await ev(`(async () => { const s = (await (await fetch('/api/settings')).json()).summary; return s.followSession === ${JSON.stringify(origSummaryUi?.followSession)} && s.provider === ${JSON.stringify(origSummaryUi?.provider ?? '')} && s.model === ${JSON.stringify(origSummaryUi?.model ?? '')}; })()`));
 } finally {
   if (sqlite) {
     for (const r of restoreModels) {

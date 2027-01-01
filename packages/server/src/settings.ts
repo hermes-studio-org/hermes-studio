@@ -490,13 +490,18 @@ export interface SummarySettings {
    *  spoken verbatim without asking a model at all (cheap and instant beats a paraphrase). */
   maxChars: number;
   /** Use THIS session's own provider + model (`deepseek:deepseek-v4-flash` → DeepSeek) instead of
-   *  the voice endpoint. On by default: the summary is a side call on the operator's existing
-   *  account, not a second vendor to configure. When it cannot be resolved (a provider with no
-   *  OpenAI-compatible endpoint, no key on this box) the call falls back to the voice endpoint and
-   *  SAYS so in the response. */
+   *  a fixed choice. On by default: the summary is a side call on the operator's existing account,
+   *  not a second vendor to configure. When it cannot be resolved (a provider with no
+   *  OpenAI-compatible endpoint, no key on this box) the call answers 409 and says why; it never
+   *  quietly falls back to another vendor. */
   followSession: boolean;
-  /** chat model on the voice endpoint — now the FALLBACK (and the only route when
-   *  `followSession` is off). "" = SUMMARY_MODEL_DEFAULT. */
+  /** Fixed provider for the summary call when ``followSession`` is off. Empty = the legacy voice
+   *  endpoint (the DashScope surface configured in 语音). A named provider is resolved through the
+   *  same `speech/route.ts` chain the session follows, so its endpoint and key are never configured
+   *  a second time here. */
+  provider: string;
+  /** chat model: the fixed provider's model when ``provider`` is set; otherwise the legacy voice
+   *  endpoint model. "" = SUMMARY_MODEL_DEFAULT on the voice endpoint. */
   model: string;
   /** give up after this many seconds — and SAY so; never pass the original off as a summary. */
   timeoutSec: number;
@@ -552,7 +557,7 @@ export const SUMMARY_FULL_PROMPT_DEFAULT = [
 ].join("\n");
 
 export const SUMMARY_DEFAULT: SummarySettings = {
-  enabled: true, prompt: "", maxChars: 120, followSession: true, model: "", timeoutSec: 20,
+  enabled: true, prompt: "", maxChars: 120, followSession: true, provider: "", model: "", timeoutSec: 20,
 };
 
 /** The NUMERIC knobs. `interruptMode` is a two-way choice, not a slider, so it is deliberately
@@ -1350,8 +1355,9 @@ function pickSummary(raw: unknown): SummarySettings {
     const r = raw as Record<string, unknown>;
     if (typeof r.enabled === "boolean") out.enabled = r.enabled;
     if (typeof r.followSession === "boolean") out.followSession = r.followSession;
+    if (typeof r.provider === "string" && r.provider.length <= 80) out.provider = r.provider;
     if (typeof r.prompt === "string" && r.prompt.length <= SUMMARY_PROMPT_MAX) out.prompt = r.prompt;
-    if (typeof r.model === "string" && r.model.length <= 60) out.model = r.model;
+    if (typeof r.model === "string" && r.model.length <= 120) out.model = r.model;
     const chars = Number(r.maxChars);
     const [clo, chi] = SUMMARY_CHARS_RANGE;
     if (Number.isFinite(chars) && chars >= clo && chars <= chi) out.maxChars = Math.round(chars);
@@ -1387,9 +1393,16 @@ export function saveSummary(patch: Record<string, unknown>): Settings {
     if (typeof patch.followSession !== "boolean") throw new Error("invalid followSession: expected true/false");
     s.followSession = patch.followSession;
   }
+  if ("provider" in patch) {
+    const v = String(patch.provider ?? "").trim().toLowerCase();
+    if (v.length > 80 || (v && !/^[a-z0-9._:-]+$/.test(v))) {
+      throw new Error("invalid provider: expected a provider id (letters, digits, . _ : -), at most 80 characters");
+    }
+    s.provider = v;
+  }
   if ("model" in patch) {
     const v = String(patch.model ?? "").trim();
-    if (v.length > 60) throw new Error("invalid model: longer than 60 characters");
+    if (v.length > 120) throw new Error("invalid model: longer than 120 characters");
     s.model = v;
   }
   if ("maxChars" in patch) {

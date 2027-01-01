@@ -22,8 +22,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+/** Settings live in a module-level cache keyed by the data dir; point it at a scratch file BEFORE the
+ *  settings module loads so the operator's own summary prompt/timeout never decides what this sweep
+ *  measures — and so the settings assertions below never write their store. */
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agentus-summary-sweep-"));
+process.env.AGENTUS_DATA = dir;
+
 const { summarizeForSpeech, summaryReasoningEffort } = await import("../../packages/server/src/dashscope.ts");
-const { routeForModel } = await import("../../packages/server/src/speech/route.ts");
+const { routeForModel, routeForProviderModel, speechCatalog } = await import("../../packages/server/src/speech/route.ts");
 const settings = await import("../../packages/server/src/settings.ts");
 const { SUMMARY_MODEL_DEFAULT, SUMMARY_THINKING_BUDGET, SUMMARY_MAX_INPUT_CHARS } = settings;
 
@@ -32,10 +38,6 @@ const check = (name: string, ok: boolean, detail = ""): void => {
   ok ? pass++ : fail++;
   console.log(`  ${ok ? "ok  " : "FAIL"} ${name}${detail ? `  — ${detail}` : ""}`);
 };
-
-/** Settings live in a module-level cache keyed by the data dir; point it at a scratch file so the
- *  operator's own summary prompt/timeout never decides what this sweep measures. */
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agentus-summary-sweep-"));
 
 // ---- stub vendor -------------------------------------------------------------------------
 type Body = Record<string, unknown>;
@@ -329,6 +331,111 @@ check("错误文本保留上游原话（model_not_allowed）",
   /model_not_allowed/.test(String((thrown as Error)?.message ?? "")),
   String((thrown as Error)?.message ?? "").slice(0, 90));
 stubStatus = 200;
+
+// ---- 4d) Settings → 语音总结 固定 Provider 和模型 ------------------------------------------
+// A Codex session reports provider `openai-codex`, which has no OpenAI-compatible endpoint. The
+// operator's fix is a fixed provider+model pick (independent of the session). These assertions are
+// on the SAME resolver the HTTP handler calls; the endpoint/key still come from the Hermes home.
+const fixedHome = fs.mkdtempSync(path.join(os.tmpdir(), "agentus-fixed-home-"));
+fs.writeFileSync(path.join(fixedHome, ".env"), [
+  "DEEPSEEK_API_KEY=fake-deepseek-key",
+  "TOKENHUB_API_KEY=fake-tokenhub-key",
+].join("\n"));
+fs.writeFileSync(path.join(fixedHome, "config.yaml"), [
+  "providers:",
+  "  mylab:",
+  "    base_url: https://mylab.example.invalid/v1",
+  "    api_key: fake-mylab-key",
+  "    model: lab-default",
+  "    models:",
+  "      - lab-default",
+  "      - lab-alt",
+  "  nokey:",
+  "    base_url: https://nokey.example.invalid/v1",
+  "    key_env: MISSING_FIXED_KEY",
+  "model:",
+  "  default: lab-default",
+  "  provider: mylab",
+  "model_overrides:",
+  "  deepseek:",
+  "    deepseek-v4-flash: {}",
+  "    deepseek-flash: {}",
+  "  tencent-tokenhub:",
+  "    hy4-flash: {}",
+  "    hy3: {}",
+].join("\n"));
+
+const fixedLab = routeForProviderModel("mylab", "lab-alt", fixedHome);
+check("固定 Provider 和模型：声明过的 provider + 任意模型可解析（不依赖会话）",
+  fixedLab.route?.provider === "mylab" && fixedLab.route?.model === "lab-alt"
+    && fixedLab.route?.baseUrl === "https://mylab.example.invalid/v1",
+  fixedLab.route ? `${fixedLab.route.provider}/${fixedLab.route.model} ${fixedLab.route.baseUrl}` : fixedLab.why);
+
+const fixedTokenhub = routeForProviderModel("tencent-tokenhub", "hy4-flash", fixedHome);
+check("固定 Provider 和模型：TokenHub 走内置端点 + .env key（修 Codex 会话报错的主路径）",
+  fixedTokenhub.route?.provider === "tencent-tokenhub"
+    && fixedTokenhub.route?.model === "hy4-flash"
+    && fixedTokenhub.route?.baseUrl === "https://tokenhub.tencentmaas.com/v1"
+    && fixedTokenhub.route?.apiKey === "fake-tokenhub-key",
+  fixedTokenhub.route ? `${fixedTokenhub.route.provider}/${fixedTokenhub.route.model} ${fixedTokenhub.route.baseUrl}` : fixedTokenhub.why);
+
+const fixedCodex = routeForProviderModel("openai-codex", "gpt-5", fixedHome);
+check("固定到了没有 OpenAI 兼容端点的 provider（openai-codex）：明确失败并点名它",
+  fixedCodex.route === null && /openai-codex/.test(fixedCodex.why),
+  fixedCodex.route ? String(fixedCodex.route.baseUrl) : fixedCodex.why);
+
+const fixedNoProvider = routeForProviderModel("", "m", fixedHome);
+check("固定模式缺 provider 时报错（不会悄悄走语音端点）",
+  fixedNoProvider.route === null && /provider/i.test(fixedNoProvider.why), fixedNoProvider.why);
+
+const fixedNoModel = routeForProviderModel("mylab", "", fixedHome);
+check("固定模式缺模型时报错并点名 provider",
+  fixedNoModel.route === null && /mylab/.test(fixedNoModel.why) && /模型/.test(fixedNoModel.why),
+  fixedNoModel.why);
+
+const fixedNoKey = routeForProviderModel("nokey", "m", fixedHome);
+check("固定 provider 缺 key 时报错并点名缺的变量",
+  fixedNoKey.route === null && /MISSING_FIXED_KEY/.test(fixedNoKey.why), fixedNoKey.why);
+
+const catalog = speechCatalog(fixedHome);
+const row = (id: string) => catalog.providers.find((p) => p.id === id);
+check("目录：能路由的 provider 标 available，并给出候选模型",
+  row("mylab")?.available === true
+    && row("mylab")?.models.includes("lab-default") === true
+    && row("mylab")?.models.includes("lab-alt") === true
+    && row("mylab")?.defaultModel === "lab-default",
+  JSON.stringify(row("mylab")));
+check("目录：内置 TokenHub 进候选且模型来自 model_overrides",
+  row("tencent-tokenhub")?.available === true
+    && row("tencent-tokenhub")?.models.includes("hy4-flash") === true
+    && row("tencent-tokenhub")?.defaultModel === "hy4-flash",
+  JSON.stringify(row("tencent-tokenhub")));
+check("目录：内置 DeepSeek 读 .env key 后可用，模型来自 model_overrides",
+  row("deepseek")?.available === true
+    && row("deepseek")?.models.includes("deepseek-v4-flash") === true,
+  JSON.stringify(row("deepseek")));
+check("目录：缺 key 的 provider 标不可用并说明原因（不让选完再报错）",
+  row("nokey")?.available === false && /MISSING_FIXED_KEY/.test(row("nokey")?.why ?? ""),
+  JSON.stringify(row("nokey")));
+check("目录：默认选中的是 config.model.provider，默认模型是 config.model.default",
+  catalog.defaultProvider === "mylab" && catalog.defaultModel === "lab-default",
+  `${catalog.defaultProvider}/${catalog.defaultModel}`);
+
+// Settings round-trip: provider persists, normalizes, and rejects junk.
+const savedProvider = settings.summarySettings();
+try {
+  settings.saveSummary({ followSession: false, provider: "MyLab", model: "lab-alt" });
+  const after = settings.summarySettings();
+  check("设置读写：provider 落盘（小写归一）且与 model 一起返回",
+    after.followSession === false && after.provider === "mylab" && after.model === "lab-alt",
+    `${after.followSession} ${after.provider}/${after.model}`);
+  let badProvider = "";
+  try { settings.saveSummary({ provider: "not a provider!" }); } catch (e) { badProvider = String((e as Error).message); }
+  check("设置读写：非法 provider 被拒绝（不写入乱码）", /invalid provider/.test(badProvider), badProvider);
+} finally {
+  settings.saveSummary({ ...savedProvider });
+}
+fs.rmSync(fixedHome, { recursive: true, force: true });
 
 stub.close();
 

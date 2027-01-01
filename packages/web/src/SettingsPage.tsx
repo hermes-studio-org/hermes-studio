@@ -134,7 +134,7 @@ interface SettingsView {
   observerDefaults?: { enabled: boolean; backend: string | null; systemPrompt: string; throttleSec: number };
   observerPromptDefault?: string;
   observerPromptMax?: number;
-  summary?: { enabled: boolean; prompt: string; maxChars: number; followSession: boolean; model: string; timeoutSec: number };
+  summary?: { enabled: boolean; prompt: string; maxChars: number; followSession: boolean; provider: string; model: string; timeoutSec: number };
   summaryPromptDefault?: string;
   summaryPromptMax?: number;
   summaryCharsRange?: [number, number];
@@ -163,6 +163,13 @@ interface Models {
   total: number;
   asr: string[];
   tts: string[];
+}
+
+/** `/api/speech-summary/catalog` — providers this Hermes home can route to, with model hints. */
+interface SpeechCatalog {
+  defaultProvider: string;
+  defaultModel: string;
+  providers: { id: string; available: boolean; why: string; models: string[]; defaultModel: string; source: string }[];
 }
 
 /** #176: `/api/model-default` — the profile's persisted default (no session involved). */
@@ -390,7 +397,8 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
   const [observerMsg, setObserverMsg] = useState("");
   // 语音总结 — the message speaker's long press. Saves on its own like the observer's card: the
   // whole point is that the next long press summarises differently.
-  const [summary, setSummary] = useState<{ enabled: boolean; prompt: string; maxChars: number; followSession: boolean; model: string; timeoutSec: number } | null>(null);
+  const [summary, setSummary] = useState<{ enabled: boolean; prompt: string; maxChars: number; followSession: boolean; provider: string; model: string; timeoutSec: number } | null>(null);
+  const [summaryCatalog, setSummaryCatalog] = useState<SpeechCatalog | null>(null);
   const [summaryMsg, setSummaryMsg] = useState("");
   const [backendOptions, setBackendOptions] = useState<{ id: string; label: string }[]>([]);
   // 登录态：后端面板的 gateway 重启按钮用它决定能不能点（重启接口要求登录）。
@@ -424,6 +432,10 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
       if (typeof data.agent?.showSilentBackground === "boolean") setShowSilentBg(data.agent.showSilentBackground);
       if (data.observer) setObserver(data.observer);
       if (data.summary) setSummary(data.summary);
+      void fetch("/api/speech-summary/catalog", { credentials: "same-origin" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((c) => { if (c && Array.isArray(c.providers)) setSummaryCatalog(c as SpeechCatalog); })
+        .catch(() => { /* the picker still accepts a typed provider/model */ });
       const be = await fetch("/api/backends", { credentials: "same-origin" })
         .then((r) => (r.ok ? r.json() : []))
         .catch(() => []);
@@ -580,12 +592,13 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
 
   /** 语音总结 saves on its own, same rule as 观察智能体: one number or one sentence at a time, and the
    *  next long press already uses it (the server reads the section per request). */
-  const saveSummary = async (patch: Partial<{ enabled: boolean; prompt: string; maxChars: number; followSession: boolean; model: string; timeoutSec: number }>): Promise<void> => {
+  const saveSummary = async (patch: Partial<{ enabled: boolean; prompt: string; maxChars: number; followSession: boolean; provider: string; model: string; timeoutSec: number }>): Promise<void> => {
     const next = {
       enabled: summary?.enabled ?? true,
       prompt: summary?.prompt ?? "",
       maxChars: summary?.maxChars ?? 120,
       followSession: summary?.followSession ?? true,
+      provider: summary?.provider ?? "",
       model: summary?.model ?? "",
       timeoutSec: summary?.timeoutSec ?? 20,
       ...patch,
@@ -956,6 +969,11 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
     onScroll();
     return () => body.removeEventListener("scroll", onScroll);
   }, [navCat]);
+
+  const summaryFixed = !(summary?.followSession ?? true);
+  const summaryProvider = summary?.provider ?? "";
+  const summaryProviderRow = summaryCatalog?.providers.find((p) => p.id === summaryProvider);
+  const summaryModelHints = summaryProviderRow?.models ?? [];
 
   return (
     <div className="main">
@@ -2020,26 +2038,121 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
             </div>
           </div>
           <div className="set-row">
-            <label>用会话自己的模型</label>
-            <div className="set-pair">
-              <input
-                type="checkbox"
-                checked={summary?.followSession ?? true}
-                onChange={(e) => void saveSummary({ followSession: e.target.checked })}
-              />
-              <span className="set-hint">
-                {summary?.followSession ?? true
-                  ? "已开启：跟这个会话当前选的 provider 和模型走 —— 你在用 DeepSeek，这笔就记在 DeepSeek 上"
-                  : "已关闭：改用下面那个模型，走「语音」里配的 DashScope 端点"}
-              </span>
+            <label>总结用什么模型</label>
+            <div className="set-pair" style={{ display: "flex", flexWrap: "wrap", gap: "6px 18px" }}>
+              <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                <input
+                  type="radio"
+                  name="summary-route"
+                  checked={!summaryFixed}
+                  onChange={() => void saveSummary({ followSession: true })}
+                />
+                <span>跟随会话模型</span>
+              </label>
+              <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                <input
+                  type="radio"
+                  name="summary-route"
+                  data-testid="summary-fixed-mode"
+                  checked={summaryFixed}
+                  onChange={() => {
+                    const provider = summary?.provider || summaryCatalog?.defaultProvider || "";
+                    const chosen = summaryCatalog?.providers.find((p) => p.id === provider);
+                    const keepModel = summary?.provider && summary?.model ? summary.model : "";
+                    const model = keepModel || chosen?.defaultModel || chosen?.models[0] || summary?.model || "";
+                    void saveSummary({ followSession: false, provider, model });
+                  }}
+                />
+                <span>固定 Provider 和模型</span>
+              </label>
             </div>
           </div>
+          {summaryFixed ? (
+            <>
+              <div className="set-row">
+                <label>Provider</label>
+                <div className="set-pair">
+                  <select
+                    className="set-select"
+                    data-testid="summary-provider"
+                    value={summaryProvider}
+                    onChange={(e) => {
+                      const id = e.target.value;
+                      const chosen = summaryCatalog?.providers.find((p) => p.id === id);
+                      const nextModel = id
+                        ? (chosen?.defaultModel || chosen?.models[0] || summary?.model || "")
+                        : (summary?.model ?? "");
+                      void saveSummary({ provider: id, model: nextModel });
+                    }}
+                  >
+                    <option value="">语音端点（旧方式：{view?.summaryModelDefault ?? "qwen-flash"}）</option>
+                    {(summaryCatalog?.providers ?? [])
+                      .filter((p) => p.available || p.id === summaryProvider)
+                      .map((p) => (
+                        <option key={p.id} value={p.id} disabled={!p.available}>
+                          {p.id}{p.available ? "" : "（当前不可用）"}
+                        </option>
+                      ))}
+                    {summaryProvider && !(summaryCatalog?.providers ?? []).some((p) => p.id === summaryProvider) ? (
+                      <option value={summaryProvider}>{summaryProvider}（当前）</option>
+                    ) : null}
+                  </select>
+                  <span className="set-hint">
+                    {summaryProviderRow
+                      ? summaryProviderRow.available
+                        ? `走 ${summaryProviderRow.id} 的端点（${summaryProviderRow.source || "已解析"}），不跟着会话模型变。`
+                        : `当前不可用：${summaryProviderRow.why}`
+                      : summaryProvider
+                        ? (summaryCatalog ? "这个 provider 不在当前 Hermes home 的可选列表里 —— 请先在 Hermes 配好端点/key，或换一个。" : "正在读取本机 provider…")
+                        : `未选 Provider 时仍走「语音」里的 DashScope 端点（默认 ${view?.summaryModelDefault ?? "qwen-flash"}）——只适合允许调用 chat 的端点。`}
+                  </span>
+                </div>
+              </div>
+              <div className="set-row">
+                <label>模型</label>
+                <div className="set-pair">
+                  <input
+                    className="set-input"
+                    type="text"
+                    data-testid="summary-model"
+                    list="summary-model-hints"
+                    placeholder={summaryProviderRow?.defaultModel ? `${summaryProviderRow.defaultModel}（默认）` : "模型 id"}
+                    value={summary?.model ?? ""}
+                    onChange={(e) => setSummary((v) => (v ? { ...v, model: e.target.value } : v))}
+                    onBlur={(e) => void saveSummary({ model: e.target.value })}
+                  />
+                  <datalist id="summary-model-hints">
+                    {[...new Set([
+                      ...(summaryProviderRow?.defaultModel ? [summaryProviderRow.defaultModel] : []),
+                      ...summaryModelHints,
+                      ...(summary?.model ? [summary.model] : []),
+                    ])].map((m) => <option key={m} value={m} />)}
+                  </datalist>
+                  <span className="set-hint">
+                    {summaryProvider
+                      ? (summaryProviderRow?.available
+                          ? (summaryModelHints.length
+                              ? "从候选里选，或直接手输模型 id —— 会按上面这个 provider 解析端点与 key。"
+                              : "手输模型 id；这个 provider 的 config 没列出候选模型。")
+                          : "先选一个可用的 Provider。")
+                      : `这是旧语音端点上的模型；选了固定 Provider 后，这里填那个 provider 的模型 id。`}
+                  </span>
+                </div>
+              </div>
+            </>
+          ) : null}
           <p className="set-hint">
-            端点与 key <b>不在这里配第二份</b>：驾驶舱读 agent 自己的家 —— <code>config.yaml</code> 里的
+            {summaryFixed
+              ? (summaryProvider
+                  ? `固定模型：所有会话都用 ${summaryProvider}${summary?.model ? ` / ${summary.model}` : ""} 总结 —— Codex 之类没有 OpenAI 兼容端点的会话也不会再报错。`
+                  : "固定模型但 Provider 留空：仍走「语音」里的 DashScope 端点。Codex 会话报错时请在这里选一个有端点的 Provider 和模型。")
+              : "跟随会话模型：跟这个会话当前选的 provider 和模型走 —— 你在用 DeepSeek，这笔就记在 DeepSeek 上。Codex 会话没有 OpenAI 兼容端点时会报错，可在上面切到「固定 Provider 和模型」。"}
+          </p>
+          <p className="set-hint">
+            端点与 key <b>不在这里配第二份</b>：驾驶舱读 Hermes 自己的家 —— <code>config.yaml</code> 里的
             <code>providers.&lt;id&gt;</code>（本机的 <code>lab</code> 就是），或那几家的 key
-            （<code>~/.hermes/.env</code> 的 <code>DEEPSEEK_API_KEY</code>、<code>OPENROUTER_API_KEY</code> 等）。
-            只认 OpenAI 兼容的 <code>/v1/chat/completions</code>；Anthropic Messages / Bedrock / Vertex 这类形状解析不出来，
-            会退到下面那个模型，并在播报稿那一行写明「语音端点」。
+            （<code>~/.hermes/.env</code> 的 <code>DEEPSEEK_API_KEY</code>、<code>TOKENHUB_API_KEY</code> 等）。
+            只认 OpenAI 兼容的 <code>/v1/chat/completions</code>；解析不出来会<b>明说原因</b>，不会悄悄改走语音端点。
           </p>
           <div className="set-row">
             <label>字数上限</label>
@@ -2057,22 +2170,7 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
               <span className="set-hint">中文大约每字 0.2–0.3 秒（120 字 ≈ 25–35 秒）。它同时也是「短于此就念原文」的阈值。</span>
             </div>
           </div>
-          <div className="set-row">
-            <label>备用模型（语音端点）</label>
-            <div className="set-pair">
-              <input
-                className="set-input"
-                type="text"
-                placeholder={`${view?.summaryModelDefault ?? "qwen-flash"}（默认）`}
-                value={summary?.model ?? ""}
-                onChange={(e) => setSummary((v) => (v ? { ...v, model: e.target.value } : v))}
-                onBlur={(e) => void saveSummary({ model: e.target.value })}
-              />
-              <span className="set-hint">
-                只在上面关掉、或会话那个 provider 解析不出来时用。<code>{view?.summaryModelDefault ?? "qwen-flash"}</code> 是默认。
-              </span>
-            </div>
-          </div>
+
           <div className="set-row">
             <label>超时（秒）</label>
             <div className="set-pair">

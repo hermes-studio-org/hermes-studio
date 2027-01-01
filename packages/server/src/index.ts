@@ -13,7 +13,7 @@ import fs from "node:fs";
 import { WebSocketServer, WebSocket } from "ws";
 import { Store, textOf } from "./store/store.js";
 import { createLiveGrant, historyBriefOf, LiveError } from "./realtime.js";
-import { routeForModel, type SpeechRoute } from "./speech/route.js";
+import { routeForModel, routeForProviderModel, speechCatalog, type SpeechRoute } from "./speech/route.js";
 import { createGatewayController } from "./gateway.js";
 import { createAccountUsageService, ACCOUNT_USAGE_PROVIDERS, type AccountUsageTarget } from "./account-usage.js";
 import { readIncidents, readJobs, readRuns, isCronVerb, runCronVerb, type CronTarget } from "./cron/jobs.js";
@@ -3593,6 +3593,11 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
     if (url.pathname === "/api/settings" && req.method === "GET") {
       return send(res, 200, publicSettings());
     }
+    // The fixed-model picker's feed (Settings → 语音总结): providers this Hermes home can actually
+    // route through the same resolver the summary call uses, plus declared/known model hints.
+    if (url.pathname === "/api/speech-summary/catalog" && req.method === "GET") {
+      return send(res, 200, speechCatalog(HERMES_DEFAULT_HOME));
+    }
     if (url.pathname === "/api/settings" && (req.method === "PUT" || req.method === "POST")) {
       const body = await readJson(req);
       try {
@@ -4334,6 +4339,15 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
         // operator actually saw on screen.
         const cfg = summarySettings();
         if (!cfg.enabled) return send(res, 409, { error: "语音总结已关闭（设置 → 语音总结）", code: "disabled" });
+
+        /** Resolve a fixed provider+model pick (Settings → 语音总结) against the same home the
+         *  session's own route reads. The endpoint and key are never stored in Studio settings. */
+        const fixedRoute = (): { route: SpeechRoute | null; why: string } => {
+          const row = store.getSession(id);
+          const be = row ? store.listBackends().find((b) => b.id === row.backend) : undefined;
+          const home = (be ? planFor(be).home : null) ?? HERMES_DEFAULT_HOME;
+          return routeForProviderModel(cfg.provider, cfg.model, home);
+        };
         const body = await readJson(req);
         const key = String(body.key ?? "").trim();
         if (!key) return send(res, 400, { error: "key is required" });
@@ -4376,21 +4390,40 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
           });
         }
         try {
-          // The operator's rule: bill this to the model he is already talking to. When
-          // `followSession` is on there is exactly ONE target — that model — and a route that does
-          // not resolve is an ERROR, not a cue to quietly bill another vendor (issue #85). The old
-          // fallback assumed the voice key could call any chat model; on a deployment whose voice
-          // endpoint only allows speech models it turned every summary into a 403 wearing a 502's
-          // clothes. The voice endpoint serves 「说」 and 「听」 (TTS/ASR); summarizing is neither.
-          const own = cfg.followSession ? sessionRoute() : { route: null, why: "" };
-          if (cfg.followSession && !own.route) {
-            return send(res, 409, {
-              error: `这条会话的模型没法用来总结：${own.why}`,
-              code: "no_route",
-              why: own.why,
-              // what the operator can do about it, next to the reason it happened
-              hint: "把会话换到有端点的模型，或在 设置 → 语音总结 关掉「跟随会话模型」改用语音端点",
-            });
+          // `followSession` = exactly ONE target: the session's model, and a route that does not
+          // resolve is an ERROR, not a cue to quietly bill another vendor (issue #85). With
+          // `followSession` off and a fixed provider chosen, the same rule applies to that provider
+          // + model pair. The legacy voice endpoint is only used when no provider is selected; the
+          // voice surface serves 「说」 and 「听」 (TTS/ASR), and many deployments (e.g. Bailian
+          // voice-only keys) forbid calling chat models there.
+          let own: { route: SpeechRoute | null; why: string };
+          let route: "session" | "fixed" | "voice";
+          if (cfg.followSession) {
+            own = sessionRoute();
+            route = "session";
+            if (!own.route) {
+              return send(res, 409, {
+                error: `这条会话的模型没法用来总结：${own.why}`,
+                code: "no_route",
+                why: own.why,
+                // what the operator can do about it, next to the reason it happened
+                hint: "把会话换到有端点的模型，或在 设置 → 语音总结 选择「固定 Provider 和模型」",
+              });
+            }
+          } else if (cfg.provider.trim()) {
+            own = fixedRoute();
+            route = "fixed";
+            if (!own.route) {
+              return send(res, 409, {
+                error: `固定的语音总结模型没法用：${own.why}`,
+                code: "no_route",
+                why: own.why,
+                hint: "到 设置 → 语音总结 换一个有端点的 Provider/模型，或改回「跟随会话模型」",
+              });
+            }
+          } else {
+            own = { route: null, why: "" };
+            route = "voice";
           }
           const model = own.route?.model || cfg.model || SUMMARY_MODEL_DEFAULT;
           const r = await summarizeForSpeech({
@@ -4422,9 +4455,9 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
             ms: r.ms, model,
             // which account this call was billed to — the note prints it, and a fallback that
             // silently used the OTHER provider would be a lie about the cost
-            route: own.route ? "session" : "voice",
+            route,
             provider: own.route?.provider ?? "dashscope",
-            routeNote: own.route ? own.route.source : own.why,
+            routeNote: own.route ? own.route.source : (cfg.followSession ? own.why : "语音端点（设置 → 语音）"),
           });
         } catch (e) {
           // 409 = nothing is configured, 504 = we gave up waiting, 502 = the endpoint said no.

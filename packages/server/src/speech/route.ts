@@ -52,6 +52,11 @@ const BUILTIN: Record<string, { baseUrl: string; keys: string[]; baseEnv?: strin
   nvidia: { baseUrl: "https://integrate.api.nvidia.com/v1", keys: ["NVIDIA_API_KEY"], baseEnv: "NVIDIA_BASE_URL" },
   huggingface: { baseUrl: "https://router.huggingface.co/v1", keys: ["HF_TOKEN"], baseEnv: "HF_BASE_URL" },
   groq: { baseUrl: "https://api.groq.com/openai/v1", keys: ["GROQ_API_KEY"], baseEnv: "GROQ_BASE_URL" },
+  "tencent-tokenhub": {
+    baseUrl: "https://tokenhub.tencentmaas.com/v1",
+    keys: ["TOKENHUB_API_KEY"],
+    baseEnv: "TOKENHUB_BASE_URL",
+  },
 };
 
 /**
@@ -355,4 +360,187 @@ export function routeForModel(modelId: string | null | undefined, home: string |
     route: { provider, model: aliasModel || model, baseUrl, apiKey: env(keyName), source: `${keyName}（${from}）` },
     why: "",
   };
+}
+
+export interface SpeechProviderOption {
+  id: string;
+  available: boolean;
+  why: string;
+  models: string[];
+  defaultModel: string;
+  source: string;
+}
+
+export interface SpeechCatalog {
+  defaultProvider: string;
+  defaultModel: string;
+  providers: SpeechProviderOption[];
+}
+
+/** Resolve a fixed "provider + model" choice from Settings → 语音总结. A declared endpoint (either
+ *  config.yaml generation) is addressed through its `custom:<name>:<model>` id so its endpoint and
+ *  key win over a same-named builtin; builtin vendors use the plain `<provider>:<model>` id. */
+export function routeForProviderModel(
+  providerRaw: string | null | undefined,
+  modelRaw: string | null | undefined,
+  home: string | null,
+): { route: SpeechRoute | null; why: string } {
+  const provider = String(providerRaw ?? "").trim().toLowerCase();
+  const model = String(modelRaw ?? "").trim();
+  if (!provider) return { route: null, why: "还没有选择固定的 provider" };
+  if (!model) return { route: null, why: `固定的 provider「${provider}」还没有选择模型` };
+  const cfg = readConfig(home);
+  const envFile = home ? readEnvFile(path.join(home, ".env")) : {};
+  const env = (name: string): string => String(process.env[name] ?? envFile[name] ?? "").trim();
+  const declared = customEndpoint(cfg, provider, env);
+  if (declared) {
+    const resolved = routeForModel(`custom:${provider}:${model}`, home);
+    if (!resolved.route && "why" in declared) {
+      return { route: null, why: `固定的 provider「${provider}」：${declared.why}` };
+    }
+    return resolved;
+  }
+  return routeForModel(`${provider}:${model}`, home);
+}
+
+function modelHintsFor(cfg: Record<string, unknown>, provider: string): { models: string[]; defaultModel: string } {
+  const models = new Set<string>();
+  const add = (raw: unknown): string => {
+    let text = asString(raw);
+    if (text.toLowerCase().startsWith(`${provider}:`)) text = text.slice(provider.length + 1).trim();
+    if (text) models.add(text);
+    return text;
+  };
+  const addModelsField = (entry: unknown): void => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return;
+    const e = entry as Record<string, unknown>;
+    add(e.model);
+    add(e.default_model);
+    const raw = e.models;
+    if (Array.isArray(raw)) {
+      for (const item of raw) {
+        if (typeof item === "string") add(item);
+        else if (item && typeof item === "object") {
+          const row = item as Record<string, unknown>;
+          add(row.id ?? row.model ?? row.name);
+        }
+      }
+    } else if (raw && typeof raw === "object") {
+      for (const key of Object.keys(raw as Record<string, unknown>)) add(key);
+    }
+  };
+  let defaultModel = "";
+
+  const providers = cfg.providers && typeof cfg.providers === "object" ? (cfg.providers as Record<string, unknown>) : {};
+  if (providers[provider] && typeof providers[provider] === "object") addModelsField(providers[provider]);
+  const legacy = Array.isArray(cfg.custom_providers) ? cfg.custom_providers : [];
+  for (const raw of legacy) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const row = raw as Record<string, unknown>;
+    const name = (asString(row.name) || asString(row.provider_key)).toLowerCase();
+    if (name === provider) addModelsField(row);
+  }
+
+  const overrides = cfg.model_overrides && typeof cfg.model_overrides === "object"
+    ? (cfg.model_overrides as Record<string, unknown>) : {};
+  for (const [rawKey, value] of Object.entries(overrides)) {
+    const key = rawKey.startsWith("custom:") ? rawKey.slice(7) : rawKey;
+    const lower = key.toLowerCase();
+    if (lower === provider) {
+      if (value && typeof value === "object" && !Array.isArray(value)) {
+        for (const model of Object.keys(value as Record<string, unknown>)) add(model);
+      }
+    } else if (lower.startsWith(`${provider}:`)) {
+      add(key.slice(provider.length + 1));
+    }
+  }
+
+  const aliases = cfg.model_aliases && typeof cfg.model_aliases === "object"
+    ? (cfg.model_aliases as Record<string, unknown>) : {};
+  for (const raw of Object.values(aliases)) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const row = raw as Record<string, unknown>;
+    if (asString(row.provider).toLowerCase() === provider) add(row.model);
+  }
+
+  const cfgModel = cfg.model && typeof cfg.model === "object" ? (cfg.model as Record<string, unknown>) : {};
+  if (asString(cfgModel.provider).toLowerCase() === provider) {
+    const m = add(cfgModel.default) || add(cfgModel.model);
+    if (!defaultModel && m) defaultModel = m;
+  }
+  const declaredModels = providers[provider] && typeof providers[provider] === "object"
+    ? (providers[provider] as Record<string, unknown>) : null;
+  if (!defaultModel && declaredModels) defaultModel = asString(declaredModels.model) || asString(declaredModels.default_model);
+  const list = [...models];
+  if (!defaultModel) defaultModel = list[0] ?? "";
+  return { models: list, defaultModel };
+}
+
+/** The picker feed for Settings → 语音总结 (固定 Provider 和模型): providers this home can actually
+ *  route right now, plus their declared/known model hints. Availability is decided by the same
+ *  resolver the summary call uses — never by a second, friendlier-looking table. */
+export function speechCatalog(home: string | null): SpeechCatalog {
+  const cfg = readConfig(home);
+  const envFile = home ? readEnvFile(path.join(home, ".env")) : {};
+  const env = (name: string): string => String(process.env[name] ?? envFile[name] ?? "").trim();
+  const ids = new Set<string>();
+  const addId = (raw: unknown): void => {
+    const id = asString(raw).toLowerCase().replace(/^custom:/, "");
+    if (id) ids.add(id);
+  };
+  const providers = cfg.providers && typeof cfg.providers === "object" ? (cfg.providers as Record<string, unknown>) : {};
+  for (const key of Object.keys(providers)) addId(key);
+  if (Array.isArray(cfg.custom_providers)) {
+    for (const raw of cfg.custom_providers) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+      const row = raw as Record<string, unknown>;
+      addId(asString(row.name) || asString(row.provider_key));
+    }
+  }
+  for (const key of Object.keys(BUILTIN)) addId(key);
+  const overrides = cfg.model_overrides && typeof cfg.model_overrides === "object"
+    ? (cfg.model_overrides as Record<string, unknown>) : {};
+  for (const rawKey of Object.keys(overrides)) {
+    const key = rawKey.startsWith("custom:") ? rawKey.slice(7) : rawKey;
+    if (key === "custom") continue; // the generic `custom` namespace is not a provider
+    const colon = key.indexOf(":");
+    addId(colon > 0 ? key.slice(0, colon) : key);
+  }
+  const aliases = cfg.model_aliases && typeof cfg.model_aliases === "object"
+    ? (cfg.model_aliases as Record<string, unknown>) : {};
+  for (const raw of Object.values(aliases)) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    addId(asString((raw as Record<string, unknown>).provider));
+  }
+  const cfgModel = cfg.model && typeof cfg.model === "object" ? (cfg.model as Record<string, unknown>) : {};
+  addId(asString(cfgModel.provider));
+
+  const options: SpeechProviderOption[] = [];
+  for (const id of ids) {
+    const hints = modelHintsFor(cfg, id);
+    const probe = hints.defaultModel || hints.models[0] || "probe";
+    const resolved = routeForProviderModel(id, probe, home);
+    options.push({
+      id,
+      available: !!resolved.route,
+      why: resolved.why,
+      models: hints.models,
+      defaultModel: hints.defaultModel,
+      source: resolved.route?.source ?? "",
+    });
+  }
+  const preferred = asString(cfgModel.provider).toLowerCase();
+  const preferredModel = asString(cfgModel.default) || asString(cfgModel.model);
+  options.sort((a, b) => {
+    if (a.id === preferred && b.id !== preferred) return -1;
+    if (b.id === preferred && a.id !== preferred) return 1;
+    if (a.available !== b.available) return a.available ? -1 : 1;
+    return a.id.localeCompare(b.id);
+  });
+  let defaultOption = options.find((p) => p.id === preferred && p.available) ?? options.find((p) => p.available);
+  if (!defaultOption) {
+    defaultOption = { id: "", available: false, why: "", models: [], defaultModel: "", source: "" };
+  }
+  const defaultModel = preferredModel && defaultOption.id === preferred ? preferredModel : defaultOption.defaultModel;
+  return { defaultProvider: defaultOption.id, defaultModel, providers: options };
 }

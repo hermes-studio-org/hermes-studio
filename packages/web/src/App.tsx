@@ -5038,11 +5038,11 @@ function SummaryNote({ mkey }: { mkey: string }): JSX.Element | null {
   const [open, setOpen] = useState(false);
   const sum = getLatestSummary(mkey);
   if (!sum) return null;
-  // Which account paid for this one: the session's own provider (the default) or the voice
-  // endpoint it fell back to. Same line as the model name — one glance answers "whose tokens".
-  const billed = sum.route === "session"
-    ? `${sum.provider ?? ""}${sum.provider ? " · " : ""}${sum.model ?? ""}`
-    : sum.model ? `语音端点 · ${sum.model}` : "";
+  // Which account paid for this one: the session's own provider, a fixed provider, or the legacy
+  // voice endpoint. Same line as the model name — one glance answers "whose tokens".
+  const billed = sum.route === "voice"
+    ? (sum.model ? `语音端点 · ${sum.model}` : "")
+    : `${sum.provider ?? ""}${sum.provider ? " · " : ""}${sum.model ?? ""}`;
   // The bucket is part of the record: 「约 150 字」 is why this paragraph is longer than the last one.
   const bucket = sum.mode === "full" ? " · 全文版" : sum.maxChars ? ` · 按 ${sum.maxChars} 字压` : "";
   const meta = sum.via === "verbatim"

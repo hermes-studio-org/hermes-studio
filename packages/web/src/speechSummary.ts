@@ -24,10 +24,10 @@ export interface SpeechSummary {
   ms: number;
   /** the model name that answered, when one did */
   model?: string;
-  /** Which account it was billed to: the session's own provider, or the voice endpoint as fallback.
-   *  The note prints this — a summary that silently cost money on the OTHER vendor would be a lie
-   *  about where the tokens went. */
-  route?: "session" | "voice";
+  /** Which account it was billed to: the session's own provider, a fixed provider, or the legacy
+   *  voice endpoint. The note prints this — a summary that silently cost money on the OTHER vendor
+   *  would be a lie about where the tokens went. */
+  route?: "session" | "fixed" | "voice";
   provider?: string;
   /** where the endpoint came from (config.yaml / an env var), or why the fallback happened */
   routeNote?: string;
@@ -139,7 +139,7 @@ export async function summarizeMessage(sid: string, key: string, maxChars?: numb
               // #85: the vendor answered, and its answer is about THIS model/keys — not about the
               // voice service being down. Say what the code actually forbids.
               : data.upstream_status === 403 || data.upstream_status === 401
-                ? "这个端点不允许用该模型（或凭证无效）—— 换一个该 key 能调的模型，或在 设置 → 语音总结 关掉「跟随会话模型」"
+                ? "这个端点不允许用该模型（或凭证无效）—— 换一个该 key 能调的模型，或在 设置 → 语音总结 改成「固定 Provider 和模型」"
                 : data.upstream_status === 429
                   ? "被限流了，等一会儿再试"
                   : undefined;
@@ -151,7 +151,7 @@ export async function summarizeMessage(sid: string, key: string, maxChars?: numb
     chars: Number(data.chars ?? String(data.text ?? "").length),
     ms: Number(data.ms ?? 0),
     model: data.model,
-    route: data.route === "session" ? "session" : data.route === "voice" ? "voice" : undefined,
+    route: data.route === "session" ? "session" : data.route === "fixed" ? "fixed" : data.route === "voice" ? "voice" : undefined,
     provider: data.provider,
     routeNote: data.routeNote,
     truncated: data.truncated === true,
