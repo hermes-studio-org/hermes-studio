@@ -63,7 +63,7 @@ import {
 import * as auth from "./auth.js";
 import { NotifyCenter } from "./notify/center.js";
 import type {
-  BackendId, ClientCommand, PermissionDecision, PromptAttachment, ProactivitySettings, ServerEvent, SessionInfo, TopologyEdge, TopologyNode, TopologyView,
+  BackendId, ClientCommand, PermissionDecision, PromptAttachment, ProactivitySettings, QuestionDecision, ServerEvent, SessionInfo, TopologyEdge, TopologyNode, TopologyView,
   WorkflowChatMessage, WorkflowDefView, WorkflowInstanceView, NodeRunStatus, InstanceStatus, JudgeVerdict,
 } from "../../shared/src/index.js";
 import {
@@ -478,6 +478,7 @@ const sessionsEvent = (): ServerEvent => ({
   cold: wireSessions(mgr.scopeCold()),
   archived: wireSessions(mgr.archived()),
   pending: mgr.pendingPermissions(),
+  questions: mgr.pendingQuestions(),
   // Background snapshots (issue #22) ride this frame for the same reason pending approvals do: they are
   // STATE, and a page that connects or refreshes after the agent last spoke still has to be current.
   background: mgr.backgroundSnapshots(),
@@ -2884,7 +2885,7 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
       // `pending` rides along because it is STATE, not an event: a page that loads or refreshes
       // after the request was raised never saw the event, and would otherwise show nothing.
       const cold = mgr.scopeCold(); // #121: the rail gets every cold row its 展开其余 count names
-      return send(res, 200, { live: mgr.list(), cold: wireSessions(cold), archived: wireSessions(mgr.archived()), pending: mgr.pendingPermissions() });
+      return send(res, 200, { live: mgr.list(), cold: wireSessions(cold), archived: wireSessions(mgr.archived()), pending: mgr.pendingPermissions(), questions: mgr.pendingQuestions() });
     }
     // ---- Agent工作流 2.0：面板自取数据，与会话列表脱钩 ----
     if (url.pathname === "/api/workflow/defs" && req.method === "GET") {
@@ -4544,6 +4545,35 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
         if (!ok) return send(res, 404, { error: `no pending permission: ${requestId}` });
         return send(res, 200, { ok: true });
       }
+      if (sub === "/question" && req.method === "POST") {
+        const body = await readJson(req);
+        const requestId = String(body.requestId ?? "");
+        if (!requestId) return send(res, 400, { error: "requestId required" });
+        const decision = (body.decision as QuestionDecision | undefined) ?? { action: "decline" };
+        if (!mgr.respondQuestion(id, requestId, decision)) {
+          return send(res, 404, { error: `no pending question: ${requestId}`, code: "question_expired" });
+        }
+        return send(res, 200, { ok: true });
+      }
+      if (sub === "/side") {
+        if (req.method === "GET") return send(res, 200, { items: mgr.btwThread(id) });
+        if (req.method === "DELETE") return send(res, 200, { items: mgr.clearBtwThread(id) });
+        if (req.method === "POST") {
+          const body = await readJson(req);
+          const question = String(body.question ?? "");
+          if (!question.trim()) return send(res, 400, { error: "question required" });
+          try {
+            const items = await mgr.btwAsk(id, question);
+            return send(res, 200, { items });
+          } catch (e) {
+            const msg = describeAcpError(e);
+            if (/not running|resume it first/.test(msg)) return send(res, 409, { error: msg, code: "not_running" });
+            if (/does not support/.test(msg)) return send(res, 409, { error: msg, code: "unsupported" });
+            if (/还在回答中/.test(msg)) return send(res, 409, { error: msg, code: "busy" });
+            return send(res, 400, { error: msg });
+          }
+        }
+      }
     }
     if (url.pathname === "/api/brand" && req.method === "GET") {
       // Public on purpose (like /healthz and /api/version): display metadata only — the login
@@ -4813,6 +4843,11 @@ wss.on("connection", (ws) => {
           // The answer reached nobody: the request is gone (our own timeout, or the agent gave
           // up first). Tell the page, so the click has a visible outcome either way.
           if (!applied) sendEvt({ t: "permission-expired", requestId: cmd.requestId, sessionId: cmd.sessionId });
+          break;
+        }
+        case "respond-question": {
+          const applied = mgr.respondQuestion(cmd.sessionId, cmd.requestId, cmd.decision);
+          if (!applied) sendEvt({ t: "question-expired", requestId: cmd.requestId, sessionId: cmd.sessionId });
           break;
         }
         /** ---- Agent工作流 2.0 ---- */

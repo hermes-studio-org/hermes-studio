@@ -12,6 +12,8 @@ import type {
   PermissionRequestView,
   PlanSnapshot,
   PromptAttachment,
+  QuestionDecision,
+  QuestionRequestView,
   ServerEvent,
   SessionGoal,
   GoalControlAction,
@@ -124,6 +126,12 @@ export type MsgView =
       key: string; kind: "approval"; requestId: string; title: string; kind2: string;
       path: string | null; diff: PermissionRequestView["diff"];
       options: PermissionRequestView["options"]; decision: PermissionDecision | null; at?: number;
+    }
+  /** 交互式问题卡片（`messages.kind = "question"`）：clarify 的结构化问题。和审批行一样先落库、
+   *  有请求 id，答完把决定写回同一行；是否仍在等由 `v.qs` 说了算。 */
+  | {
+      key: string; kind: "question"; requestId: string; question: string; choices: string[];
+      multiSelect: boolean; decision: QuestionDecision | null; at?: number;
     }
   /** 「这个仓库有 N 个项目 skill 没启用」的一张卡（`messages.kind = "project-skills"`）。
    *  `state` 是那次决定：ask（还没答）/ trusted / ignore。 */
@@ -313,6 +321,8 @@ export interface SessionView {
   info: SessionInfo;
   msgs: MsgView[];
   perms: PermissionRequestView[];
+  /** Structured clarify questions waiting on this session. */
+  qs: QuestionRequestView[];
   busy: boolean;
   /** When the CURRENT turn began, in the operator's terms: the moment his message went out
    *  (`turn-start`), not the first token that came back. The tail line counts from here, so the
@@ -964,6 +974,20 @@ export class Cockpit {
     for (const id of [...this.#permAnswers.keys()]) if (!live.has(id)) this.#permAnswers.delete(id);
   }
 
+  /** Stamp the decision onto the durable question row as soon as the answer is acknowledged.
+   *  The server's updated `message` frame carries the same decision; doing it here too avoids a
+   *  one-frame flash of "已失效" between `question-resolved` and that frame. */
+  #stampQuestionDecision(requestId: string, decision: QuestionDecision): void {
+    for (const v of this.byId.values()) {
+      for (let i = 0; i < v.msgs.length; i++) {
+        const m = v.msgs[i];
+        if (m.kind === "question" && m.requestId === requestId && !m.decision) {
+          v.msgs[i] = { ...m, decision };
+        }
+      }
+    }
+  }
+
   #build(): StoreSnapshot {
     return {
       sessions: this.sessions,
@@ -1273,7 +1297,7 @@ export class Cockpit {
       this.#setNet(false, "连接已断开 — 消息已排队，重连后自动发送");
       return false;
     }
-    if (cmd.t === "respond-permission") {
+    if (cmd.t === "respond-permission" || cmd.t === "respond-question") {
       this.#outbox.push(cmd);
       if (this.#outbox.length > 20) this.#outbox.shift();
       this.#setNet(false, "连接已断开 — 指令已排队，重连后自动发送");
@@ -2487,7 +2511,7 @@ export class Cockpit {
   #blankView(id: string): SessionView {
     return {
       info: this.sessions.find((s) => s.id === id) ?? ({ id } as never),
-      msgs: [], notes: [], perms: [], busy: false, busySince: null, loaded: false, hasOlder: false, loadingOlder: false,
+      msgs: [], notes: [], perms: [], qs: [], busy: false, busySince: null, loaded: false, hasOlder: false, loadingOlder: false,
       minSeq: null, lastAt: Date.now(), rev: 0, seen: new Set(), blocks: new Map(),
       plan: null, turn: 0, turnStart: 0,
       goal: null,
@@ -2654,6 +2678,16 @@ export class Cockpit {
           for (const [sid, list] of bySession) this.#view(sid).perms = list;
           for (const v of this.byId.values()) if (!bySession.has(v.info.id)) v.perms = [];
           this.#syncPermAnswers();
+        }
+        if (e.questions) {
+          const bySession = new Map<string, QuestionRequestView[]>();
+          for (const q of e.questions) {
+            const list = bySession.get(q.sessionId);
+            if (list) list.push(q);
+            else bySession.set(q.sessionId, [q]);
+          }
+          for (const [sid, list] of bySession) this.#view(sid).qs = list;
+          for (const v of this.byId.values()) if (!bySession.has(v.info.id)) v.qs = [];
         }
         // prune views whose session vanished server-side (restart / close elsewhere)
         for (const id of [...this.byId.keys()]) if (!live.has(id)) this.byId.delete(id);
@@ -2962,6 +2996,23 @@ export class Cockpit {
       case "permission":
         this.#view(e.request.sessionId).perms.push(e.request);
         break;
+      case "question":
+        if (!this.#view(e.request.sessionId).qs.some((q) => q.requestId === e.request.requestId)) {
+          this.#view(e.request.sessionId).qs.push(e.request);
+        }
+        break;
+      case "question-resolved":
+        this.#stampQuestionDecision(e.requestId, e.decision);
+        for (const v of this.byId.values()) v.qs = v.qs.filter((q) => q.requestId !== e.requestId);
+        break;
+      case "question-expired":
+        for (const v of this.byId.values()) v.qs = v.qs.filter((q) => q.requestId !== e.requestId);
+        this.#view(e.sessionId).msgs.push({
+          key: `q-exp-${e.requestId}`,
+          kind: "meta",
+          text: "这道选择题已经过期：agent 等不到答复，先按跳过处理了。",
+        });
+        break;
       case "permission-resolved":
         for (const v of this.byId.values()) v.perms = v.perms.filter((p) => p.requestId !== e.requestId);
         this.#syncPermAnswers();
@@ -3130,7 +3181,7 @@ export class Cockpit {
     // `approval` / `project-skills` are rows that CHANGE IN PLACE (the decision lands on the row that
     // already asked), so they must re-apply on every delivery — same reason as `note` and `tool`.
     const upsertRow = reapply || m.kind === "tool" || m.kind === "meta" || m.kind === "note"
-      || m.kind === "approval" || m.kind === "project-skills" || m.seq <= 0 || grew;
+      || m.kind === "approval" || m.kind === "question" || m.kind === "project-skills" || m.seq <= 0 || grew;
     if (!upsertRow) {
       if (v.seen.has(m.seq)) return;
       v.seen.add(m.seq);
@@ -3261,6 +3312,27 @@ export class Cockpit {
         };
         const at0 = index.get(key);
         if (at0 !== undefined && list[at0]?.kind === "approval") list[at0] = row;
+        else {
+          list.push(row);
+          index.set(key, list.length - 1);
+        }
+        break;
+      }
+      case "question": {
+        const key = `q${m.seq}`;
+        const decision = p.decision as QuestionDecision | null | undefined;
+        const row: MsgView = {
+          key,
+          kind: "question",
+          requestId: String(p.requestId ?? ""),
+          question: String(p.question ?? ""),
+          choices: Array.isArray(p.choices) ? p.choices.map(String) : [],
+          multiSelect: p.multiSelect === true,
+          decision: decision ?? null,
+          at,
+        };
+        const at0 = index.get(key);
+        if (at0 !== undefined && list[at0]?.kind === "question") list[at0] = row;
         else {
           list.push(row);
           index.set(key, list.length - 1);

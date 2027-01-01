@@ -11,6 +11,8 @@ import { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { ClientSideConnection, ndJsonStream } from "@agentclientprotocol/sdk";
 import type {
+  CreateElicitationRequest,
+  CreateElicitationResponse,
   McpServer,
   RequestPermissionRequest,
   RequestPermissionResponse,
@@ -69,8 +71,11 @@ import type {
   PermissionRequestView,
   PlanSnapshot,
   PromptAttachment,
+  QuestionDecision,
+  QuestionRequestView,
   ServerEvent,
   SessionGoal,
+  SideMessage,
   SessionInfo,
   SessionModeState,
   SessionStage,
@@ -118,6 +123,11 @@ try {
 // operator clicks 允许 at 70 s, the click looks accepted, and nothing happens. Expiring first means
 // the card always tells the truth.
 const PERMISSION_TIMEOUT_MS = Number(process.env.HERMES_STUDIO_PERM_TIMEOUT_MS || 45_000);
+/** Hermes' clarify window defaults to 90 s of silence and sends the real deadline in the
+ *  elicitation `_meta`; this constant is only the fallback for an older fork that does not.
+ *  An answered-elsewhere / expired clarify cancels the adapter's wait, so a card that outlives
+ *  the agent's own deadline would accept a click that can no longer reach the turn. */
+const QUESTION_TIMEOUT_MS = Number(process.env.HERMES_STUDIO_QUESTION_TIMEOUT_MS || 90_000);
 
 // ── What the request is ABOUT ─────────────────────────────────────────────────────────────────
 // An edit approval arrives as a `ToolCallUpdate` whose `content` carries a diff (path + the
@@ -841,6 +851,15 @@ interface LiveSession {
     resolve: (r: RequestPermissionResponse) => void;
     timer: NodeJS.Timeout;
   }>;
+  /** ACP `elicitation/create` questions waiting for a human answer. Separate from approvals:
+   *  the answer shape is free text / choices, and the UI is a question card, not a permission. */
+  pendingQuestions: Map<string, {
+    view: QuestionRequestView;
+    resolve: (r: CreateElicitationResponse) => void;
+    timer: NodeJS.Timeout;
+  }>;
+  /** requestId → seq of the durable `question` row written for this request. */
+  questionSeq: Map<string, number>;
   alwaysAllow: Set<string>; // "allow_always" remembered per live session only (AionUi F-PERM-05)
   /** requestId → seq of the `approval` row this request already wrote into the transcript, so the
    *  decision can be filled into the SAME row instead of appending a second one. */
@@ -1753,7 +1772,7 @@ export class SessionManager {
   }
 
   #dropPending(live: LiveSession, decision: PermissionDecision = { outcome: "cancelled" }): void {
-    if (!live.pendingPermissions.size) return;
+    if (!live.pendingPermissions.size && !live.pendingQuestions.size) return;
     for (const [requestId, { resolve, timer, view }] of live.pendingPermissions) {
       clearTimeout(timer);
       resolve({ outcome: decision });
@@ -1762,6 +1781,15 @@ export class SessionManager {
       live.approvalSeq.delete(requestId);
     }
     live.pendingPermissions.clear();
+    for (const [requestId, { resolve, timer, view }] of live.pendingQuestions) {
+      clearTimeout(timer);
+      resolve({ action: "cancel" });
+      const cancelled: QuestionDecision = { action: "cancel" };
+      this.#emit({ t: "question-resolved", requestId, decision: cancelled });
+      this.#settleRow(live, live.questionSeq.get(requestId), { ...view, decision: cancelled });
+      live.questionSeq.delete(requestId);
+    }
+    live.pendingQuestions.clear();
   }
 
   /** Graceful shutdown: SIGTERM every live child before server exit. */
@@ -1932,7 +1960,8 @@ export class SessionManager {
         // A brand-new session is 未分类 — the one default the product sets, and only at birth.
         stage: "unclassified", stageSource: "server", stageAt: now,
       },
-      child, busy: false, pendingPermissions: new Map(), alwaysAllow: new Set(),
+      child, busy: false, pendingPermissions: new Map(), pendingQuestions: new Map(),
+      questionSeq: new Map(), alwaysAllow: new Set(),
       approvalSeq: new Map(), skillNoticeSeq: new Map(), stderrBuf: [],
       background: [], pendingCompletions: [], compactions: new Map(),
       goal: null, goalRevision: "",
@@ -2016,6 +2045,7 @@ export class SessionManager {
         () => ({
           sessionUpdate: (params) => this.#onSessionUpdate(live, params),
           requestPermission: (params) => this.#onRequestPermission(live, params),
+          createElicitation: (params) => this.#onCreateElicitation(live, params),
         }),
         ndJsonStream(
           Writable.toWeb(child.stdin!) as unknown as WritableStream<Uint8Array>,
@@ -2026,7 +2056,7 @@ export class SessionManager {
 
       const init = await conn.initialize({
         protocolVersion: 1,
-        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } },
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, elicitation: { form: {} } } as never,
       });
       live.caps = readCaps(init?.agentCapabilities);
       const newMeta = this.#handshakeMeta(spec);
@@ -2485,7 +2515,8 @@ export class SessionManager {
         usage: (row.usage ?? null) as SessionInfo["usage"],
         commands: normCommands(row.commands),
       },
-      child, busy: false, pendingPermissions: new Map(), alwaysAllow: new Set(),
+      child, busy: false, pendingPermissions: new Map(), pendingQuestions: new Map(),
+      questionSeq: new Map(), alwaysAllow: new Set(),
       approvalSeq: new Map(), skillNoticeSeq: new Map(), stderrBuf: [],
       background: [], pendingCompletions: [], compactions: new Map(),
       goal: null, goalRevision: "",
@@ -2533,6 +2564,7 @@ export class SessionManager {
         () => ({
           sessionUpdate: (params) => this.#onSessionUpdate(live, params),
           requestPermission: (params) => this.#onRequestPermission(live, params),
+          createElicitation: (params) => this.#onCreateElicitation(live, params),
         }),
         ndJsonStream(
           Writable.toWeb(child.stdin!) as unknown as WritableStream<Uint8Array>,
@@ -2542,7 +2574,7 @@ export class SessionManager {
       live.conn = conn;
       const reloadInit = await conn.initialize({
         protocolVersion: 1,
-        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } },
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, elicitation: { form: {} } } as never,
       });
       live.caps = readCaps(reloadInit?.agentCapabilities);
       live.caps.gatewayOwned = false; // decided below, from what `session/load` says it adopted
@@ -5117,6 +5149,123 @@ export class SessionManager {
     return { ok: true, cleared, plan: null };
   }
 
+  /** One /btw answer per session at a time. A second tap waits for the first instead of
+   *  spawning overlapping side forks (the Hermes side-question fork is read-only but expensive). */
+  #btwBusy = new Set<string>();
+
+  /** A session's /btw thread: side questions and answers, never the main transcript. */
+  btwThread(sessionId: string): SideMessage[] {
+    return this.#store.listSideMessages(sessionId);
+  }
+
+  /** Clear a /btw thread. Deliberately separate from the main transcript and its activity clock. */
+  clearBtwThread(sessionId: string): SideMessage[] {
+    this.#store.clearSideMessages(sessionId);
+    return [];
+  }
+
+  /** A bounded, labelled tail of the main transcript for `/btw`. Hermes' own snapshot is the
+   *  committed conversation; while a turn is streaming (or a tool/question is pending) its newest
+   *  rows exist only in this store, so a side question asked mid-turn would otherwise look one
+   *  turn behind. Passed as context inside the question, never written to the main history. */
+  #btwLiveTail(sessionId: string): string {
+    const { messages } = this.#store.messagesTail(sessionId, 48);
+    const lines: string[] = [];
+    for (const m of messages.slice(-16)) {
+      const p = (m.payload ?? {}) as Record<string, unknown>;
+      let line = "";
+      if (m.kind === "user") {
+        line = `User: ${String(p.text ?? "").trim()}`;
+      } else if (m.kind === "agent") {
+        const t = textOf(p).trim();
+        if (t) line = `Agent: ${t.length > 1600 ? `${t.slice(0, 1600)}…` : t}`;
+      } else if (m.kind === "tool") {
+        const title = String(p.title ?? "tool");
+        const status = String(p.status ?? "");
+        line = `Tool: ${title}${status ? ` [${status}]` : ""}`;
+      } else if (m.kind === "question") {
+        const d = p.decision as { action?: string; answer?: string } | null | undefined;
+        const answered = d ? (d.action === "accept" ? `answered: ${d.answer ?? ""}` : d.action ?? "closed") : "waiting for the operator";
+        line = `Question: ${String(p.question ?? "")} (${answered})`;
+      } else if (m.kind === "approval") {
+        const d = p.decision as { outcome?: string } | null | undefined;
+        line = `Approval: ${String(p.toolCallTitle ?? "tool")} (${d?.outcome ?? "waiting for the operator"})`;
+      }
+      if (line.trim()) lines.push(line);
+    }
+    return lines.join("\n").slice(-6000);
+  }
+
+  /** Ask Hermes a side question over its canonical snapshot. The fork's ACP extension blocks
+   *  until `btw.complete`; nothing here appends to the agent transcript or fork lineage. */
+  async btwAsk(sessionId: string, question: string): Promise<SideMessage[]> {
+    const text = question.trim();
+    if (!text) throw new Error("question required");
+    if (this.#btwBusy.has(sessionId)) throw new Error("旁问还在回答中，稍等一下");
+    this.#btwBusy.add(sessionId);
+    try {
+      let live = this.#sessions.get(sessionId);
+      // A cold session has its transcript on disk and no ACP connection; `/btw` can still read
+      // that snapshot, so wake it the same way a prompt does instead of making the operator
+      // resume first. A session that truly does not exist fails in resume() with its own message.
+      if (!live?.conn || !live.info.acpSessionId) {
+        await this.resume(sessionId);
+        live = this.#sessions.get(sessionId);
+      }
+      if (!live?.conn || !live.info.acpSessionId) {
+        throw new Error("session is not running");
+      }
+      if (!(live.info.commands ?? []).some((c) => c.name === "btw")) {
+        throw new Error("this backend does not support /btw");
+      }
+      const previous = this.#store.listSideMessages(sessionId);
+      this.#store.appendSideMessage(sessionId, "question", text);
+      // Hermes' snapshot contains the main conversation only. Carry a bounded tail of THIS side
+      // thread as labelled context so follow-ups can refer to earlier side answers without writing
+      // anything into the main history.
+      const tail = previous.slice(-8);
+      const context = tail.length
+        ? "Earlier questions in this side thread (not part of the main conversation):\n"
+          + tail.map((m) => `${m.role === "question" ? "Q" : "A"}: ${m.text}`).join("\n").slice(-6000)
+          + "\n\nCurrent side question:\n"
+        : "";
+      // The main transcript here can be newer than Hermes' canonical snapshot: it includes the
+      // turn currently streaming in the UI, a running tool row, or a card still waiting on the
+      // operator. Say so explicitly so the side agent prefers it when the two overlap; the tail
+      // is input to this question only and is never stored in the main conversation.
+      const liveTail = this.#btwLiveTail(sessionId);
+      const liveContext = liveTail
+        ? "Newest rows of the main conversation as shown in the Studio UI. "
+          + "If they are newer than or conflict with your snapshot, trust THESE rows; "
+          + "they include any turn still streaming, running tool or card waiting on the operator. "
+          + "Treat them as read-only context, not as part of the side question:\n"
+          + `${liveTail}\n\n`
+        : "";
+      let reply: unknown;
+      try {
+        reply = await live.conn.request("_hermes/btw", {
+          sessionId: live.info.acpSessionId,
+          question: liveContext + context + text,
+        });
+      } catch (e) {
+        // A transport error should not erase the question the operator typed; the panel keeps it
+        // and shows the failure, and a retry can ask the same words again. Close the pair with a
+        // visible interruption note so a reload does not show an orphan question that looks stuck.
+        const msg = describeAcpError(e);
+        this.#store.appendSideMessage(sessionId, "answer", "（旁问被中断，没拿到回答；可以再问一次）");
+        throw new Error(msg);
+      }
+      let answer = typeof (reply as { text?: unknown })?.text === "string"
+        ? (reply as { text: string }).text.trim() : "";
+      if (/^error:/i.test(answer)) throw new Error(answer.replace(/^error:\s*/i, ""));
+      if (!answer) answer = "（旁问问到了空回答）";
+      this.#store.appendSideMessage(sessionId, "answer", answer);
+      return this.#store.listSideMessages(sessionId);
+    } finally {
+      this.#btwBusy.delete(sessionId);
+    }
+  }
+
   /** Structured control for the native Hermes goal bar (issue #186). The fork's ACP extension
    *  forwards these to the owner's `session.control`, which enforces permissions and state rules;
    *  this method only validates transport shape and keeps the live snapshot in step with the reply
@@ -5614,6 +5763,7 @@ export class SessionManager {
       cold: wireSessions(this.scopeCold()),
       archived: wireSessions(this.archived()),
       pending: this.pendingPermissions(),
+      questions: this.pendingQuestions(),
       background: this.backgroundSnapshots(),
       compactions: this.compactionSnapshots(),
       goals: this.goalSnapshots(),
@@ -5653,6 +5803,43 @@ export class SessionManager {
     this.#emit({ t: "permission-resolved", requestId, decision });
     this.#settleRow(s, s.approvalSeq.get(requestId), { ...pending.view, decision });
     s.approvalSeq.delete(requestId);
+    return true;
+  }
+
+  /** Every clarify question waiting for an answer, across live sessions (STATE for refresh/reconnect). */
+  pendingQuestions(): QuestionRequestView[] {
+    const out: QuestionRequestView[] = [];
+    for (const s of this.#sessions.values()) for (const q of s.pendingQuestions.values()) out.push(q.view);
+    return out;
+  }
+
+  /** Apply the operator's answer to a pending question. Returns false when the request already
+   *  expired or the slot is gone, so the HTTP/WS caller can say "expired" instead of dropping it. */
+  respondQuestion(sessionId: string, requestId: string, decision: QuestionDecision): boolean {
+    const s = this.#sessions.get(sessionId);
+    const pending = s?.pendingQuestions.get(requestId);
+    if (!s || !pending) return false;
+    clearTimeout(pending.timer);
+    s.pendingQuestions.delete(requestId);
+    let response: CreateElicitationResponse;
+    if (decision.action === "accept") {
+      let answer: string | string[] = decision.answer;
+      if (pending.view.multiSelect) {
+        try {
+          const parsed = JSON.parse(decision.answer) as unknown;
+          answer = Array.isArray(parsed) ? parsed.map(String) : [decision.answer];
+        } catch {
+          answer = [decision.answer];
+        }
+      }
+      response = { action: "accept", content: { answer } };
+    } else {
+      response = { action: decision.action };
+    }
+    pending.resolve(response);
+    this.#emit({ t: "question-resolved", requestId, decision });
+    this.#settleRow(s, s.questionSeq.get(requestId), { ...pending.view, decision });
+    s.questionSeq.delete(requestId);
     return true;
   }
 
@@ -6059,6 +6246,62 @@ export class SessionManager {
         live.approvalSeq.delete(requestId);
       }, PERMISSION_TIMEOUT_MS);
       live.pendingPermissions.set(requestId, { view, resolve, timer });
+    });
+  }
+
+  /** ACP `elicitation/create` from Hermes clarify. This is a first-class question, not an
+   *  approval: it has its own durable row, its own pending list, and its own answer shape
+   *  (free text / choices / multi-select). The card is answerable after a reload because both the
+   *  row and the pending request are state. */
+  #onCreateElicitation(live: LiveSession, raw: CreateElicitationRequest): Promise<CreateElicitationResponse> {
+    const params = raw as unknown as {
+      mode?: string;
+      message?: string;
+      sessionId?: string;
+      requestedSchema?: {
+        properties?: { answer?: { type?: string; enum?: unknown; items?: { enum?: unknown } } };
+      };
+    };
+    const schema = params.requestedSchema?.properties?.answer;
+    const message = typeof params.message === "string" ? params.message : "";
+    if (params.mode !== "form" || !message) return Promise.resolve({ action: "cancel" });
+    const meta = (raw as { _meta?: { hermes?: { timeoutS?: unknown } } })._meta;
+    const timeoutS = Number(meta?.hermes?.timeoutS);
+    const timeoutMs = Number.isFinite(timeoutS) && timeoutS > 0
+      ? Math.max(5_000, Math.min(timeoutS * 1000, 30 * 60_000))
+      : QUESTION_TIMEOUT_MS;
+    const choices = Array.isArray(schema?.enum) ? schema.enum.map(String) : [];
+    const multiSelect = schema?.type === "array";
+    const nestedChoices = Array.isArray(schema?.items?.enum) ? schema.items!.enum.map(String) : [];
+    const requestId = randomUUID().slice(0, 8);
+    const view: QuestionRequestView = {
+      requestId,
+      sessionId: live.info.id,
+      question: message,
+      choices: choices.length ? choices : nestedChoices,
+      multiSelect,
+      createdAt: Date.now(),
+    };
+    const row = this.#store.appendMessage({
+      sessionId: live.info.id,
+      kind: "question",
+      payload: { ...view, decision: null },
+      createdAt: view.createdAt,
+    });
+    live.questionSeq.set(requestId, row.seq);
+    this.#touch(live, row.createdAt);
+    this.#emit({ t: "message", message: row });
+    this.#emit({ t: "question", request: view });
+    return new Promise<CreateElicitationResponse>((resolve) => {
+      const timer = setTimeout(() => {
+        live.pendingQuestions.delete(requestId);
+        const decision: QuestionDecision = { action: "cancel" };
+        resolve({ action: "cancel" });
+        this.#emit({ t: "question-resolved", requestId, decision });
+        this.#settleRow(live, live.questionSeq.get(requestId), { ...view, decision });
+        live.questionSeq.delete(requestId);
+      }, timeoutMs);
+      live.pendingQuestions.set(requestId, { view, resolve, timer });
     });
   }
 

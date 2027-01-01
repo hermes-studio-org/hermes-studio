@@ -5,7 +5,7 @@ import { UsageToolsPanel } from "./UsageToolsPanel";
 import { ModelList } from "./ModelList";
 import { ReasoningControls } from "./ReasoningControls";
 import { Toast, useToast } from "./Toast";
-import type { ModelSwitchScope } from "../../shared/src/index";
+import type { ModelSwitchScope, QuestionDecision, QuestionRequestView, SideMessage } from "../../shared/src/index";
 import { modelProvider, shortModelName, startModelValue } from "./modelNames";
 import { noteModelUse, useModelUsage } from "./modelUsage";
 import { useAccountUsage } from "./accountUsage";
@@ -1994,6 +1994,25 @@ function Main({ onMenu, settingsOpen, onCloseSettings, onLogout, onPermClick, pa
   // like the other head controls) but lives in the composer, so the state sits here:
   // the head opens it, the composer renders it and can hand the keyboard back.
   const [call, setCall] = useState(false);
+  // /btw 旁问：一个独立的只读侧带。入口是输入框里的 /btw、消息上的「旁问」，不新增顶栏按钮。
+  const [btwOpen, setBtwOpen] = useState(false);
+  const [btwSeed, setBtwSeed] = useState<{ text: string; ask: boolean; nonce: number } | null>(null);
+  const openBtw = useCallback((text = "", ask = false): void => {
+    setBtwSeed(text.trim() ? { text, ask, nonce: Date.now() + Math.random() } : null);
+    setBtwOpen(true);
+  }, []);
+  useEffect(() => {
+    const open = (ev: Event): void => {
+      const d = (ev as CustomEvent<{ text?: string }>).detail;
+      openBtw(String(d?.text ?? ""), false);
+    };
+    window.addEventListener("hermes-studio:btw", open);
+    return () => window.removeEventListener("hermes-studio:btw", open);
+  }, [openBtw]);
+  useEffect(() => {
+    setBtwOpen(false);
+    setBtwSeed(null);
+  }, [active?.info.id]);
   // 通话的进入/退出要**立刻**报一次 presence，不能等 30 秒的节拍（issue #48）：服务端就是靠这条
   // presence 判定「在打电话」，晚 30 秒等于通话开头几句仍按文字场景答（表格、代码块被念出来）。
   // 用同一个接口直接报，不把 App 的 reportPresence 再往下传一层。
@@ -2063,7 +2082,7 @@ function Main({ onMenu, settingsOpen, onCloseSettings, onLogout, onPermClick, pa
       <div className={`main-body ${panelMax ? "panel-maximized" : ""}`}>
         <div className="chat-col">
           <Stream v={active} />
-          <Composer v={active} call={call} onCloseCall={() => { setCall(false); }} />
+          <Composer v={active} call={call} onCloseCall={() => { setCall(false); }} onBtw={(q) => openBtw(q, Boolean(q.trim()))} />
         </div>
         {panelOpen && (
           <ToolPanel
@@ -2084,6 +2103,9 @@ function Main({ onMenu, settingsOpen, onCloseSettings, onLogout, onPermClick, pa
             maximized={panelMax}
             onToggleMax={() => setPanelMax(!panelMax)}
           />
+        )}
+        {btwOpen && (
+          <SideQuestionPanel sid={active.info.id} initial={btwSeed} onClose={() => { setBtwOpen(false); setBtwSeed(null); }} />
         )}
       </div>
       {pickWorkspace && (
@@ -3707,6 +3729,15 @@ function Bubble({ m, sid, backend, last, busy, live, base }: { m: MsgView; sid: 
             <div className="bubble-actions">
               {m.at ? <span className="msg-at" title={stamp(m.at)}>{messageTime(m.at)}</span> : null}
               <CopyButton text={shown} what="这条回复" />
+              <button
+                type="button"
+                className="bubble-btn side-btn"
+                title="旁问这条（只读，不写入主对话）"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  window.dispatchEvent(new CustomEvent("hermes-studio:btw", { detail: { text: shown.trim() } }));
+                }}
+              >旁问</button>
               <SpeakButton id={m.key} text={shown} sid={sid} />
               {last && !busy ? <ForkHere sid={sid} busy={busy} /> : null}
             </div>
@@ -3726,6 +3757,8 @@ function Bubble({ m, sid, backend, last, busy, live, base }: { m: MsgView; sid: 
     // 有结论 → 说话的那张卡；服务端已经不认了（重启/超时）→ 说明它作废了，而不是留一排死按钮。
     case "approval":
       return <ApprovalRow m={m} sid={sid} />;
+    case "question":
+      return <QuestionRow m={m} sid={sid} />;
     case "project-skills":
       return <ProjectSkillsRow m={m} sid={sid} />;
     // 一轮的 token 账（issue #70）：服务端在 turn-end 才写，所以它永远贴在那一轮回复的尾巴上。
@@ -4391,6 +4424,176 @@ function ApprovalRow({ m, sid }: { m: Extract<MsgView, { kind: "approval" }>; si
     return stillLive || !snap.active ? <PermCard sid={sid} req={req} /> : <ApprovalSettled m={m} lapsed />;
   }
   return <ApprovalSettled m={m} />;
+}
+
+/** Interactive clarify card. One question at a time per ACP elicitation; choices keep the
+ *  `(Recommended)` marker Hermes appends as a visible star, and "Other" gives every question a
+ *  free-text escape hatch. Answers travel as `respond-question`, are echoed by
+ *  `question-resolved`, and the durable row keeps the decision after the card settles. */
+function QuestionRow({ m, sid }: { m: Extract<MsgView, { kind: "question" }>; sid: string }): JSX.Element {
+  const snap = useSyncExternalStore(cockpit.subscribe, cockpit.getSnapshot);
+  const stillLive = snap.active?.info.id === sid
+    && Boolean(snap.active?.qs.some((q) => q.requestId === m.requestId));
+  const [picked, setPicked] = useState<string[]>([]);
+  const [otherOn, setOtherOn] = useState(false);
+  const [other, setOther] = useState("");
+  const [sent, setSent] = useState<"accept" | "decline" | "">("");
+  useEffect(() => {
+    setPicked([]);
+    setOtherOn(false);
+    setOther("");
+    setSent("");
+  }, [m.requestId]);
+
+  const choices = m.choices.map((raw) => ({
+    raw,
+    label: raw.replace(/\s*\(Recommended\)\s*$/i, "").trim(),
+    recommended: /\(Recommended\)\s*$/i.test(raw),
+  }));
+  const freeText = choices.length === 0;
+  const answer = freeText
+    ? other.trim()
+    : otherOn
+      ? (m.multiSelect ? JSON.stringify([other.trim()]) : other.trim())
+      : m.multiSelect ? JSON.stringify(picked) : (picked[0] ?? "");
+  // A multi-select with nothing ticked serialises to "[]" — truthy text, but not an answer.
+  const hasAnswer = freeText || otherOn
+    ? Boolean(other.trim())
+    : m.multiSelect ? picked.length > 0 : picked.length === 1;
+  const canSubmit = hasAnswer && !sent;
+  const send = (decision: QuestionDecision): void => {
+    setSent(decision.action === "accept" ? "accept" : "decline");
+    cockpit.send({ t: "respond-question", sessionId: sid, requestId: m.requestId, decision });
+  };
+  const toggle = (label: string): void => {
+    if (otherOn) { setOtherOn(false); setOther(""); }
+    if (m.multiSelect) {
+      setPicked((cur) => (cur.includes(label) ? cur.filter((x) => x !== label) : [...cur, label]));
+    } else {
+      setPicked([label]);
+    }
+  };
+  const submit = (): void => {
+    if (!canSubmit) return;
+    send({ action: "accept", answer: answer });
+  };
+
+  if (!stillLive && m.decision) {
+    const d = m.decision;
+    let result = "已回答";
+    if (d.action === "accept") {
+      let label = d.answer;
+      if (m.multiSelect) {
+        try {
+          const parsed = JSON.parse(d.answer) as unknown;
+          if (Array.isArray(parsed)) {
+            label = parsed.map((x) => String(x).replace(/\s*\(Recommended\)\s*$/i, "").trim()).join("、");
+          }
+        } catch { /* keep the raw answer */ }
+      } else {
+        label = label.replace(/\s*\(Recommended\)\s*$/i, "").trim();
+      }
+      result = `已回答：${label || "（空）"}`;
+    } else if (d.action === "decline") {
+      result = "已跳过";
+    } else {
+      result = "已取消";
+    }
+    return (
+      <div className="msg question-row">
+        <div className="question-card done">
+          <div className="q-head"><span className="q-mark">?</span><span className="q-kicker">需要你回答</span></div>
+          <div className="q-text">{m.question}</div>
+          <div className="q-result">{result}</div>
+        </div>
+      </div>
+    );
+  }
+  if (!stillLive) {
+    return (
+      <div className="msg question-row">
+        <div className="question-card done lapsed">
+          <div className="q-head"><span className="q-mark">?</span><span className="q-kicker">需要你回答</span></div>
+          <div className="q-text">{m.question}</div>
+          <div className="q-result">已失效（服务端不再等这道问题了）</div>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="msg question-row">
+      <div className="question-card" role="group" aria-label="需要你回答的问题">
+        <div className="q-head">
+          <span className="q-mark">?</span>
+          <span className="q-kicker">{choices.length ? "需要你选一下" : "需要你回答"}</span>
+          {m.multiSelect ? <span className="q-badge">可多选</span> : null}
+        </div>
+        <div className="q-text">{m.question}</div>
+        {choices.length ? (
+          <div className="q-opts">
+            {choices.map((c) => {
+              const on = otherOn ? false : picked.includes(c.label);
+              return (
+                <button
+                  key={c.raw}
+                  type="button"
+                  className={`q-opt${on ? " on" : ""}${c.recommended ? " recommended" : ""}`}
+                  aria-pressed={on}
+                  disabled={Boolean(sent)}
+                  onClick={() => toggle(c.label)}
+                >
+                  <span className={`q-box${m.multiSelect ? " check" : ""}`}>{on ? <IconCheck size={12} /> : null}</span>
+                  <span className="q-opt-label">{c.label}</span>
+                  {c.recommended ? <span className="q-rec"><IconStar size={11} /> 推荐</span> : null}
+                </button>
+              );
+            })}
+            {m.multiSelect ? (
+              <button
+                type="button"
+                className={`q-opt q-other-toggle${otherOn ? " on" : ""}`}
+                aria-pressed={otherOn}
+                disabled={Boolean(sent)}
+                onClick={() => { setOtherOn((x) => !x); if (!otherOn) setPicked([]); }}
+              >
+                <span className="q-box check">{otherOn ? <IconCheck size={12} /> : null}</span>
+                <span className="q-opt-label">其他…</span>
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        {(!choices.length || otherOn) ? (
+          <input
+            className="q-input"
+            value={other}
+            onChange={(e) => { setOther(e.target.value); if (choices.length && !m.multiSelect) setOtherOn(true); }}
+            onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); } }}
+            placeholder={choices.length ? "或者直接输入你的答案…" : "输入你的回答…"}
+            disabled={Boolean(sent)}
+            aria-label="回答"
+          />
+        ) : null}
+        {choices.length && !otherOn && !freeText && !m.multiSelect ? (
+          <button type="button" className="q-other-link" disabled={Boolean(sent)} onClick={() => setOtherOn(true)}>
+            都不合适？输入其他答案
+          </button>
+        ) : null}
+        <div className="q-actions">
+          <button type="button" className="q-submit" disabled={!canSubmit} onClick={submit}>
+            {sent === "accept" ? "已提交…" : "提交"}
+          </button>
+          <button type="button" className="q-skip" disabled={Boolean(sent)} onClick={() => send({ action: "decline" })}>
+            {sent === "decline" ? "已跳过" : "跳过"}
+          </button>
+          {otherOn && choices.length ? (
+            <button type="button" className="q-other-link" disabled={Boolean(sent)} onClick={() => { setOtherOn(false); setOther(""); }}>
+              返回选项
+            </button>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
 }
 
 /** 有结论（或作废）的审批卡：只说事实 —— 问的是哪件事、答的是什么。 */
@@ -5790,7 +5993,189 @@ function seedDraft(sessionId: string, text: string, overwrite = false): void {
   }));
 }
 
-function Composer({ v, call, onCloseCall }: { v: SessionView; call: boolean; onCloseCall: () => void }): JSX.Element {
+/** `/btw` side panel — a read-only by-the-way thread over the current conversation.
+ *
+ *  Deliberately NOT another workspace pane: it overlays the right-hand workbench without
+ *  unmounting the terminal/IDE underneath, and its transcript lives in `side_messages`, never in
+ *  the main conversation, prompt cache, fork lineage or export. The panel only stays for the
+ *  current page session; reopening fetches the persisted thread. */
+function SideQuestionPanel({ sid, initial, onClose }: {
+  sid: string;
+  initial: { text: string; ask: boolean; nonce: number } | null;
+  onClose: () => void;
+}): JSX.Element {
+  const [items, setItems] = useState<SideMessage[]>([]);
+  const [draft, setDraft] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [asking, setAsking] = useState(false);
+  const [err, setErr] = useState("");
+  const [editing, setEditing] = useState(false);
+  const endRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const lastSeed = useRef<number | null>(null);
+  const alive = useRef(true);
+  const askedRef = useRef(false);
+  useEffect(() => () => { alive.current = false; }, []);
+  useEffect(() => {
+    askedRef.current = false;
+    setItems([]);
+    setDraft("");
+    setErr("");
+    setAsking(false);
+    setLoading(true);
+    void fetch(`/api/sessions/${encodeURIComponent(sid)}/side`, { credentials: "same-origin" })
+      .then(async (r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const data = await r.json() as { items?: SideMessage[] };
+        if (alive.current && !askedRef.current) setItems(Array.isArray(data.items) ? data.items : []);
+      })
+      .catch(() => { if (alive.current) setErr("旁问记录没读到，可以继续问"); })
+      .finally(() => { if (alive.current && !askedRef.current) setLoading(false); });
+  }, [sid]);
+  useEffect(() => {
+    // `scrollIntoView` can be swallowed by the cockpit's nested scroll containers; set the
+    // panel's own scrollTop so opening an existing thread lands on its newest answer.
+    const el = bodyRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+    endRef.current?.scrollIntoView({ block: "end" });
+  }, [items.length, asking, loading]);
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, [sid]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === "Escape") { e.stopPropagation(); onClose(); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  const ask = useCallback(async (raw: string) => {
+    const question = raw.trim();
+    if (!question || asking) return;
+    askedRef.current = true;
+    setLoading(false);
+    setErr("");
+    setDraft("");
+    setAsking(true);
+    const tempId = -Date.now();
+    setItems((cur) => [...cur, { id: tempId, role: "question", text: question, createdAt: Date.now() }]);
+    try {
+      const r = await fetch(`/api/sessions/${encodeURIComponent(sid)}/side`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ question }),
+      });
+      const data = await r.json() as { items?: SideMessage[]; error?: string };
+      if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+      if (alive.current) setItems(Array.isArray(data.items) ? data.items : []);
+    } catch (e) {
+      if (!alive.current) return;
+      setItems((cur) => cur.filter((m) => m.id !== tempId));
+      setDraft(question);
+      setErr(String((e as Error)?.message ?? e));
+    } finally {
+      if (alive.current) setAsking(false);
+    }
+  }, [asking, sid]);
+  useEffect(() => {
+    if (!initial || lastSeed.current === initial.nonce) return;
+    lastSeed.current = initial.nonce;
+    if (initial.ask) void ask(initial.text);
+    else if (initial.text) {
+      setDraft((cur) => (cur.trim() ? cur + "\n\n" : "") + initial.text.trim().split("\n").map((l) => `> ${l}`).join("\n") + "\n\n");
+      inputRef.current?.focus();
+    }
+  }, [initial, ask]);
+  const clear = async (): Promise<void> => {
+    if (asking) return;
+    try {
+      const r = await fetch(`/api/sessions/${encodeURIComponent(sid)}/side`, { method: "DELETE", credentials: "same-origin" });
+      if (r.ok && alive.current) { setItems([]); setErr(""); }
+    } catch { /* keep the thread visible; clearing can be retried */ }
+  };
+  const quote = (text: string): void => {
+    window.dispatchEvent(new CustomEvent("hermes-studio:quote", { detail: { sessionId: sid, text } }));
+    setErr("");
+    // The quote lands in the composer behind this overlay; close the panel so the operator can
+    // see the quoted block and carry on editing the main question.
+    onClose();
+  };
+  return (
+    <div className="side-panel" role="complementary" aria-label="旁问">
+      <div className="side-head">
+        <div className="side-title-row">
+          <span className="side-title">旁问</span>
+          <span className="side-readonly">只读</span>
+        </div>
+        <button type="button" className="icon-btn" title="关闭（Esc）" aria-label="关闭旁问" onClick={onClose}><IconClose size={14} /></button>
+      </div>
+      <div className="side-sub">基于当前会话 · 不写入主对话 · 主任务继续</div>
+      <div className="side-body" ref={bodyRef}>
+        {loading ? <div className="side-empty">正在读取旁问记录…</div> : null}
+        {!loading && !items.length && !asking ? (
+          <div className="side-empty">
+            <div className="side-empty-mark">?</div>
+            <div>顺便问一句。</div>
+            <div className="side-empty-hint">比如「现在卡在哪了」「这个报错是什么意思」「刚才那个方案有什么风险」。</div>
+          </div>
+        ) : null}
+        {items.map((m) => (
+          m.role === "question" ? (
+            <div className="side-item side-item-q" key={m.id}><div className="side-q">{m.text}</div></div>
+          ) : (
+            <div className="side-item side-item-a" key={m.id}>
+              <div className="side-a"><Markdown text={m.text} /></div>
+              <div className="side-a-actions">
+                <button type="button" className="side-link" onClick={() => quote(m.text)}>引用到输入框</button>
+                <CopyButton text={m.text} what="旁问回答" />
+              </div>
+            </div>
+          )
+        ))}
+        {asking ? (
+          <div className="side-item side-item-a side-waiting" aria-live="polite">
+            <span className="side-pulse" />
+            正在翻看当前会话…
+          </div>
+        ) : null}
+        <div ref={endRef} />
+      </div>
+      {err ? <div className="side-err" role="alert">{err}</div> : null}
+      <div className="side-compose">
+        <textarea
+          ref={inputRef}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onFocus={() => setEditing(true)}
+          onBlur={() => setEditing(false)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              void ask(draft);
+            }
+            if (e.key === "Escape") onClose();
+          }}
+          rows={editing || draft.includes("\n") ? 3 : 1}
+          placeholder="再问一句…（Enter 发送，Shift+Enter 换行）"
+          aria-label="旁问输入"
+          disabled={asking}
+        />
+        <div className="side-compose-actions">
+          <button type="button" className="side-link" onClick={() => void clear()} disabled={asking || !items.length}>新话题</button>
+          <button type="button" className="side-send" title="发送（Enter）" aria-label="发送旁问" disabled={asking || !draft.trim()} onClick={() => void ask(draft)}>
+            <IconSend size={14} />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Composer({ v, call, onCloseCall, onBtw }: {
+  v: SessionView; call: boolean; onCloseCall: () => void; onBtw?: (question: string) => void;
+}): JSX.Element {
   const [callCfg] = useCallSettings();
   const [text, setText] = useState(() => draftsBySession.get(v.info.id) ?? "");
   // ASR original kept just long enough to learn from an operator correction. `prefix` is the
@@ -5883,6 +6268,17 @@ function Composer({ v, call, onCloseCall }: { v: SessionView; call: boolean; onC
     };
     window.addEventListener("hermes-studio:seed-draft", onSeed);
     return () => window.removeEventListener("hermes-studio:seed-draft", onSeed);
+  }, [v.info.id]);
+  // 旁问面板的「引用到输入框」：作为 Markdown 引用块追加，不自动发送。
+  useEffect(() => {
+    const onQuote = (ev: Event) => {
+      const d = (ev as CustomEvent<{ sessionId: string; text: string }>).detail;
+      if (!d || d.sessionId !== v.info.id || !d.text) return;
+      const block = d.text.split("\n").map((l) => `> ${l}`).join("\n") + "\n\n";
+      setText((cur) => (cur.trim() ? cur.replace(/\s+$/, "") + "\n\n" : "") + block);
+    };
+    window.addEventListener("hermes-studio:quote", onQuote);
+    return () => window.removeEventListener("hermes-studio:quote", onQuote);
   }, [v.info.id]);
   const [drafts, setDrafts] = useState<Draft[]>([]);
   // which queued prompt is open in the inline editor (the ✎ button), and its working copy
@@ -6058,6 +6454,20 @@ function Composer({ v, call, onCloseCall }: { v: SessionView; call: boolean; onC
   const send = () => {
     const t = text.trim();
     maybeLearnFromAsr(t);
+    // `/btw` is a Studio-local side thread, never a main-turn prompt. Bare `/btw` opens the panel;
+    // `/btw <question>` asks it immediately. The question is not sent through the agent's slash
+    // path (the answer would have nowhere to land), and the main transcript stays untouched.
+    const btw = /^\/btw(?:\s+([\s\S]*))?$/i.exec(t);
+    if (btw) {
+      setText("");
+      setDrafts([]);
+      setAttachErr("");
+      setPick(0);
+      histIdx.current = null;
+      histDraft.current = "";
+      onBtw?.(btw[1]?.trim() ?? "");
+      return;
+    }
     // @ 转交：这句话的收件人是别的会话。走服务端那一条请求，别落进本会话的队列。
     // 选了目标却没写正文时**必须出声** —— 空正文连一条消息都不构成，静默返回会让人以为已经发过去了。
     if (tokenLive && mTarget) {
