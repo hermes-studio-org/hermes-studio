@@ -123,6 +123,9 @@ const canonicalProvider = (name: string): string => {
   return PROVIDER_ALIASES[lower] ?? lower;
 };
 
+/** Hermes `normalize_provider` for the built-in aliases (exported for profile-side defaults). */
+export const normalizeProviderAlias = canonicalProvider;
+
 const isKnownProvider = (name: string): boolean => KNOWN_PROVIDER_NAMES.has(name.trim().toLowerCase());
 
 /** A phantom row produced when a qualified default was encoded under the stale custom provider:

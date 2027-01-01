@@ -936,6 +936,63 @@ export interface ConfigOptionView {
   meta?: Record<string, unknown> | null;
 }
 
+export interface PersistentReasoningMeta {
+  eligible?: boolean;
+  modelSupported?: boolean;
+  routeSupported?: boolean;
+  selected?: boolean;
+  active?: boolean;
+  fallback?: boolean;
+  running?: boolean;
+  state?: string;
+  recoverable?: boolean;
+  canStop?: boolean;
+  canResume?: boolean;
+  budgetSeconds?: number | null;
+  refreshSeconds?: number | null;
+  deadline?: string | null;
+  deadlineAt?: number | null;
+}
+
+export interface ReasoningChoiceMeta {
+  provider?: string;
+  model?: string;
+  baseUrl?: string;
+  apiMode?: string;
+  options?: string[];
+  inherited?: string | null;
+  inheritedSource?: string;
+  unresolved?: boolean;
+  persistent?: PersistentReasoningMeta;
+}
+
+export interface ReasoningMeta {
+  provider?: string;
+  model?: string;
+  baseUrl?: string;
+  apiMode?: string;
+  inherited?: string | null;
+  inheritedSource?: string;
+  sessionOverride?: string | null;
+  effective?: string | null;
+  effectiveWire?: string | null;
+  source?: string;
+  unresolved?: boolean;
+  persistent?: PersistentReasoningMeta;
+  models?: Record<string, ReasoningChoiceMeta>;
+}
+
+/** The reasoning source/capability meta projected by the fork on the effort config option. */
+export function reasoningMetaOf(option: ConfigOptionView | null | undefined): ReasoningMeta | null {
+  const meta = option?.meta;
+  if (!meta || typeof meta !== "object") return null;
+  const hermes = (meta as { hermes?: unknown }).hermes;
+  if (!hermes || typeof hermes !== "object") return null;
+  const reasoning = (hermes as { reasoning?: unknown }).reasoning;
+  return reasoning && typeof reasoning === "object" && !Array.isArray(reasoning)
+    ? (reasoning as ReasoningMeta) : null;
+}
+
 export type PermissionDecision =
   | { outcome: "selected"; optionId: string }
   | { outcome: "cancelled" };
