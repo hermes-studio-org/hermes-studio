@@ -997,6 +997,32 @@ export type PermissionDecision =
   | { outcome: "selected"; optionId: string }
   | { outcome: "cancelled" };
 
+/** One structured question from Hermes `clarify`, rendered as its own card instead of an
+ *  approval prompt. `choices` is empty for a free-text question; multi-select answers travel
+ *  as a JSON array string in the existing `clarify.respond` contract. */
+export interface QuestionRequestView {
+  requestId: string;
+  sessionId: string;
+  question: string;
+  choices: string[];
+  multiSelect: boolean;
+  createdAt: number;
+}
+
+export type QuestionDecision =
+  | { action: "accept"; answer: string }
+  | { action: "decline" }
+  | { action: "cancel" };
+
+/** A side-question thread entry. Deliberately separate from StoredMessage: /btw answers never
+ *  enter the main transcript, prompt cache, fork lineage, or memory. */
+export interface SideMessage {
+  id: number;
+  role: "question" | "answer";
+  text: string;
+  createdAt: number;
+}
+
 export type PermissionResolved = {
   requestId: string;
   decision: PermissionDecision;
@@ -1053,7 +1079,7 @@ export function estimateStreamTokens(text: string): number {
 
 export type ServerEvent =
   | { t: "hello"; clientId: string; resumed: boolean }
-  | { t: "sessions"; sessions: SessionInfo[]; /** current background snapshots, for a page that connects AFTER the frame that carried them */ background?: { sessionId: string; tasks: BackgroundTask[] }[]; /** latest structured compaction statuses per live session (issue #179) — STATE, re-sent on attach so a reload during a wait still shows exactly that one status */ compactions?: { sessionId: string; entries: CompactionStatusEntry[] }[]; /** native Hermes goal snapshots per live session (issue #186) — STATE, re-sent so refresh/reconnect/switching restores the bar even when no frame arrives again */ goals?: { sessionId: string; goal: SessionGoal | null }[]; /** rows on disk with NO process and no archive flag — they belong in 工作空间 beside the live ones (a crashed slot must not look archived, and must not vanish from the rail either) */ cold?: SessionInfo[]; /** rows the operator explicitly archived (archivedAt set) — the 已归档 section, whatever their process state */ archived?: SessionInfo[]; /** requests already waiting for an answer, so a page that connects or refreshes learns about them (they are STATE; the events happened before it existed) */ pending?: PermissionRequestView[] }
+  | { t: "sessions"; sessions: SessionInfo[]; /** current background snapshots, for a page that connects AFTER the frame that carried them */ background?: { sessionId: string; tasks: BackgroundTask[] }[]; /** latest structured compaction statuses per live session (issue #179) — STATE, re-sent on attach so a reload during a wait still shows exactly that one status */ compactions?: { sessionId: string; entries: CompactionStatusEntry[] }[]; /** native Hermes goal snapshots per live session (issue #186) — STATE, re-sent so refresh/reconnect/switching restores the bar even when no frame arrives again */ goals?: { sessionId: string; goal: SessionGoal | null }[]; /** rows on disk with NO process and no archive flag — they belong in 工作空间 beside the live ones (a crashed slot must not look archived, and must not vanish from the rail either) */ cold?: SessionInfo[]; /** rows the operator explicitly archived (archivedAt set) — the 已归档 section, whatever their process state */ archived?: SessionInfo[];  /** requests already waiting for an answer, so a page that connects or refreshes learns about them (they are STATE; the events happened before it existed) */ pending?: PermissionRequestView[]; /** clarify questions waiting for an answer — same STATE contract as pending approvals */ questions?: QuestionRequestView[] }
   | { t: "session"; session: SessionInfo }
   | { t: "messages"; sessionId: string; messages: StoredMessage[]; hasMore: boolean; partial?: boolean }
   | { t: "message"; message: StoredMessage; /** text to APPEND for a streamed block that grew (absent
@@ -1066,6 +1092,9 @@ export type ServerEvent =
       n?: number }
   | { t: "permission"; request: PermissionRequestView }
   | { t: "permission-resolved"; requestId: string; decision: PermissionDecision }
+  | { t: "question"; request: QuestionRequestView }
+  | { t: "question-resolved"; requestId: string; decision: QuestionDecision }
+  | { t: "question-expired"; requestId: string; sessionId: string }
   /** An answer arrived for a request the server no longer holds (its own timeout fired, or the
    *  agent gave up first). Said out loud instead of dropped: a click that does nothing is the
    *  worst failure shape there is — the operator cannot tell it from a broken button. */
@@ -1472,6 +1501,7 @@ export type ClientCommand =
       optionKind?: string; // kind of chosen option (allow_always etc.)
       signature?: string; // "<kind>:<toolCallTitle>" for always-allow memory
     }
+  | { t: "respond-question"; sessionId: string; requestId: string; decision: QuestionDecision }
   /** ---- Agent工作流 2.0 ---- */
   | { t: "workflow-save-def"; def: WorkflowDefView }
   | { t: "workflow-delete-def"; defId: string }
@@ -1608,7 +1638,7 @@ export interface StoredMessage {
    *  must show the same numbers instead of losing the one part of the turn the agent will never
    *  re-send. `voice` = a line said during a live voice call, written down at hang-up so the
    *  conversation stays in the session's transcript (payload `{ role: "user" | "assistant", text }`). */
-  kind: "user" | "agent" | "thought" | "tool" | "plan" | "meta" | "note" | "approval" | "project-skills" | "turn-usage" | "voice";
+  kind: "user" | "agent" | "thought" | "tool" | "plan" | "meta" | "note" | "approval" | "question" | "project-skills" | "turn-usage" | "voice";
   payload: unknown; // raw ACP content/update fragment (kept lossless)
   toolCallId?: string; // set for kind=tool; upsert key
   createdAt: number;

@@ -64,7 +64,7 @@ version and `+build<N>` say exactly which baseline and which fork build this is.
 `studio/vX.Y.Z/...` format used a fork-build counter that could be mistaken for an upstream
 version, so it is retired. `N` counts fork builds of that upstream baseline; a new upstream release starts again at `build1`. The timestamp in the last segment sorts, so "newest" is a `sort -V`.
 
-**Current integration build: `studio/hermes-1.1.2+build5/merge-20270101-1200`** — the newest tag on the fork,
+**Current integration build: `studio/hermes-1.1.2+build6/merge-20270101-2307`** — the newest tag on the fork,
 built on Hermes `v1.1.2`. Build 1 rebased the fork's ACP patches onto upstream v1.1.2 (65 carried commits plus
 one alignment fix) and re-implemented the compaction fixes on the new `agent/compaction/` architecture; build 2
 adds the ACP side of the native Hermes goal bar (#186): goal snapshots as `_meta.hermes.kind="goal"` state
@@ -81,7 +81,10 @@ provider prefix now resolve to the same model capability, saved defaults match b
 provider and endpoint (unknown endpoints fail closed), and ACP exposes the inherited/default source,
 per-model catalog, and Persistent availability without offering an ineligible route. Build 5 makes a session-pinned reasoning pick apply and report its
 session source immediately, completes the gateway snapshot contract with the new reasoning fields,
-and keeps the reasoning metadata across gateway config events.
+and keeps the reasoning metadata across gateway config events. Build 6 adds the ACP side of
+`clarify`: a clarification travels as an `elicitation/create` form (choices, multi-select, and
+the gateway's real clarify deadline in `_meta.hermes.timeoutS`), and `/btw` is exposed over the
+`_hermes/btw` extension as a read-only side question that does not write to the main transcript.
 This line is for orientation only, not the source of truth: the
 `TAG=$(…)` step below resolves the newest one on every run, so read it there if this sentence
 never looks stale.

@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { BackendId, EdgeKind, PlanSnapshot, SessionStage, SessionStatus, StatusNoteItem, StoredMessage, WatchAttentionView, WatchEventKind, WatchEventView, WatchObserverView, WatchReminderView, WatchState, WatchTargetView, WatchView, WatchMode, WatchSchedule, WatchPatrol, WatchWakePolicy, WatchSensorPolicy, WatchRunView, WatchWakeAttemptView, WatchWakeJobView, GoalView, GoalStepView, PlanProposalView, EvaluationView, LearnedRuleView, WatchFeedbackView, ObserverLookView, MorningBriefItem } from "../../../shared/src/index.js";
+import type { BackendId, EdgeKind, PlanSnapshot, SessionStage, SessionStatus, SideMessage, StatusNoteItem, StoredMessage, WatchAttentionView, WatchEventKind, WatchEventView, WatchObserverView, WatchReminderView, WatchState, WatchTargetView, WatchView, WatchMode, WatchSchedule, WatchPatrol, WatchWakePolicy, WatchSensorPolicy, WatchRunView, WatchWakeAttemptView, WatchWakeJobView, GoalView, GoalStepView, PlanProposalView, EvaluationView, LearnedRuleView, WatchFeedbackView, ObserverLookView, MorningBriefItem } from "../../../shared/src/index.js";
 import type { BackendHandshake, BackendHealth, BackendKind, BackendRow } from "../acp/registry.js";
 import { normalizeItems } from "../plan/plan.js";
 import { DEFAULT_NATIVE_PLAN_SOURCE } from "../acp/backends.js";
@@ -809,6 +809,16 @@ export class Store {
         id text primary key, watch_id text, title text not null, body text not null,
         at integer not null, kind text not null default 'other'
       );
+      -- /btw side threads: a separate store so side answers never enter the main transcript,
+      -- prompt history, fork lineage or export. Deleted with their parent session.
+      create table if not exists side_messages (
+        id integer primary key autoincrement,
+        session_id text not null,
+        role text not null,
+        text text not null,
+        created_at integer not null
+      );
+      create index if not exists idx_side_messages_session on side_messages (session_id, id);
     `);
     // 0.44.4 issue #131：0.44.3 引入的排队整体撤回——DROP 掉那张表，别在用户机上留死表。
     // 同时把 0.44.3 遗留的 phase='queued' 登记（消息载荷已随表删除，永远不会被投递）终态化为
@@ -1665,8 +1675,35 @@ export class Store {
     const row = this.#db.prepare("select id from sessions where id = ?").get(sessionId);
     if (!row) return false;
     this.#db.prepare("delete from messages where session_id = ?").run(sessionId);
+    this.#db.prepare("delete from side_messages where session_id = ?").run(sessionId);
     this.#db.prepare("delete from sessions where id = ?").run(sessionId);
     return true;
+  }
+
+  /** Read a session's /btw thread in chronological order. Kept out of `messages` on purpose:
+   *  the main transcript, prompt snapshot, fork lineage and export must never see side answers. */
+  listSideMessages(sessionId: string): SideMessage[] {
+    const rows = this.#db
+      .prepare("select id, role, text, created_at from side_messages where session_id = ? order by id asc")
+      .all(sessionId) as unknown as { id: number; role: string; text: string; created_at: number }[];
+    return rows.map((r) => ({
+      id: r.id,
+      role: r.role === "answer" ? "answer" : "question",
+      text: r.text,
+      createdAt: r.created_at,
+    }));
+  }
+
+  appendSideMessage(sessionId: string, role: SideMessage["role"], text: string): SideMessage {
+    const createdAt = Date.now();
+    const info = this.#db
+      .prepare("insert into side_messages (session_id, role, text, created_at) values (?, ?, ?, ?)")
+      .run(sessionId, role, text, createdAt);
+    return { id: Number(info.lastInsertRowid), role, text, createdAt };
+  }
+
+  clearSideMessages(sessionId: string): void {
+    this.#db.prepare("delete from side_messages where session_id = ?").run(sessionId);
   }
 
   /** When each session last saw REAL activity, as a wall clock so sessions CAN be ordered
