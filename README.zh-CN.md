@@ -56,7 +56,7 @@ web bundle、配套 APK —— 然后直接退出，不启动任何东西）。
 以及 **DeepSeek 的 web 后端**（搜索 + 正文抓取，共用模型 key）—— 来自 fork 的集成构建（tag）。
 装法就五行：
 [§ 该跑哪份 Hermes](docs/installation.zh-CN.md#该跑哪份-hermes) —— 当前是 tag
-`studio/hermes-1.1.2+build5/merge-20270101-1200`，基座 Hermes `v1.1.2`。
+`studio/hermes-1.1.2+build6/merge-20270101-2307`，基座 Hermes `v1.1.2`。
 
 这份构建把 fork 重新落到 Hermes `v1.1.2` 基座上，并在新的上游压缩架构上重做压缩修复：真实的中止与在途摘要
 采纳（#165），原生 checkpoint 优先与独立的原生 checkpoint 入口（#168/#182），统一的压缩决策点（#178），
@@ -86,6 +86,8 @@ Hermes `v1.1.2` 的构建 2 补上原生 Hermes 目标栏的 ACP 侧（#186）�
 这个构建还修掉了技能链路里两处静默失败：技能自己的文档性散文（踩坑表格、引用来的提醒）不再被当成危险指令、把第一方技能悄悄隔离 —— 它降级成一条可确认的警示，行号与文件都保留；写项目技能决策时，managed-scope 回传标量也不再崩溃。
 
 构建 8 让 `hermes usage --json` 暴露结构化的账户用量：Codex 快照带结构化重置额度，DeepSeek 从 `GET /user/balance` 读取账户余额。DeepSeek 使用 `explicit` 取数模式，目录扫描不会在后台轮询只有余额的提供方；驾驶舱按需读取。
+
+构建 6 补上 `clarify` 的 ACP 侧：结构化问题以 `elicitation/create` 表单发出（选项、多选，以及 `_meta.hermes.timeoutS` 里的真实 clarify 截止时间），驾驶舱可以把它渲染成独立的问题卡而不是权限卡；同时通过 `_hermes/btw` 扩展暴露 `/btw`：只读旁问基于会话快照回答，不写入主对话、不打断正在跑的回合，`/btw` 也出现在可用命令列表里。
 
 **已经在跑 0.23 之前的构建 —— 或者还停在 0.23 的集成 pin 上？先做这两步，否则驾驶舱起来时所有会话都是坏的。** 自 Hermes 0.23 起 agent 住进 home 的
 gateway，随之搬家的是「服务定义」和「这个 home 里会话的归属」：

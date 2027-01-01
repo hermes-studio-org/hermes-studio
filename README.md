@@ -58,7 +58,7 @@ cockpit-side failure is diagnosable afterwards), **surface_v1 injection** (dispa
 ACP `api_content` sidecar, keeping the operator's words as the only text in a turn and operator metadata out of durable transcripts), **in-session prompt refresh** (the `/refresh` slash command over ACP and gateway `slash.exec`, so an edited prompt takes effect on the next turn while history stays), **native Hermes goal state and controls over ACP** (the session's persistent goal travels as a `_meta.hermes.kind="goal"` state frame, and `/goal` pause/resume/clear/edit/subgoal actions go through the `hermes/session_control` extension, so a cockpit can render and drive the goal bar without a scheduler of its own), **route-scoped reasoning defaults** (saved per model/provider/endpoint with an explicit source, and Persistent only when the model, route and account all allow it, with live runtime status and an explicit return to inherited), and a **DeepSeek web backend** (search +
 extract on the model key) — come from the fork's integration build instead. That is a five-line install:
 [§ Which Hermes to run](docs/installation.md#which-hermes-to-run) — currently the tag
-`studio/hermes-1.1.2+build5/merge-20270101-1200`, on Hermes `v1.1.2`.
+`studio/hermes-1.1.2+build6/merge-20270101-2307`, on Hermes `v1.1.2`.
 
 This build rebases the fork onto Hermes `v1.1.2` and re-implements the compaction fixes on the new
 upstream compaction architecture: truthful abort and in-flight summary adoption (#165), native checkpoint
@@ -102,6 +102,13 @@ Build 8 exposes provider account usage in `hermes usage --json`: Codex snapshots
 reset credits, and DeepSeek reports its account balance from `GET /user/balance`. DeepSeek uses
 the `explicit` fetch mode, so catalog scans never poll a balance-only provider in the background;
 the cockpit reads it on demand.
+
+Build 6 adds the ACP side of `clarify`: a clarification is sent as an `elicitation/create` form
+(choices, multi-select, and the gateway's real clarify deadline in `_meta.hermes.timeoutS`) so a
+cockpit can render it as a question card rather than a permission prompt. It also exposes `/btw`
+over the `_hermes/btw` extension: a read-only side question is answered from the session's
+snapshot without writing to the main transcript or interrupting the running turn, and `/btw` is
+listed in the available commands.
 
 **Already running a build from before 0.23 — or from the 0.23 integration pin? Do these two steps, or the cockpit comes up with every session failing.** Since Hermes 0.23 the agent lives in the home's gateway, which moves both the service definition and the ownership of the home's sessions:
 
