@@ -98,10 +98,13 @@ export function ReasoningControls(props: {
           data-testid={`${testId}-save-default`}
           disabled={busy || !canSave}
           title={!meta.provider || !meta.model ? "无法确认模型路由" : undefined}
-          onClick={() => { void act(() => cockpit.saveReasoningDefault({
-            backend: backend ?? undefined, provider: meta.provider, model: meta.model,
-            baseUrl: meta.baseUrl, apiMode: meta.apiMode, effort: saveValue,
-          }), "已保存为模型默认"); }}
+          onClick={() => { void act(async () => {
+            await cockpit.saveReasoningDefault({
+              backend: backend ?? undefined, provider: meta.provider, model: meta.model,
+              baseUrl: meta.baseUrl, apiMode: meta.apiMode, effort: saveValue,
+            });
+            props.onSaved?.(saveValue);
+          }, "已保存为模型默认"); }}
         >设为模型默认</button>
         {canClear && (
           <button
