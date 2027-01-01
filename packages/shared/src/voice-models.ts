@@ -59,13 +59,35 @@ export const VOICE_TTS_MODELS: VoiceModelOption[] = [
   },
 ];
 
-/** Live voice-call models. Qwen-Audio-4-Live uses `/api-ws/v1/live` and the `session.*` event
- *  protocol, which this build does not drive yet, so only the old Realtime models are offered
- *  here. Adding a model to this list means the live session can actually speak to it. */
+/** Live voice-call models. Each entry's `protocol` selects the WebSocket wire shape:
+ *  · realtime — `/api-ws/v1/realtime`, `session.update` + `input_audio_buffer.append` + `response.create`
+ *  · live     — `/api-ws/v1/live`, `session.update` (with event_id) + `session.input_audio.append`
+ *               + `session.item.create`; the server drives turns (no response.create for the frontend).
+ *  Adding a model here means the live session can actually speak to it. */
 export const VOICE_LIVE_MODELS: VoiceModelOption[] = [
   {
+    id: "qwen-audio-4-live",
+    label: "Qwen-Audio-4-Live（千问4 · 全双工 · 推荐）",
+    family: "qwen4",
+    protocol: "live",
+    voices: [
+      { id: "zhixia", label: "知夏（千问4 默认 · 推荐）" },
+      { id: "yunshu", label: "云舒" },
+      { id: "xiaoman", label: "小满" },
+      { id: "wanfeng", label: "晚风" },
+      { id: "qingyou", label: "青柚" },
+      { id: "poxiao", label: "破晓" },
+      { id: "maiya", label: "麦芽" },
+      { id: "wulong", label: "乌龙" },
+      { id: "xuesong", label: "雪松" },
+      { id: "tinglan", label: "听澜" },
+      { id: "xiyu", label: "溪语" },
+      { id: "nanchuan", label: "南川" },
+    ],
+  },
+  {
     id: "qwen-audio-3.1-realtime-flash",
-    label: "Qwen-Audio-3.1-Realtime-Flash（实时双工 · 默认）",
+    label: "Qwen-Audio-3.1-Realtime-Flash（兼容 · 实时双工）",
     family: "qwen3",
     protocol: "realtime",
     voices: [
@@ -101,28 +123,34 @@ export interface VoiceStack {
   asrBatchModel: string;
   ttsModel: string;
   ttsVoice: string;
+  liveModel: string;
+  liveVoice: string;
 }
 
-/** One click fills the speech-to-text and text-to-speech models + matching voice. Live is
- *  intentionally outside the stack until the Qwen4 Live protocol lands. */
+/** One click fills the speech-to-text, text-to-speech and live-call models + matching voices.
+ *  The Qwen3 stack points live back at the legacy Realtime model, which is the rollback switch. */
 export const VOICE_STACKS: VoiceStack[] = [
   {
     id: "qwen4",
     label: "千问4（最新 · 推荐）",
-    hint: "Qwen-Audio-4 流式/批量识别 + 4-TTS（龙安欢 v4）",
+    hint: "Qwen-Audio-4 流式/批量识别 + 4-TTS（龙安欢 v4）+ 4-Live（知夏）",
     asrModel: "qwen-audio-4-asr-streaming",
     asrBatchModel: "qwen-audio-4-asr",
     ttsModel: "qwen-audio-4-tts",
     ttsVoice: "longanhuan_v4",
+    liveModel: "qwen-audio-4-live",
+    liveVoice: "zhixia",
   },
   {
     id: "qwen3",
     label: "千问3.x（兼容旧版）",
-    hint: "Qwen-Audio-3.1 流式识别 + Qwen3-ASR-Flash + 3.0-TTS（龙安欢 v3.6）",
+    hint: "Qwen-Audio-3.1 流式识别 + Qwen3-ASR-Flash + 3.0-TTS（龙安欢 v3.6）+ 3.1-Realtime（龙安倩）",
     asrModel: "qwen-audio-3.1-asr-flash-streaming",
     asrBatchModel: "qwen3-asr-flash",
     ttsModel: "qwen-audio-3.0-tts-flash",
     ttsVoice: "longanhuan_v3.6",
+    liveModel: "qwen-audio-3.1-realtime-flash",
+    liveVoice: "longanqian_v3.1",
   },
 ];
 
@@ -142,9 +170,10 @@ export function voiceStack(id: VoiceStackId | undefined): VoiceStack | null {
 }
 
 /** Which stack a set of model/voice values matches, or "custom". */
-export function matchVoiceStack(v: { asrModel: string; asrBatchModel: string; ttsModel: string; ttsVoice: string }): VoiceStackId {
+export function matchVoiceStack(v: { asrModel: string; asrBatchModel: string; ttsModel: string; ttsVoice: string; liveModel: string; liveVoice: string }): VoiceStackId {
   for (const s of VOICE_STACKS) {
-    if (s.asrModel === v.asrModel && s.asrBatchModel === v.asrBatchModel && s.ttsModel === v.ttsModel && s.ttsVoice === v.ttsVoice) return s.id;
+    if (s.asrModel === v.asrModel && s.asrBatchModel === v.asrBatchModel && s.ttsModel === v.ttsModel && s.ttsVoice === v.ttsVoice
+      && s.liveModel === v.liveModel && s.liveVoice === v.liveVoice) return s.id;
   }
   return "custom";
 }

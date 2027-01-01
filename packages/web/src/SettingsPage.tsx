@@ -230,6 +230,8 @@ function draftOf(v: SettingsView): Draft {
     asrBatchModel: v.asrBatchModel,
     ttsModel: v.ttsModel,
     ttsVoice: v.ttsVoice,
+    liveModel: v.liveModel ?? "",
+    liveVoice: v.liveVoice ?? "",
   };
   return {
     provider: v.provider,
@@ -859,21 +861,21 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
     });
   };
 
-  /** Apply a shipped voice stack to every ASR/TTS field at once. */
+  /** Apply a shipped voice stack to every ASR/TTS/Live field at once. */
   const applyStack = (id: VoiceStackId): void => {
     const s = voiceStack(id);
     setDraft((cur) => {
       if (!cur) return cur;
       const next: Draft = s
-        ? { ...cur, stack: id, asrModel: s.asrModel, asrBatchModel: s.asrBatchModel, ttsModel: s.ttsModel, ttsVoice: s.ttsVoice }
+        ? { ...cur, stack: id, asrModel: s.asrModel, asrBatchModel: s.asrBatchModel, ttsModel: s.ttsModel, ttsVoice: s.ttsVoice, liveModel: s.liveModel, liveVoice: s.liveVoice }
         : { ...cur, stack: id };
       storeDraft(next, view);
       return next;
     });
   };
 
-  /** Change one ASR/TTS model or voice; the stack badge becomes 自定义 unless it still matches. */
-  const setVoiceModel = (key: "asrModel" | "asrBatchModel" | "ttsModel" | "ttsVoice", value: string): void => {
+  /** Change one ASR/TTS/Live model or voice; the stack badge becomes 自定义 unless it still matches. */
+  const setVoiceModel = (key: "asrModel" | "asrBatchModel" | "ttsModel" | "ttsVoice" | "liveModel" | "liveVoice", value: string): void => {
     setDraft((cur) => {
       if (!cur) return cur;
       const next: Draft = { ...cur, [key]: value };
@@ -1690,8 +1692,8 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
             </div>
           </div>
           <p className="set-hint">
-            千问4方案默认：<code>qwen-audio-4-asr-streaming</code> + <code>qwen-audio-4-asr</code> + <code>qwen-audio-4-tts</code>（龙安欢 v4）。
-            实时通话仍是 <code>qwen-audio-3.1-realtime-flash</code>；Qwen-Audio-4-Live 要换新的 <code>/live</code> 协议，适配完成后会加入上方下拉框。
+            千问4方案默认：<code>qwen-audio-4-asr-streaming</code> + <code>qwen-audio-4-asr</code> + <code>qwen-audio-4-tts</code>（龙安欢 v4）+ <code>qwen-audio-4-live</code>（知夏）。
+            切到千问3.x方案会把实时通话一并切回 <code>qwen-audio-3.1-realtime-flash</code>，可随时当回退开关用。
           </p>
 
           <h4 className="set-subhead">听写（ASR）</h4>
@@ -1787,10 +1789,10 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
 
           <h4 className="set-subhead">实时通话（Live）</h4>
           <p className="set-hint">
-            通话页「实时通话」档：浏览器直连百炼 WebSocket（<code>/api-ws/v1/realtime</code>），
-            当前协议支持 <code>qwen-audio-3.1-realtime-flash</code> / <code>qwen-audio-3.1-realtime-plus</code>。
-            Qwen-Audio-4-Live 使用新的 <code>/api-ws/v1/live</code> 和 <code>session.*</code> 事件协议，
-            需要单独的传输适配（不在本版），所以这里暂不列出，避免选中后连不上。
+            通话页「实时通话」档：浏览器直连百炼 WebSocket，按模型自动选协议——
+            <code>qwen-audio-4-live</code> 走新的 <code>/api-ws/v1/live</code> 全双工 <code>session.*</code> 协议；
+            <code>qwen-audio-3.1-realtime-flash</code> / <code>plus</code> 走旧的 <code>/api-ws/v1/realtime</code>。
+            千问4 使用内置转写，下面的「转写模型」只对 3.1-Realtime 生效。
           </p>
           <div className="set-row">
             <label>模型</label>
@@ -1800,8 +1802,13 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
               onChange={(e) => {
                 const model = e.target.value;
                 const nextVoice = voicesOf(VOICE_LIVE_MODELS, model)[0]?.id ?? draft?.liveVoice ?? "";
-                field("liveModel", model);
-                field("liveVoice", nextVoice);
+                setDraft((cur) => {
+                  if (!cur) return cur;
+                  const next: Draft = { ...cur, liveModel: model, liveVoice: nextVoice };
+                  next.stack = matchVoiceStack(next);
+                  storeDraft(next, view);
+                  return next;
+                });
               }}
             >
               {modelOptions(VOICE_LIVE_MODELS, draft?.liveModel ?? "", [])}
@@ -1812,7 +1819,7 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
             <select
               className="set-select"
               value={draft?.liveVoice ?? ""}
-              onChange={(e) => field("liveVoice", e.target.value)}
+              onChange={(e) => setVoiceModel("liveVoice", e.target.value)}
             >
               {voiceOptions(VOICE_LIVE_MODELS, draft?.liveModel ?? "", draft?.liveVoice ?? "")}
             </select>

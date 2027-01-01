@@ -478,12 +478,14 @@ with `hermes-studio cockpit skill`, which is also why the document is never past
   over its inference WebSocket (`qwen-audio-4-asr-streaming` — words appear as they are
   spoken), batch recognition over the native multimodal-generation endpoint
   (`qwen-audio-4-asr`), synthesis via `SpeechSynthesizer` (`qwen-audio-4-tts`, voice
-  `longanhuan_v4`). The model and voice dropdowns also keep the Qwen3.1 / 3.0 models for
-  one-click fallback; live calls still use `qwen-audio-3.1-realtime-flash` until the
-  Qwen-Audio-4-Live protocol adapter lands.
-  The browser cannot open that socket (the handshake needs an auth header) and the key
-  must not leave the server, so the cockpit owns the upstream connection and the browser
-  relays PCM through `/ws/asr`
+  `longanhuan_v4`). Live calls default to `qwen-audio-4-live` (voice `zhixia`) over the
+  full-duplex `/api-ws/v1/live` `session.*` protocol — every client event carries an
+  `event_id`, turns are server-driven and function calls arrive as `session.event`. The
+  model and voice dropdowns also keep the Qwen3.1 / 3.0 models for one-click fallback; the
+  Qwen3 stack switches live back to `qwen-audio-3.1-realtime-flash` on the legacy
+  `/api-ws/v1/realtime` protocol. For streaming recognition the browser cannot open that
+  socket (the handshake needs an auth header) and the key must not leave the server, so the
+  cockpit owns the upstream connection and the browser relays PCM through `/ws/asr`
 - **hotwords, fixed and dynamic**: a fixed list (`词=权重`, `50` = super-hotword) that goes
   into the recogniser's instant vocabulary, plus entity terms mined from this session's
   own transcript and its neighbours — merged, deduped, capped, and previewable on the
