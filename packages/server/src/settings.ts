@@ -82,6 +82,9 @@ export interface VoiceSettings {
   liveVoice: string;
   liveAsrModel: string;
   liveBaseUrl: string;
+  /** Settings revision that already ran the legacy-default migration. Persisted so choosing
+   *  the Qwen3 stack (whose values equal the old defaults) is not migrated back on restart. */
+  voiceRev?: number;
 }
 
 /** Theme is a config item too (the operator asked for light/dark/follow-system), and it
@@ -635,6 +638,9 @@ function pickModelUsage(raw: unknown): Record<string, number> {
   return out;
 }
 
+/** Bump when a new one-time voice migration ships. Stored in voice.voiceRev. */
+const VOICE_SETTINGS_REV = 2;
+
 const DEFAULTS: VoiceSettings = {
   stack: "qwen4",
   provider: "dashscope",
@@ -668,27 +674,35 @@ const DEFAULTS: VoiceSettings = {
  *  alone and simply labelled `custom`; the Qwen4 stack is still one click away in settings.
  *  Live is checked separately: 0.73/0.74 already moved ASR/TTS to Qwen4 while leaving live on
  *  the old Realtime protocol, so an untouched live pair (3.1-Flash + longanqian_v3.1) now moves
- *  to Qwen4 Live. A hand-picked 3.1 live model is left alone. */
+ *  to Qwen4 Live. 0.73–0.75 did not record a live pick, so a live pair equal to the old defaults
+ *  is treated as untouched; after this revision the persisted marker/revision keeps every
+ *  explicit choice (including the Qwen3 stack) across restarts. */
 function normalizeVoiceInput(raw: Partial<VoiceSettings>): Partial<VoiceSettings> {
   const out: Partial<VoiceSettings> = { ...raw };
-  const untouched = out.asrModel === VOICE_LEGACY_DEFAULTS.asrModel
-    && out.asrBatchModel === VOICE_LEGACY_DEFAULTS.asrBatchModel
-    && out.ttsModel === VOICE_LEGACY_DEFAULTS.ttsModel
-    && out.ttsVoice === VOICE_LEGACY_DEFAULTS.ttsVoice;
-  if (untouched) {
-    const s = voiceStack("qwen4")!;
-    out.asrModel = s.asrModel;
-    out.asrBatchModel = s.asrBatchModel;
-    out.ttsModel = s.ttsModel;
-    out.ttsVoice = s.ttsVoice;
+  const alreadyNormalized = out.voiceRev === VOICE_SETTINGS_REV;
+  // A saved Qwen3 stack is byte-for-byte the legacy default values; never migrate it.
+  const explicitLegacyStack = out.stack === "qwen3";
+  if (!alreadyNormalized && !explicitLegacyStack) {
+    const untouched = out.asrModel === VOICE_LEGACY_DEFAULTS.asrModel
+      && out.asrBatchModel === VOICE_LEGACY_DEFAULTS.asrBatchModel
+      && out.ttsModel === VOICE_LEGACY_DEFAULTS.ttsModel
+      && out.ttsVoice === VOICE_LEGACY_DEFAULTS.ttsVoice;
+    if (untouched) {
+      const s = voiceStack("qwen4")!;
+      out.asrModel = s.asrModel;
+      out.asrBatchModel = s.asrBatchModel;
+      out.ttsModel = s.ttsModel;
+      out.ttsVoice = s.ttsVoice;
+    }
+    const untouchedLive = out.liveModel === VOICE_LEGACY_DEFAULTS.liveModel
+      && out.liveVoice === VOICE_LEGACY_DEFAULTS.liveVoice;
+    if (untouchedLive) {
+      const s = voiceStack("qwen4")!;
+      out.liveModel = s.liveModel;
+      out.liveVoice = s.liveVoice;
+    }
   }
-  const untouchedLive = out.liveModel === VOICE_LEGACY_DEFAULTS.liveModel
-    && out.liveVoice === VOICE_LEGACY_DEFAULTS.liveVoice;
-  if (untouchedLive) {
-    const s = voiceStack("qwen4")!;
-    out.liveModel = s.liveModel;
-    out.liveVoice = s.liveVoice;
-  }
+  out.voiceRev = VOICE_SETTINGS_REV;
   out.stack = matchVoiceStack({
     asrModel: out.asrModel ?? DEFAULTS.asrModel,
     asrBatchModel: out.asrBatchModel ?? DEFAULTS.asrBatchModel,
@@ -1084,6 +1098,7 @@ export function saveSettings(patch: Record<string, unknown>): Settings {
   }
   // a baseUrl typed as the compatible-mode URL still works: store the root for the
   // native endpoints and derive the compatible path from it
+  v.voiceRev = VOICE_SETTINGS_REV;
   v.stack = matchVoiceStack(v);
   cache = { ...cache, voice: v, updatedAt: Date.now() };
   persist();

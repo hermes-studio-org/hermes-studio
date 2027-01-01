@@ -172,11 +172,15 @@ export async function createLiveGrant(opts: {
   const protocol = liveProtocolOf(model);
   const catalog = VOICE_LIVE_MODELS.find((m) => m.id === model);
   const requestedVoice = opts.voice?.trim() || vs.liveVoice?.trim() || LIVE_VOICE_DEFAULT;
-  // Qwen4 Live rejects a voice from the wrong generation: if a stale 3.1 voice is still in
-  // settings, fall back to the picked model's own default. Legacy Realtime models keep
-  // whatever voice was requested (operators may use ids outside our catalog).
-  const voice = protocol === "live" && catalog?.voices?.length && !catalog.voices.some((v) => v.id === requestedVoice)
-    ? catalog.voices[0].id
+  // Qwen4 Live rejects a voice from the previous generation: if a stale 3.1 voice is still in
+  // settings, fall back to the picked model's own default. Unknown ids are passed through so
+  // cloned/custom Qwen4 voices keep working; legacy Realtime models keep every requested voice.
+  const legacyLiveVoices = new Set(
+    VOICE_LIVE_MODELS.filter((m) => m.protocol === "realtime")
+      .flatMap((m) => m.voices?.map((v) => v.id) ?? []),
+  );
+  const voice = protocol === "live" && legacyLiveVoices.has(requestedVoice)
+    ? catalog?.voices?.[0]?.id ?? LIVE_VOICE_DEFAULT
     : requestedVoice;
   const asrModel = vs.liveAsrModel?.trim() || LIVE_ASR_MODEL_DEFAULT;
   const hotwords = vs.hotwords ?? [];
