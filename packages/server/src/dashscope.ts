@@ -136,7 +136,13 @@ export async function dashscopeAsr(audio: Buffer, mime: string, opts: { contextW
   // OpenAI-compatible chat/completions route qwen3-asr-flash uses. Its answer is top-level
   // `text`; keep the old route below for anyone still on the qwen3 batch model.
   if (/^qwen-audio-4-asr(?:-|$)/.test(v.asrBatchModel)) {
-    const format = /mpeg|mp3/i.test(mime) ? "mp3" : /wav/i.test(mime) ? "wav" : /pcm/i.test(mime) ? "pcm" : undefined;
+    // The native endpoint requires parameters.format even when the data URL carries a MIME type;
+    // omitting it fails with "parse parameters failed" for webm/opus recordings (the browser's
+    // MediaRecorder default). Map the common audio MIME subtypes; anything unknown falls back to
+    // the MIME subtype itself, which is what the endpoint accepts for the formats it knows.
+    const rawMime = (mime || "audio/wav").split(";")[0].trim().toLowerCase();
+    const sub = rawMime.startsWith("audio/") ? rawMime.slice(6) : rawMime;
+    const format = ({ "x-wav": "wav", wave: "wav", mpeg: "mp3", "x-m4a": "m4a", "mp4a-latm": "m4a" } as Record<string, string>)[sub] ?? sub;
     const res = await fetchJson(`${root}/api/v1/services/aigc/multimodal-generation/generation`, {
       method: "POST",
       headers: {
@@ -147,7 +153,7 @@ export async function dashscopeAsr(audio: Buffer, mime: string, opts: { contextW
       body: JSON.stringify({
         model: v.asrBatchModel,
         input: { messages },
-        ...(format ? { parameters: { format } } : {}),
+        parameters: { format },
       }),
     }, "dashscope asr");
     const data = (await res.json()) as { text?: string; sentence?: { text?: string }; output?: { choices?: { message?: { content?: { text?: string }[] } }[] } };

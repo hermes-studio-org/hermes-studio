@@ -700,6 +700,14 @@ try {
   const asrBody = seen.asrBodies[seen.asrBodies.length - 1] ?? "";
   check("the ASR request carries an input_audio data URL", /"type":"input_audio"/.test(asrBody) && /data:audio\/wav;base64,/.test(asrBody), asrBody.slice(0, 110));
   check("hotwords ride along as the entity list", /Hermes Studio/.test(asrBody) && /ACP/.test(asrBody), asrBody.slice(0, 160));
+  // MediaRecorder's default upload is audio/webm; the native endpoint rejects a request without
+  // parameters.format with "parse parameters failed", so the webm upload must carry format=webm.
+  const sttWebm = await fetch(`${base2}/api/stt`, { method: "POST", headers: { ...H2, "content-type": "audio/webm" }, body: Buffer.from("fake-webm-input") });
+  const sttWebmBody = await sttWebm.json();
+  const webmBody = seen.asrBodies[seen.asrBodies.length - 1] ?? "";
+  check("Qwen4 batch ASR accepts webm and sends parameters.format=webm",
+    sttWebm.status === 200 && /百炼听写结果/.test(String(sttWebmBody.text ?? "")) && /"format":"webm"/.test(webmBody),
+    `${sttWebm.status} ${webmBody.slice(0, 180)} ${JSON.stringify(sttWebmBody).slice(0, 80)}`);
 
   const modelsEnv = await get2("/api/voice/models");
   check("the model list comes from the 百炼 endpoint", modelsEnv.status === 200 && modelsEnv.body?.total === 3 && modelsEnv.body?.tts?.includes("qwen-audio-3.0-tts-flash"), `status ${modelsEnv.status} ${JSON.stringify(modelsEnv.body)}`);
