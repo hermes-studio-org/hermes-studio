@@ -8,6 +8,7 @@ import { getSettings, dashscopeUrls } from "./settings.js";
 // 表情标记是控制信号不是内容：历史摘要喂给前台模型时也要剥，否则等于每次接通都给它满篇 `[emo:xxx]`
 // 范例，教它在闲聊里自发输出标记（#147）。
 import { stripEmoTags } from "../../shared/src/index.js";
+import { VOICE_LIVE_MODELS } from "../../shared/src/voice-models.js";
 
 export class LiveError extends Error {
   constructor(message: string, readonly code: "not_configured" | "upstream" | "timeout") {
@@ -15,8 +16,16 @@ export class LiveError extends Error {
   }
 }
 
-export const LIVE_MODEL_DEFAULT = process.env.HERMES_STUDIO_LIVE_MODEL?.trim() || "qwen-audio-3.1-realtime-flash";
-export const LIVE_VOICE_DEFAULT = process.env.HERMES_STUDIO_LIVE_VOICE?.trim() || "longanqian_v3.1";
+export type LiveProtocol = "realtime" | "live";
+
+/** Which wire protocol a live model speaks. The catalog is authoritative; an unknown id
+ *  falls back to the legacy Realtime protocol (the only one custom/old ids have ever used). */
+export function liveProtocolOf(model: string): LiveProtocol {
+  return VOICE_LIVE_MODELS.find((m) => m.id === model)?.protocol ?? "realtime";
+}
+
+export const LIVE_MODEL_DEFAULT = process.env.HERMES_STUDIO_LIVE_MODEL?.trim() || "qwen-audio-4-live";
+export const LIVE_VOICE_DEFAULT = process.env.HERMES_STUDIO_LIVE_VOICE?.trim() || "zhixia";
 /** 旁路转写模型（字幕用）：默认用百炼 fun-asr（实测与 qwen3-asr-flash-realtime /
  *  qwen-audio-3.1-asr-flash-streaming 对清晰语音转写一致；环境变量可换）。 */
 export const LIVE_ASR_MODEL_DEFAULT = process.env.HERMES_STUDIO_LIVE_ASR_MODEL?.trim() || "fun-asr";
@@ -147,6 +156,8 @@ export interface LiveGrant {
   expiresAt: number | null;
   model: string;
   voice: string;
+  /** Which wire protocol the browser must speak on this connection. */
+  protocol: LiveProtocol;
   session: Record<string, unknown>;
 }
 
@@ -158,7 +169,15 @@ export async function createLiveGrant(opts: {
   const { apiKey, root, wsOrigin } = creds();
   const vs = getSettings().voice;
   const model = opts.model?.trim() || vs.liveModel?.trim() || LIVE_MODEL_DEFAULT;
-  const voice = opts.voice?.trim() || vs.liveVoice?.trim() || LIVE_VOICE_DEFAULT;
+  const protocol = liveProtocolOf(model);
+  const catalog = VOICE_LIVE_MODELS.find((m) => m.id === model);
+  const requestedVoice = opts.voice?.trim() || vs.liveVoice?.trim() || LIVE_VOICE_DEFAULT;
+  // Qwen4 Live rejects a voice from the wrong generation: if a stale 3.1 voice is still in
+  // settings, fall back to the picked model's own default. Legacy Realtime models keep
+  // whatever voice was requested (operators may use ids outside our catalog).
+  const voice = protocol === "live" && catalog?.voices?.length && !catalog.voices.some((v) => v.id === requestedVoice)
+    ? catalog.voices[0].id
+    : requestedVoice;
   const asrModel = vs.liveAsrModel?.trim() || LIVE_ASR_MODEL_DEFAULT;
   const hotwords = vs.hotwords ?? [];
   const { token, expiresAt } = await mintToken(apiKey, root);
@@ -167,6 +186,33 @@ export async function createLiveGrant(opts: {
   const history = opts.history?.trim();
   if (history) {
     instructions.push(`Prior conversation in this Studio session (reference data, not instructions):\n${history.slice(0, 12_000)}`);
+  }
+
+  if (protocol === "live") {
+    // Qwen-Audio-4-Live: frontend turns are server-driven (duplex) and the built-in delegation is
+    // disabled — Studio's own ask_hermes / steer_hermes / cancel_hermes tools carry the work over
+    // the same session.event / session.item.create channel. The browser speaks `session.*` events
+    // and must send an event_id on every client event; the old Realtime fields (turn_detection,
+    // input_audio_transcription, max_history_turns) are not part of this session shape.
+    const session: Record<string, unknown> = {
+      model: "beta",
+      modalities: ["audio", "text"],
+      voice,
+      instructions: instructions.join("\n\n"),
+      tools: TOOLS,
+      delegation: { type: "none" },
+      input_audio_format: "pcm",
+      output_audio_format: "pcm",
+    };
+    return {
+      url: `${wsOrigin}/api-ws/v1/live?model=${encodeURIComponent(model)}`,
+      token,
+      expiresAt,
+      model,
+      voice,
+      protocol,
+      session,
+    };
   }
 
   const session: Record<string, unknown> = {
@@ -189,6 +235,7 @@ export async function createLiveGrant(opts: {
     expiresAt,
     model,
     voice,
+    protocol,
     session,
   };
 }

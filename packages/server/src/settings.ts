@@ -655,9 +655,9 @@ const DEFAULTS: VoiceSettings = {
   correctedHotwords: [],
   dynamicHotwords: true,
   hotwordLimit: 100,
-  // 百炼 Qwen realtime 默认；可在设置里改成同协议的其他模型 / 音色 / 端点
-  liveModel: "qwen-audio-3.1-realtime-flash",
-  liveVoice: "longanqian_v3.1",
+  // 百炼 Qwen4 Live 默认；设置里可切回 3.1-Realtime（旧 /realtime 协议）作为回退
+  liveModel: "qwen-audio-4-live",
+  liveVoice: "zhixia",
   liveAsrModel: "fun-asr",
   liveBaseUrl: "",
 };
@@ -665,7 +665,10 @@ const DEFAULTS: VoiceSettings = {
 /** One-time upgrade for installations that never touched the old shipped defaults.
  *  The ASR/TTS values were exactly what 0.72.x defaulted to, so moving them to the Qwen4
  *  stack preserves the operator's key, endpoint and hotwords. Anything hand-edited is left
- *  alone and simply labelled `custom`; the Qwen4 stack is still one click away in settings. */
+ *  alone and simply labelled `custom`; the Qwen4 stack is still one click away in settings.
+ *  Live is checked separately: 0.73/0.74 already moved ASR/TTS to Qwen4 while leaving live on
+ *  the old Realtime protocol, so an untouched live pair (3.1-Flash + longanqian_v3.1) now moves
+ *  to Qwen4 Live. A hand-picked 3.1 live model is left alone. */
 function normalizeVoiceInput(raw: Partial<VoiceSettings>): Partial<VoiceSettings> {
   const out: Partial<VoiceSettings> = { ...raw };
   const untouched = out.asrModel === VOICE_LEGACY_DEFAULTS.asrModel
@@ -679,11 +682,20 @@ function normalizeVoiceInput(raw: Partial<VoiceSettings>): Partial<VoiceSettings
     out.ttsModel = s.ttsModel;
     out.ttsVoice = s.ttsVoice;
   }
+  const untouchedLive = out.liveModel === VOICE_LEGACY_DEFAULTS.liveModel
+    && out.liveVoice === VOICE_LEGACY_DEFAULTS.liveVoice;
+  if (untouchedLive) {
+    const s = voiceStack("qwen4")!;
+    out.liveModel = s.liveModel;
+    out.liveVoice = s.liveVoice;
+  }
   out.stack = matchVoiceStack({
     asrModel: out.asrModel ?? DEFAULTS.asrModel,
     asrBatchModel: out.asrBatchModel ?? DEFAULTS.asrBatchModel,
     ttsModel: out.ttsModel ?? DEFAULTS.ttsModel,
     ttsVoice: out.ttsVoice ?? DEFAULTS.ttsVoice,
+    liveModel: out.liveModel ?? DEFAULTS.liveModel,
+    liveVoice: out.liveVoice ?? DEFAULTS.liveVoice,
   });
   return out;
 }
@@ -1013,8 +1025,9 @@ function fieldError(field: string, message: string): Error {
  *  config reaches an external API with the operator's credentials. */
 export function saveSettings(patch: Record<string, unknown>): Settings {
   const v = { ...cache.voice };
-  // Choosing a stack is the one-click path: fill the four fields atomically before individual
-  // field picks, so an old page that only knows a subset cannot leave a half-switched stack.
+  // Choosing a stack is the one-click path: fill the ASR/TTS/Live fields atomically before
+  // individual field picks, so an old page that only knows a subset cannot leave a half-switched
+  // stack. Live is part of the stack now that Qwen4 Live speaks its own protocol.
   if ("stack" in patch && !["qwen4", "qwen3", "custom"].includes(String(patch.stack))) {
     throw fieldError("voice.stack", "invalid voice stack");
   }
@@ -1024,6 +1037,8 @@ export function saveSettings(patch: Record<string, unknown>): Settings {
     v.asrBatchModel = chosenStack.asrBatchModel;
     v.ttsModel = chosenStack.ttsModel;
     v.ttsVoice = chosenStack.ttsVoice;
+    v.liveModel = chosenStack.liveModel;
+    v.liveVoice = chosenStack.liveVoice;
   }
   const pick = <K extends keyof VoiceSettings>(k: K, ok: (x: unknown) => x is VoiceSettings[K]): boolean => {
     if (!(k in patch)) return false;

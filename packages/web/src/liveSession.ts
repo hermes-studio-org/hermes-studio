@@ -18,6 +18,8 @@ export interface LiveGrant {
   token: string;
   model: string;
   voice: string;
+  /** realtime = legacy /api-ws/v1/realtime; live = Qwen4 /api-ws/v1/live (session.* events). */
+  protocol?: "realtime" | "live";
   session: Record<string, unknown>;
 }
 
@@ -69,6 +71,22 @@ export class LiveSession {
   private micProc: MicProcessor | null = null;
   private closed = false;
   private ready = false;
+  /** Which wire protocol this connection speaks (Qwen4 Live is server-driven). */
+  private proto: "realtime" | "live" = "realtime";
+  private eidSeq = 0;
+  /** Qwen4 Live has no response.created/done or user-transcript.completed; these track the
+   *  current utterance/turn and finalize it after a quiet gap. */
+  private liveActive = false;
+  private liveUser = "";
+  private liveUserItem = "";
+  private liveUserSeq = 0;
+  private liveUserTimer: ReturnType<typeof setTimeout> | null = null;
+  private liveAssistant = "";
+  private liveAssistantItem = "";
+  private liveAssistantSeq = 0;
+  private liveQuietTimer: ReturnType<typeof setTimeout> | null = null;
+  private liveResponseTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastLiveActivity = 0;
   private muted = false;
   private responding = false;
   private delegateBusy = false;
@@ -106,6 +124,7 @@ export class LiveSession {
       throw new Error(data.error || `接通失败 (${res.status})`);
     }
     const grant = (await res.json()) as LiveGrant;
+    this.proto = grant.protocol === "live" ? "live" : "realtime";
     if (this.closed) return;
 
     // 音频上下文必须在用户手势的调用栈里创建/恢复（从通话按钮切换过来时正好在栈里）。
@@ -147,7 +166,8 @@ export class LiveSession {
     ws.onopen = () => {
       if (this.closed) return;
       // 先按文档形状把 session 配置发过去（voice/modalities/turn_detection/tools/instructions/hotwords）。
-      ws.send(JSON.stringify({ type: "session.update", session: grant.session }));
+      // Qwen4 /live 的每个客户端事件都必须带 event_id，否则会被拒（Missing parameter 'event_id'）。
+      ws.send(JSON.stringify({ type: "session.update", ...(this.liveProto ? { event_id: this.nextEventId() } : {}), session: grant.session }));
     };
     ws.onmessage = (ev) => {
       if (this.closed) return;
@@ -194,6 +214,18 @@ export class LiveSession {
     this.muted = muted;
   }
 
+  private get liveProto(): boolean {
+    return this.proto === "live";
+  }
+
+  private nextEventId(): string {
+    return `studio_${Date.now().toString(36)}_${++this.eidSeq}`;
+  }
+
+  private wsSendLive(type: string, fields: Record<string, unknown> = {}): boolean {
+    return this.wsSend({ type, event_id: this.nextEventId(), ...fields });
+  }
+
   /** 是否还在出声（这一轮 response 还没结束，或队列里还有没播完的音频）。
    *  用 AudioContext 时钟判断剩余音频，而不是只数 activeSources：端上没有真正出声
    *  （标签页静音 / AudioContext 被挂起）时 onended 可能很久不来，字幕会一直等它安静。 */
@@ -216,15 +248,26 @@ export class LiveSession {
     let sum = 0;
     for (let i = 0; i < processed.length; i++) sum += processed[i] * processed[i];
     this.micRms = Math.sqrt(sum / processed.length);
-    if (this.muted || this.closed || !this.ready) return;
+    if (this.closed || !this.ready) return;
+    if (this.muted && !this.liveProto) return;
     const ws = this.ws;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     const pcm = resampleToPcm16(processed, this.ctx?.sampleRate ?? 48000, INPUT_RATE);
-    const bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+    // Qwen4 Live is server-driven: keeping the audio stream alive (silence while muted) is what
+    // lets a text say()/instruction trigger a reply. The muted mic still never leaves the browser.
+    const bytes = this.muted ? new Uint8Array(pcm.byteLength) : new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+    if (this.liveProto) {
+      this.wsSendLive("session.input_audio.append", { audio: b64encode(bytes) });
+      return;
+    }
     ws.send(JSON.stringify({ type: "input_audio_buffer.append", audio: b64encode(bytes) }));
   }
 
   private onEvent(ev: Record<string, unknown>): void {
+    if (this.liveProto) {
+      this.onLiveEvent(ev);
+      return;
+    }
     const type = String(ev.type ?? "");
     switch (type) {
       case "session.updated": {
@@ -358,6 +401,201 @@ export class LiveSession {
     }
   }
 
+  /** Qwen-Audio-4-Live (`/api-ws/v1/live`) event adapter. The server drives turns: there are no
+   *  response.created/done or transcript.completed events, so we synthesize turn boundaries and
+   *  finalize after a quiet gap, and signal function calls via session.event. */
+  private onLiveEvent(ev: Record<string, unknown>): void {
+    const type = String(ev.type ?? "");
+    switch (type) {
+      case "session.updated": {
+        this.ready = true;
+        this.syncPhase();
+        return;
+      }
+      case "session.input_transcript.delta": {
+        const piece = String(ev.delta ?? ev.text ?? "");
+        if (!piece) return;
+        if (!this.liveUserItem) this.liveUserItem = `live-u-${++this.liveUserSeq}`;
+        this.liveUser += piece;
+        this.userText = this.liveUser;
+        this.h.onUserText(this.liveUser, false, { item: this.liveUserItem });
+        if (this.liveUserTimer) clearTimeout(this.liveUserTimer);
+        this.liveUserTimer = setTimeout(() => this.finalizeLiveUser(), 900);
+        return;
+      }
+      case "session.output_transcript.delta": {
+        const piece = String(ev.delta ?? ev.text ?? "");
+        if (!piece) return;
+        this.ensureLiveAssistant();
+        this.liveAssistant += piece;
+        this.curAssistant = this.liveAssistant;
+        this.sawAudioTranscript = true;
+        this.h.onAssistantText(this.liveAssistant, false, { item: this.liveAssistantItem, relayed: this.curRelayed });
+        this.touchLiveOutput();
+        return;
+      }
+      case "session.output_audio.delta": {
+        if (typeof ev.delta !== "string" || !ev.delta) return;
+        // Qwen4 streams silent frames even when idle; don't play or treat those as a turn.
+        if (!this.isAudibleAudio(ev.delta)) return;
+        this.ensureLiveAssistant();
+        this.sawAudio = true;
+        this.playAudio(ev.delta);
+        this.touchLiveOutput();
+        return;
+      }
+      case "session.output_audio.interrupted": {
+        // 用户开口打断：服务端已经停止本轮，本地清缓冲；字幕只保留被打断前响过的部分。
+        if (this.liveActive && this.curItem) {
+          this.cutHeard.set(this.curItem, this.curAssistant);
+          this.h.onAssistantCut?.(this.curItem, this.curAssistant);
+        }
+        this.flushPlayback();
+        this.speechQueue = [];
+        this.nextRelayed = false;
+        this.nextMood = null;
+        this.finishLiveAssistant();
+        this.setPhase(this.delegateBusy ? "thinking" : "listening");
+        return;
+      }
+      case "session.event": {
+        const inner = (ev.event ?? {}) as {
+          type?: string;
+          item?: { type?: string; name?: string; call_id?: string; arguments?: string; status?: string };
+        };
+        if (inner.type !== "response.output_item.done") return;
+        const item = inner.item ?? {};
+        if (item.type !== "function_call" || !item.call_id || !item.name) return;
+        if (item.status === "cancelled" || item.status === "incomplete" || item.status === "failed") return;
+        if (this.ranCalls.has(item.call_id)) return;
+        this.ranCalls.add(item.call_id);
+        this.h.onToolCall(item.call_id, item.name, String(item.arguments ?? ""));
+        return;
+      }
+      case "session.closed": {
+        if (!this.closed) {
+          this.closed = true;
+          this.teardown();
+          this.h.onClosed(String(ev.reason || "连接已断开"));
+        }
+        return;
+      }
+      case "error": {
+        const err = (ev.error ?? ev) as { message?: string; code?: string };
+        this.h.onError(err.message || err.code || "实时语音错误");
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  private finalizeLiveUser(): void {
+    this.liveUserTimer = null;
+    if (!this.liveUserItem) return;
+    const text = this.liveUser;
+    const item = this.liveUserItem;
+    this.liveUser = "";
+    this.liveUserItem = "";
+    if (text.trim()) this.h.onUserText(text, true, { item });
+  }
+
+  private isAudibleAudio(b64: string): boolean {
+    const bytes = b64decode(b64);
+    if (bytes.byteLength < 2) return false;
+    const pcm = new Int16Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 2));
+    for (let i = 0; i < pcm.length; i++) {
+      if (Math.abs(pcm[i]) >= 16) return true;
+    }
+    return false;
+  }
+
+  private ensureLiveAssistant(): void {
+    if (this.liveActive) return;
+    this.liveActive = true;
+    this.responding = true;
+    this.sawAudio = false;
+    this.sawAudioTranscript = false;
+    this.liveAssistant = "";
+    this.curAssistant = "";
+    this.liveAssistantItem = `live-a-${++this.liveAssistantSeq}`;
+    this.curItem = this.liveAssistantItem;
+    this.curRelayed = this.nextRelayed;
+    this.nextRelayed = false;
+    const mood = this.nextMood;
+    this.nextMood = null;
+    if (this.curRelayed && mood) this.h.onMood?.(mood);
+    this.h.onAssistantText("", false, { item: this.curItem, relayed: this.curRelayed });
+    if (this.liveResponseTimer) { clearTimeout(this.liveResponseTimer); this.liveResponseTimer = null; }
+    this.syncPhase();
+  }
+
+  private touchLiveOutput(): void {
+    this.lastLiveActivity = Date.now();
+    this.responding = true;
+    if (this.liveResponseTimer) { clearTimeout(this.liveResponseTimer); this.liveResponseTimer = null; }
+    if (this.liveQuietTimer) clearTimeout(this.liveQuietTimer);
+    this.liveQuietTimer = setTimeout(() => this.maybeFinishLiveAssistant(), 1000);
+    this.syncPhase();
+  }
+
+  private maybeFinishLiveAssistant(): void {
+    this.liveQuietTimer = null;
+    if (!this.liveActive) return;
+    if (Date.now() - this.lastLiveActivity < 1000 || this.liveAudioStillPlaying()) {
+      this.liveQuietTimer = setTimeout(() => this.maybeFinishLiveAssistant(), 250);
+      return;
+    }
+    this.finishLiveAssistant();
+  }
+
+  private liveAudioStillPlaying(): boolean {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== "running") return false;
+    return this.nextAt - ctx.currentTime > 0.05;
+  }
+
+  private finishLiveAssistant(): void {
+    if (this.liveQuietTimer) { clearTimeout(this.liveQuietTimer); this.liveQuietTimer = null; }
+    if (this.liveResponseTimer) { clearTimeout(this.liveResponseTimer); this.liveResponseTimer = null; }
+    const wasActive = this.liveActive;
+    const item = this.liveAssistantItem;
+    const relayed = this.curRelayed;
+    let full = this.liveAssistant;
+    const cut = item ? this.cutHeard.get(item) : undefined;
+    if (cut !== undefined) {
+      full = cut;
+      if (item) this.cutHeard.delete(item);
+    }
+    this.liveActive = false;
+    this.responding = false;
+    this.liveAssistant = "";
+    this.liveAssistantItem = "";
+    this.curAssistant = "";
+    this.curItem = "";
+    this.curRelayed = false;
+    if (wasActive && full.trim()) {
+      this.h.onAssistantText(full, true, { item, relayed });
+    }
+    this.syncPhase();
+    this.pump();
+  }
+
+  /** After a text say()/tool output the live server starts a turn on its own when audio is
+   *  streaming; arm a release so a missed turn can't wedge the speech queue forever. */
+  private armLiveResponseWait(): void {
+    if (this.liveResponseTimer) clearTimeout(this.liveResponseTimer);
+    this.liveResponseTimer = setTimeout(() => {
+      this.liveResponseTimer = null;
+      if (this.liveActive || !this.responding) return;
+      this.responding = false;
+      this.nextRelayed = false;
+      this.nextMood = null;
+      this.syncPhase();
+      this.pump();
+    }, 8000);
+  }
+
   private playAudio(b64: string): void {
     const ctx = this.ctx;
     if (!ctx || this.closed) return;
@@ -411,6 +649,19 @@ export class LiveSession {
 
   /** QA seam (window.__liveCall): inject a text user turn as if it had been spoken. */
   sendText(text: string): void {
+    if (this.liveProto) {
+      if (!this.wsSendLive("session.item.create", {
+        item: { type: "message", role: "user", content: [{ type: "input_text", text }] },
+      })) return;
+      this.nextRelayed = false;
+      this.responding = true;
+      this.sawAudio = false;
+      this.sawAudioTranscript = false;
+      this.curAssistant = "";
+      this.armLiveResponseWait();
+      this.syncPhase();
+      return;
+    }
     this.wsSend({
       type: "conversation.item.create",
       item: { type: "message", role: "user", content: [{ type: "input_text", text }] },
@@ -430,6 +681,12 @@ export class LiveSession {
   /** Quiet internal note (visible to the model, not spoken, no response). */
   note(text: string): void {
     if (!text.trim()) return;
+    if (this.liveProto) {
+      this.wsSendLive("session.item.create", {
+        item: { type: "message", role: "user", content: [{ type: "input_text", text: `<system>${text}</system>` }] },
+      });
+      return;
+    }
     this.wsSend({
       type: "conversation.item.create",
       item: { type: "message", role: "user", content: [{ type: "input_text", text: `<system>${text}</system>` }] },
@@ -438,6 +695,23 @@ export class LiveSession {
 
   /** Answer a function call: send its output; optionally trigger an immediate spoken acknowledgement. */
   sendToolOutput(callId: string, output: unknown, opts: { respond?: boolean } = {}): void {
+    if (this.liveProto) {
+      if (!this.wsSendLive("session.item.create", {
+        item: { type: "function_call_output", call_id: callId, output: JSON.stringify(output) },
+      })) return;
+      if (opts.respond !== false) {
+        // Qwen4 Live answers a function_call_output on its own (no response.create / no
+        // conversation.item.create): the acknowledgement is simply the next server turn.
+        this.nextRelayed = false;
+        this.responding = true;
+        this.sawAudio = false;
+        this.sawAudioTranscript = false;
+        this.curAssistant = "";
+        this.armLiveResponseWait();
+        this.syncPhase();
+      }
+      return;
+    }
     this.wsSend({
       type: "conversation.item.create",
       item: { type: "function_call_output", call_id: callId, output: JSON.stringify(output) },
@@ -453,20 +727,47 @@ export class LiveSession {
     if (this.closed || !this.ready || this.responding) return;
     const next = this.speechQueue.shift();
     if (!next) return;
+    if (this.liveProto && next.kind === "create") {
+      // A tool ack in Qwen4 Live is triggered by function_call_output itself, not a queue item.
+      this.pump();
+      return;
+    }
     this.nextRelayed = next.kind === "say" || next.kind === "wrap";
     this.nextMood = next.kind === "say" ? (next.mood ?? null) : null;
     if (next.kind === "say") {
       const text = `<system>Say this to the user now, word for word, then stop: ${next.text}</system>`;
-      this.wsSend({
-        type: "conversation.item.create",
-        item: { type: "message", role: "user", content: [{ type: "input_text", text }] },
-      });
+      if (this.liveProto) {
+        if (!this.wsSendLive("session.item.create", {
+          item: { type: "message", role: "user", content: [{ type: "input_text", text }] },
+        })) return;
+      } else {
+        this.wsSend({
+          type: "conversation.item.create",
+          item: { type: "message", role: "user", content: [{ type: "input_text", text }] },
+        });
+      }
     } else if (next.kind === "wrap") {
       const text = `<system>${next.text}</system>`;
-      this.wsSend({
-        type: "conversation.item.create",
-        item: { type: "message", role: "user", content: [{ type: "input_text", text }] },
-      });
+      if (this.liveProto) {
+        if (!this.wsSendLive("session.item.create", {
+          item: { type: "message", role: "user", content: [{ type: "input_text", text }] },
+        })) return;
+      } else {
+        this.wsSend({
+          type: "conversation.item.create",
+          item: { type: "message", role: "user", content: [{ type: "input_text", text }] },
+        });
+      }
+    }
+    if (this.liveProto) {
+      // No response.create on the frontend of /live: text while audio streams starts the turn.
+      this.responding = true;
+      this.sawAudio = false;
+      this.sawAudioTranscript = false;
+      this.curAssistant = "";
+      this.armLiveResponseWait();
+      this.syncPhase();
+      return;
     }
     if (!this.wsSend({ type: "response.create" })) return;
     this.responding = true;
@@ -484,7 +785,8 @@ export class LiveSession {
     }
     this.flushPlayback();
     this.speechQueue = [];
-    if (this.responding) this.wsSend({ type: "response.cancel" });
+    if (this.responding && !this.liveProto) this.wsSend({ type: "response.cancel" });
+    if (this.liveProto) this.finishLiveAssistant();
     this.delegateBusy = false;
     this.nextRelayed = false;
     this.nextMood = null;
@@ -493,11 +795,15 @@ export class LiveSession {
 
   close(): void {
     if (this.closed) return;
+    if (this.liveProto) this.wsSendLive("session.close");
     this.closed = true;
     this.teardown();
   }
 
   private teardown(): void {
+    if (this.liveUserTimer) { clearTimeout(this.liveUserTimer); this.liveUserTimer = null; }
+    if (this.liveQuietTimer) { clearTimeout(this.liveQuietTimer); this.liveQuietTimer = null; }
+    if (this.liveResponseTimer) { clearTimeout(this.liveResponseTimer); this.liveResponseTimer = null; }
     try { this.proc?.disconnect(); } catch { /* ignore */ }
     try { this.srcNode?.disconnect(); } catch { /* ignore */ }
     try { this.sinkGain?.disconnect(); } catch { /* ignore */ }
