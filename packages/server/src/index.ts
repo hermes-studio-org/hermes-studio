@@ -3548,6 +3548,48 @@ async function post(path){const r=await fetch(path,{method:'POST'});alert(r.ok?'
         return send(res, 400, { error: describeAcpError(e) });
       }
     }
+    // Per-model, route-scoped reasoning defaults. The fork reads the same profile file, so a default
+    // saved from the new-chat page is inherited by the next session (and by other surfaces).
+    if (url.pathname === "/api/reasoning-defaults") {
+      const pickBackend = (raw: unknown): string | null => {
+        const want = typeof raw === "string" ? raw.trim() : "";
+        return want ? (store.getBackend(want) ? want : null)
+          : (store.listBackends().find((r) => r.kind === "hermes")?.id ?? null);
+      };
+      if (req.method === "GET") {
+        const want = url.searchParams.get("backend") ?? "";
+        const backend = pickBackend(want);
+        if (!backend) return send(res, 400, { error: `unknown backend: ${want}` });
+        const profile = url.searchParams.has("profile") ? (url.searchParams.get("profile") ?? "") : undefined;
+        try {
+          return send(res, 200, mgr.reasoningDefaultsOf(backend, profile === undefined ? {} : { profile }));
+        } catch (e) {
+          return send(res, 400, { error: describeAcpError(e) });
+        }
+      }
+      if (req.method === "POST" || req.method === "DELETE") {
+        const body = await readJson(req).catch(() => null);
+        if (!body) return send(res, 400, { error: "malformed JSON body" });
+        const want = String(body.backend ?? "").trim();
+        const backend = pickBackend(want);
+        if (!backend) return send(res, 400, { error: `unknown backend: ${want}` });
+        const profile = body.profile === undefined ? undefined : (body.profile === null ? "" : String(body.profile));
+        const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
+        const input = {
+          provider: str(body.provider), model: str(body.model), baseUrl: str(body.baseUrl),
+          apiMode: str(body.apiMode), effort: str(body.effort),
+        };
+        try {
+          const r = (req.method === "DELETE"
+            ? mgr.clearReasoningDefault(backend, input, profile === undefined ? {} : { profile })
+            : mgr.saveReasoningDefault(backend, input, profile === undefined ? {} : { profile }));
+          if (!r.ok) return send(res, 409, r);
+          return send(res, 200, r);
+        } catch (e) {
+          return send(res, 400, { error: describeAcpError(e) });
+        }
+      }
+    }
     if (url.pathname === "/api/settings" && req.method === "GET") {
       return send(res, 200, publicSettings());
     }

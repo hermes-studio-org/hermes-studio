@@ -64,7 +64,7 @@ version and `+build<N>` say exactly which baseline and which fork build this is.
 `studio/vX.Y.Z/...` format used a fork-build counter that could be mistaken for an upstream
 version, so it is retired. `N` counts fork builds of that upstream baseline; a new upstream release starts again at `build1`. The timestamp in the last segment sorts, so "newest" is a `sort -V`.
 
-**Current integration build: `studio/hermes-1.1.2+build2/merge-20261230-2307`** — the newest tag on the fork,
+**Current integration build: `studio/hermes-1.1.2+build3/merge-20270101-1149`** — the newest tag on the fork,
 built on Hermes `v1.1.2`. Build 1 rebased the fork's ACP patches onto upstream v1.1.2 (65 carried commits plus
 one alignment fix) and re-implemented the compaction fixes on the new `agent/compaction/` architecture; build 2
 adds the ACP side of the native Hermes goal bar (#186): goal snapshots as `_meta.hermes.kind="goal"` state
@@ -75,7 +75,11 @@ prompt refresh as `/refresh` over ACP and gateway `slash.exec` (#181), a self-re
 steers (#169), background-task snapshots on ACP sessions, early completion frames when settlement writes are
 slow, and the `hermesStudio.surfaceV1` capability declaration on the ACP initialize response. It still carries
 structured `statusKind` values on status frames and logs unknown toolset names requested by a cockpit; both
-replace silent prose/name guessing in older builds.
+replace silent prose/name guessing in older builds. Build 3 adds route-scoped reasoning defaults with
+explicit sources and the Persistent eligibility/runtime projection (#190): picker ids carrying a
+provider prefix now resolve to the same model capability, saved defaults match by canonical model,
+provider and endpoint (unknown endpoints fail closed), and ACP exposes the inherited/default source,
+per-model catalog, and Persistent availability without offering an ineligible route.
 This line is for orientation only, not the source of truth: the
 `TAG=$(…)` step below resolves the newest one on every run, so read it there if this sentence
 never looks stale.

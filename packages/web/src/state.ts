@@ -212,6 +212,8 @@ export interface BackendHandshakeView {
     type?: string | null;
     category?: string | null;
     options?: { value: string; name: string | null; description?: string | null }[] | null;
+    /** Fork reasoning source/capability meta from the option's ACP `_meta` (issue #190). */
+    meta?: Record<string, unknown> | null;
   }[];
   /** `names`/`descriptions` travel with the ids so the start page can label a model the way the
    *  chat page does. A snapshot written before they existed simply lacks them — the picker then
@@ -1896,6 +1898,38 @@ export class Cockpit {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ modelId, ...(backend ? { backend } : {}) }),
+    }, { retry: false });
+  }
+
+  /** Per-model, route-scoped reasoning defaults for the backend's current profile. */
+  async reasoningDefaults(backend?: string): Promise<{
+    ok: boolean; file: string | null; defaults: {
+      provider: string; model: string; api_mode: string; base_url: string; effort: string;
+    }[]; reason?: string;
+  }> {
+    const qs = backend ? `?backend=${encodeURIComponent(backend)}` : "";
+    return await this.#req(`/api/reasoning-defaults${qs}`);
+  }
+
+  async saveReasoningDefault(input: {
+    provider?: string | null; model?: string | null; baseUrl?: string | null;
+    apiMode?: string | null; effort?: string | null; backend?: string;
+  }): Promise<{ ok: boolean; changed?: boolean; reason?: string }> {
+    return await this.#req(`/api/reasoning-defaults`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(input),
+    }, { retry: false });
+  }
+
+  async clearReasoningDefault(input: {
+    provider?: string | null; model?: string | null; baseUrl?: string | null;
+    apiMode?: string | null; backend?: string;
+  }): Promise<{ ok: boolean; changed?: boolean; reason?: string }> {
+    return await this.#req(`/api/reasoning-defaults`, {
+      method: "DELETE",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(input),
     }, { retry: false });
   }
 

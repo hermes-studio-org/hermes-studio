@@ -2555,6 +2555,21 @@ body.pane-dragging-row * { cursor: row-resize !important; }
   padding: 4px; box-shadow: 0 14px 34px rgba(0, 0, 0, 0.45);
 }
 .tb-list.wide { min-width: 320px; }
+/* Reasoning source/default + Persistent status inside the effort list (issue #190). */
+.reasoning-meta {
+  display: flex; flex-direction: column; gap: 4px; margin-top: 4px; padding: 6px 7px 4px;
+  border-top: 1px solid var(--line); font-size: 11px; color: var(--text-dim);
+}
+.reasoning-meta-source { display: flex; flex-wrap: wrap; gap: 3px; }
+.reasoning-meta-effective { color: var(--text); }
+.reasoning-meta-persistent { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; color: var(--text); }
+.reasoning-meta-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.reasoning-meta-actions button, .reasoning-meta-persistent button {
+  background: var(--bg-panel); border: 1px solid var(--line); border-radius: 6px;
+  color: var(--text); font-size: 11px; padding: 2px 5px; cursor: pointer; font-family: inherit;
+}
+.reasoning-meta-actions button:disabled { opacity: 0.42; cursor: default; }
+.reasoning-meta-note { color: var(--text-dim); }
 /* The model list is the tall one: the filter box and the group headings stay put and only the rows
    scroll. Before, with an agent that knows 439 models, the filter box scrolled away with the list
    and after one flick nobody could tell which provider they were looking at. AionUi pins its search

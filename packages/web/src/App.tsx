@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { useDismiss, useEscape, usePopoverFit } from "./useDismiss";
 import { UsageToolsPanel } from "./UsageToolsPanel";
 import { ModelList } from "./ModelList";
+import { ReasoningControls } from "./ReasoningControls";
 import { Toast, useToast } from "./Toast";
 import type { ModelSwitchScope } from "../../shared/src/index";
 import { modelProvider, shortModelName, startModelValue } from "./modelNames";
@@ -75,7 +76,7 @@ import { IconActivity, IconArrowDown, IconArrowLeft, IconArrowUp, IconArchive, I
 import { PANES, headPanes, readPair, useIdeStatus, useWide, type ViewTab } from "./panes";
 import { stripEmoTags } from "./tusMood";
 import type { ClientCommand, PermissionDecision, PermissionDiff, PermissionRequestView, PromptAttachment, SessionInfo, SessionStage, StatusNoteItem, TurnTrace, UsageView } from "../../shared/src/index";
-import { SESSION_STAGES, STAGE_LABEL } from "../../shared/src/index";
+import { SESSION_STAGES, STAGE_LABEL, reasoningMetaOf } from "../../shared/src/index";
 import { IMAGE_TYPES, MAX_IMAGE_BYTES, attachmentError, draftToAttachment, linkDraft, needsPathUpload, uploadAttachment, type Draft } from "./attachmentDraft";
 import { installNoticeBridge, setNoticeOpener, unlockChime } from "./webNotify";
 import { ImageLightbox } from "./ImageLightbox";
@@ -5202,6 +5203,33 @@ function EffortPips({ level, total, color }: { level: number; total: number; col
 /** ACP tags config options with a `category` ("model" | "mode" | "thought_level" | …)
  *  exactly so clients can place them. Hermes leaves it unset today, so fall back to the
  *  option's id — and never invent an option the agent did not advertise. */
+function canonicalReasoningModelKey(model: unknown): string {
+  let slug = String(model ?? "").trim().toLowerCase().split("/").pop() ?? "";
+  const colon = slug.indexOf(":");
+  if (colon > 0) {
+    slug = slug.slice(colon + 1).split("/").pop() ?? slug.slice(colon + 1);
+  }
+  return slug.replace(/-900k$/, "");
+}
+
+function normalizeEndpoint(url: unknown): string {
+  return String(url ?? "").trim().toLowerCase().replace(/\/+$/, "");
+}
+
+/** Always expose the inherited/default reset beside the agent's own levels (issue #190). */
+function effortOptionsWithInherit(
+  options: (string | { value?: string; name?: string | null })[] | null | undefined,
+  inherited?: string | null,
+): { value: string; name: string }[] {
+  const list = (options ?? []).map((o) => (typeof o === "string"
+    ? { value: o, name: o }
+    : { value: String(o.value ?? ""), name: String(o.name ?? o.value ?? "") }));
+  if (!list.some((o) => o.value === "default")) {
+    list.unshift({ value: "default", name: inherited ? `继承默认（${inherited}）` : "继承默认" });
+  }
+  return list;
+}
+
 function pickConfigOption(options: SessionView["info"]["configOptions"], kind: "effort" | "model"): SessionView["info"]["configOptions"][number] | undefined {
   const wanted = kind === "effort" ? ["thought_level", "reasoning"] : ["model", "model_config"];
   const idRe = kind === "effort" ? /reason|effort|think|depth/i : /model/i;
@@ -5246,15 +5274,16 @@ function ToolbarSelect({ label, title, icon, value, children, open, onToggle, te
 }
 
 /** A list of agent-advertised choices (thinking depth, model, mode). */
-function ChoiceList({ items, current, onPick, empty }: {
+function ChoiceList({ items, current, onPick, empty, footer }: {
   items: { value: string; name: string; hint?: string | null; color?: string }[];
   current: string | null;
   onPick: (value: string) => void;
   empty: string;
+  footer?: React.ReactNode;
 }): JSX.Element {
   // the list is what has to stay on screen: the new-session dialog puts this bar near the top
   const listRef = usePopoverFit<HTMLDivElement>();
-  if (!items.length) return <div className="tb-list" ref={listRef}><div className="tb-empty">{empty}</div></div>;
+  if (!items.length) return <div className="tb-list" role="listbox" ref={listRef}><div className="tb-empty">{empty}</div>{footer}</div>;
   return (
     <div className="tb-list" role="listbox" ref={listRef}>
       {items.map((it) => (
@@ -5273,6 +5302,7 @@ function ChoiceList({ items, current, onPick, empty }: {
           {it.hint ? <span className="tb-opt-hint">{it.hint}</span> : null}
         </button>
       ))}
+      {footer}
     </div>
   );
 }
@@ -6411,8 +6441,11 @@ function Composer({ v, call, onCloseCall }: { v: SessionView; call: boolean; onC
     ?? currentModel;
   // the button shows the model alone ("qwen3.8-flash"), never "Provider · model"
   const modelName = shortModelName(modelFullName, currentModel);
-  const effortName = effortCfg?.options?.find((o) => String(o.value) === String(effortCfg.currentValue ?? ""))?.name ?? "";
-  const effort = effortCfg ? effortStyle(String(effortCfg.currentValue ?? ""), effortCfg.options ?? []) : null;
+  const chatReasoningMeta = reasoningMetaOf(effortCfg);
+  const chatEffortOptions = effortCfg
+    ? effortOptionsWithInherit(effortCfg.options, chatReasoningMeta?.inherited) : [];
+  const effortName = chatEffortOptions.find((o) => String(o.value) === String(effortCfg?.currentValue ?? ""))?.name ?? "";
+  const effort = effortCfg ? effortStyle(String(effortCfg.currentValue ?? ""), chatEffortOptions) : null;
   const sendBtn = composerButtonState(v, Boolean(text.trim() || drafts.length));
 
   return (
@@ -6891,7 +6924,7 @@ function Composer({ v, call, onCloseCall }: { v: SessionView; call: boolean; onC
                 </button>
                 {pop === "effort" ? (
                   <ChoiceList
-                    items={(effortCfg.options ?? []).map((o, i) => ({
+                    items={chatEffortOptions.map((o, i) => ({
                       value: String(o.value),
                       name: o.name,
                       hint: null,
@@ -6903,6 +6936,18 @@ function Composer({ v, call, onCloseCall }: { v: SessionView; call: boolean; onC
                       cockpit.send({ t: "set-config", sessionId: v.info.id, configId: effortCfg.id, value });
                       setPop(null);
                     }}
+                    footer={<ReasoningControls
+                      meta={chatReasoningMeta}
+                      value={String(effortCfg.currentValue ?? "")}
+                      backend={v.info.backend}
+                      testId="chat-reasoning"
+                      onInherit={() => cockpit.send({ t: "set-config", sessionId: v.info.id, configId: effortCfg.id, value: "default" })}
+                      onStop={() => cockpit.send({ t: "set-config", sessionId: v.info.id, configId: effortCfg.id,
+                        value: (chatReasoningMeta?.inherited && chatReasoningMeta.inherited !== "persistent")
+                          ? chatReasoningMeta.inherited : "medium" })}
+                      onResume={() => cockpit.send({ t: "set-config", sessionId: v.info.id, configId: effortCfg.id, value: "persistent" })}
+                      onCleared={() => cockpit.send({ t: "set-config", sessionId: v.info.id, configId: effortCfg.id, value: "default" })}
+                    />}
                   />
                 ) : null}
               </div>
@@ -7188,6 +7233,14 @@ function StartPage({ cwd: initialCwd, onClose, onSubmit, showAttachments = true,
   const [pickEffort, setPickEffort] = useState<string | null>(null);
   const [pickMode, setPickMode] = useState<string | null>(null);
   const [pop, setPop] = useState<null | "model" | "effort" | "mode">(null);
+  // #190: the start page has no session to ask, so it reads the profile's current reasoning
+  // defaults from disk instead of reusing the last handshake's currentValue.
+  const [profileReasoning, setProfileReasoning] = useState<null | {
+    ok: boolean; defaults: { provider: string; model: string; api_mode: string; base_url: string; effort: string }[];
+    profileReasoning?: { global: string; overrides: Record<string, string>; provider: string; baseUrl: string; apiMode: string };
+    reason?: string;
+  }>(null);
+  const [reasoningTick, setReasoningTick] = useState(0);
   // #175: the start page has no session yet, but its backend row already knows the home/profile.
   const accountUsage = useAccountUsage(backend, pop === "model");
   const [prefs] = useVoicePrefs();
@@ -7235,6 +7288,14 @@ function StartPage({ cwd: initialCwd, onClose, onSubmit, showAttachments = true,
       .finally(() => setLoading(false));
   };
   useEffect(load, []);
+  useEffect(() => {
+    if (!backend) { setProfileReasoning(null); return; }
+    let alive = true;
+    void cockpit.reasoningDefaults(backend)
+      .then((r) => { if (alive) setProfileReasoning(r as typeof profileReasoning); })
+      .catch(() => { if (alive) setProfileReasoning(null); });
+    return () => { alive = false; };
+  }, [backend, reasoningTick]);
 
   // Choosing a directory is the answer to the warning; remove it as soon as one exists.
   useEffect(() => {
@@ -7271,21 +7332,68 @@ function StartPage({ cwd: initialCwd, onClose, onSubmit, showAttachments = true,
   // the alternative is a model list this project would have had to guess at.
   const hs = sel?.handshake ?? null;
   const hsCfg = (hs?.configOptions ?? []) as unknown as SessionView["info"]["configOptions"];
+  const modelIds = hs?.models?.available ?? [];
+  // #72：缓存的 current 是上一次真启动的快照（换模型不刷新它），旧版本还可能存着一条幻影 id；
+  // 所以只在清单里挑，挑不到就显示「默认模型」，理由与判据见 `startModelValue`。
+  const modelValue = startModelValue(pickModel, hs?.models?.currentModelId, modelIds);
   const effortCfg = pickConfigOption(hsCfg, "effort");
-  const effortOptions = (effortCfg?.options ?? []) as { value: string; name?: string | null }[];
-  const effortValue = pickEffort ?? String(effortCfg?.currentValue ?? "");
+  const hsReasoningMeta = reasoningMetaOf(effortCfg);
+  const startModelChoice = (pickModel || modelValue) && hsReasoningMeta?.models
+    ? hsReasoningMeta.models[pickModel || modelValue] : undefined;
+  const startProvider = String(startModelChoice?.provider ?? hsReasoningMeta?.provider ?? "").trim();
+  const startModelBare = String(startModelChoice?.model ?? hsReasoningMeta?.model ?? modelValue ?? "").trim();
+  const startBaseUrl = String(startModelChoice?.baseUrl ?? hsReasoningMeta?.baseUrl
+    ?? profileReasoning?.profileReasoning?.baseUrl ?? "").trim();
+  const startApiMode = String(startModelChoice?.apiMode ?? hsReasoningMeta?.apiMode
+    ?? profileReasoning?.profileReasoning?.apiMode ?? "").trim();
+  // Resolve the inherited default fresh from the profile + saved route defaults, the same priority
+  // the fork uses (saved model/route default → profile model override → profile global → unset).
+  const freshInherited = ((): { inherited: string | null; source: string; unresolved: boolean } => {
+    const pr = profileReasoning;
+    const fallback = {
+      inherited: startModelChoice?.inherited ?? hsReasoningMeta?.inherited ?? null,
+      source: startModelChoice?.inheritedSource ?? hsReasoningMeta?.inheritedSource ?? "unset",
+      unresolved: Boolean(startModelChoice?.unresolved ?? hsReasoningMeta?.unresolved ?? (!startProvider || !startModelBare)),
+    };
+    if (!pr || !pr.ok || !pr.profileReasoning) return fallback;
+    if (!startProvider || !startModelBare) return { inherited: null, source: "unresolved", unresolved: true };
+    const model = canonicalReasoningModelKey(startModelChoice?.model ?? startModelBare);
+    const provider = startProvider.toLowerCase();
+    const url = normalizeEndpoint(startBaseUrl);
+    const saved = pr.defaults.find((e) => e.model === model
+      && (!e.provider || e.provider === provider)
+      && (!e.base_url ? true : Boolean(url) && e.base_url === url));
+    if (saved) return { inherited: saved.effort, source: "model-default", unresolved: false };
+    const ov = pr.profileReasoning.overrides ?? {};
+    const keys = [startModelChoice?.model, startModelBare, model, `${provider}:${model}`].filter((k): k is string => Boolean(k));
+    for (const k of keys) {
+      const hit = ov[k] ?? ov[k.toLowerCase()];
+      if (typeof hit === "string" && hit.trim()) return { inherited: hit.trim().toLowerCase(), source: "override", unresolved: false };
+    }
+    const global = String(pr.profileReasoning.global ?? "").trim().toLowerCase();
+    if (global) return { inherited: global, source: "profile", unresolved: false };
+    return { inherited: null, source: "unset", unresolved: false };
+  })();
+  const effortOptions = effortCfg
+    ? effortOptionsWithInherit(startModelChoice?.options ?? effortCfg.options, freshInherited.inherited)
+    : [];
+  const effortValue = pickEffort ?? (freshInherited.unresolved ? "default" : (freshInherited.inherited ?? "default"));
   const effort = effortCfg ? effortStyle(effortValue, effortOptions) : null;
   const effortName = effortOptions.find((o) => String(o.value) === effortValue)?.name ?? "";
+  const startReasoningMeta = hsReasoningMeta ? {
+    ...hsReasoningMeta,
+    provider: startProvider, model: startModelBare, baseUrl: startBaseUrl, apiMode: startApiMode,
+    inherited: freshInherited.inherited, inheritedSource: freshInherited.source,
+    source: freshInherited.source, unresolved: freshInherited.unresolved,
+    effective: null,
+    persistent: startModelChoice?.persistent ?? hsReasoningMeta.persistent,
+  } : null;
   const modeIds = hs?.modes?.available ?? [];
   const modeValue = pickMode ?? hs?.modes?.currentModeId ?? "";
   const modeLabel = modeValue ? (hs?.modes?.names?.[modeValue] ?? modeValue) : "默认权限";
   // `models.available` is the ids-only shape the row cache keeps; the chat page's richer
   // `availableModels` (names + descriptions) only exists on a live session. Ids are enough to pick
   // by, and `shortModelName` already knows how to trim one for a button.
-  const modelIds = hs?.models?.available ?? [];
-  // #72：缓存的 current 是上一次真启动的快照（换模型不刷新它），旧版本还可能存着一条幻影 id；
-  // 所以只在清单里挑，挑不到就显示「默认模型」，理由与判据见 `startModelValue`。
-  const modelValue = startModelValue(pickModel, hs?.models?.currentModelId, modelIds);
   // The label is the name the AGENT uses when the snapshot carries it (`names`), and a trimmed id
   // when it does not — otherwise this button says `ALIBABA-CN` while the chat page says
   // 「ALIBABA CLOUD DASHSCOPE (CHINA)」 for the same model (#75).
@@ -7481,6 +7589,15 @@ function StartPage({ cwd: initialCwd, onClose, onSubmit, showAttachments = true,
                         current={effortValue}
                         empty="the agent advertises no levels"
                         onPick={(value) => { setPickEffort(value); setPop(null); }}
+                        footer={<ReasoningControls
+                          meta={startReasoningMeta}
+                          value={effortValue}
+                          backend={backend}
+                          testId="start-reasoning"
+                          onInherit={() => setPickEffort(null)}
+                          onSaved={() => { setPickEffort(null); setReasoningTick((t) => t + 1); }}
+                          onCleared={() => { setReasoningTick((t) => t + 1); }}
+                        />}
                       />
                     ) : null}
                   </div>

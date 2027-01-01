@@ -216,6 +216,8 @@ export interface BackendHandshake {
     type?: string | null;
     category?: string | null;
     options?: { value: string; name: string | null; description?: string | null }[] | null;
+    /** Fork reasoning source/capability meta from the option's ACP `_meta` (issue #190). */
+    meta?: Record<string, unknown> | null;
   }[];
   /** `available` is the ids the picker may send back; `names`/`descriptions` are what the agent
    *  CALLS them and are kept for the same reason as `modes.names`: a row that is not running has no
@@ -676,6 +678,13 @@ export function handshakeFrom(
             }),
           )
         : null,
+      // The fork's reasoning source/default + Persistent metadata rides on the option's ACP `_meta`.
+      // Keep it in the handshake cache: the start page has no live session and would otherwise fall
+      // back to the last session's current value (issue #190).
+      meta: (() => {
+        const raw = (o as { _meta?: unknown; meta?: unknown })._meta ?? (o as { meta?: unknown }).meta;
+        return raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
+      })(),
     })),
     models,
     commands: (s.availableCommands ?? []).map((c) => c.name),

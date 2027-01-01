@@ -55,10 +55,10 @@ skills made visible and switchable** (a repo's `.agents/skills` shows up as a `p
 option instead of being skipped in silence), **background-job completion wake-ups** (a finished
 background process comes back as a turn of its own), an **ACP session that writes its own log files** (`agent.log`/`errors.log`, so a
 cockpit-side failure is diagnosable afterwards), **surface_v1 injection** (dispatch, completion and live-call boundaries travel on the
-ACP `api_content` sidecar, keeping the operator's words as the only text in a turn and operator metadata out of durable transcripts), **in-session prompt refresh** (the `/refresh` slash command over ACP and gateway `slash.exec`, so an edited prompt takes effect on the next turn while history stays), **native Hermes goal state and controls over ACP** (the session's persistent goal travels as a `_meta.hermes.kind="goal"` state frame, and `/goal` pause/resume/clear/edit/subgoal actions go through the `hermes/session_control` extension, so a cockpit can render and drive the goal bar without a scheduler of its own), and a **DeepSeek web backend** (search +
+ACP `api_content` sidecar, keeping the operator's words as the only text in a turn and operator metadata out of durable transcripts), **in-session prompt refresh** (the `/refresh` slash command over ACP and gateway `slash.exec`, so an edited prompt takes effect on the next turn while history stays), **native Hermes goal state and controls over ACP** (the session's persistent goal travels as a `_meta.hermes.kind="goal"` state frame, and `/goal` pause/resume/clear/edit/subgoal actions go through the `hermes/session_control` extension, so a cockpit can render and drive the goal bar without a scheduler of its own), **route-scoped reasoning defaults** (saved per model/provider/endpoint with an explicit source, and Persistent only when the model, route and account all allow it, with live runtime status and an explicit return to inherited), and a **DeepSeek web backend** (search +
 extract on the model key) — come from the fork's integration build instead. That is a five-line install:
 [§ Which Hermes to run](docs/installation.md#which-hermes-to-run) — currently the tag
-`studio/hermes-1.1.2+build2/merge-20261230-2307`, on Hermes `v1.1.2`.
+`studio/hermes-1.1.2+build3/merge-20270101-1149`, on Hermes `v1.1.2`.
 
 This build rebases the fork onto Hermes `v1.1.2` and re-implements the compaction fixes on the new
 upstream compaction architecture: truthful abort and in-flight summary adoption (#165), native checkpoint

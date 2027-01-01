@@ -17,6 +17,7 @@ import type {
 } from "@agentclientprotocol/sdk";
 import { applyContextWindow, BACKENDS, buildSpawnEnv, nativePlanSourceOf, type BackendSpec } from "./backends.js";
 import { providerFromDescription, readModelDefault, sanitizeModelState, writeModelDefault } from "../model-default.js";
+import { clearReasoningDefault as clearProfileReasoningDefault, readProfileReasoningDefaults, readReasoningDefaults, saveReasoningDefault as saveProfileReasoningDefault, type ReasoningDefaultInput } from "../reasoning-defaults.js";
 import {
   agentConfigPath,
   contextWriteKey,
@@ -3080,6 +3081,38 @@ export class SessionManager {
       ...(r.ok ? {} : { reason: r.reason }),
       file: after.file,
     };
+  }
+
+  /** Per-model, route-scoped reasoning defaults for a profile (the fork reads the same file). */
+  reasoningDefaultsOf(backend: string, opts: { profile?: string | null } = {}) {
+    const shape = this.#spawnShape(backend);
+    if (!shape) throw new Error(`no such backend: ${backend}`);
+    const home = buildSpawnEnv(shape.spec).home;
+    const profile = opts.profile !== undefined ? (String(opts.profile).trim() || null) : (shape.spec.profile ?? null);
+    return {
+      backend, profile, ...readReasoningDefaults(backend, home, profile),
+      profileReasoning: readProfileReasoningDefaults(backend, home, profile),
+    };
+  }
+
+  saveReasoningDefault(backend: string, input: ReasoningDefaultInput, opts: { profile?: string | null } = {}) {
+    const shape = this.#spawnShape(backend);
+    if (!shape) throw new Error(`no such backend: ${backend}`);
+    const home = buildSpawnEnv(shape.spec).home;
+    const profile = opts.profile !== undefined ? (String(opts.profile).trim() || null) : (shape.spec.profile ?? null);
+    const r = saveProfileReasoningDefault(backend, home, profile, input);
+    if (r.ok) {
+      console.log(`[hermes-studio] reasoning default (profile ${profile ?? "default"}) → ${input.model}${input.provider ? ` (${input.provider})` : ""}: ${input.effort}`);
+    }
+    return { backend, profile, ...r };
+  }
+
+  clearReasoningDefault(backend: string, input: ReasoningDefaultInput, opts: { profile?: string | null } = {}) {
+    const shape = this.#spawnShape(backend);
+    if (!shape) throw new Error(`no such backend: ${backend}`);
+    const home = buildSpawnEnv(shape.spec).home;
+    const profile = opts.profile !== undefined ? (String(opts.profile).trim() || null) : (shape.spec.profile ?? null);
+    return { backend, profile, ...clearProfileReasoningDefault(backend, home, profile, input) };
   }
 
   /** The context-window config option (Hermes advertises `context_budget`, values auto/256K/…).
