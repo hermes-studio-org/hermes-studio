@@ -17,16 +17,48 @@ const check = (name, ok, detail = "") => { ok ? pass++ : fail++; console.log(`${
 // so a re-run starts from the same place and the operator's data is untouched on exit.
 const QA_DB = process.env.QA_DB ?? "/tmp/agentus-qa-account/hermes-studio.sqlite";
 const FIXTURE = "deepseek:deepseek-v4-flash";
-let sqlite = null, restoreModels = [];
+let sqlite = null, restoreModels = [], fixtureSid = null, fixtureModel = FIXTURE;
 try {
   const { DatabaseSync } = await import("node:sqlite");
   sqlite = new DatabaseSync(QA_DB);
-  const rows = sqlite.prepare("select id, models from sessions where models is null or models not like '%:%'").all();
-  for (const r of rows) {
-    restoreModels.push({ id: r.id, models: r.models ?? null });
-    sqlite.prepare("update sessions set models = ? where id = ?").run(JSON.stringify({ currentModelId: FIXTURE, availableModels: [] }), r.id);
+  // Prefer a HERMES-backend session with a long agent message: summaries of short messages are
+  // verbatim and never touch a model, and the mock backend has no deepseek route/key. Force its
+  // model to a provider-prefixed fixture only when it does not already carry one.
+  const sessions = sqlite.prepare("select id, models, backend from sessions").all();
+  let best = 0;
+  for (const s of sessions) {
+    if (s.backend !== "hermes") continue;
+    // The UI long-presses the LAST visible speaker, so the fixture must pick by its last agent
+    // message — a session whose last reply is a short greeting would be summarized verbatim.
+    const rows = sqlite.prepare("select payload from messages where session_id = ? and kind = 'agent' order by seq desc limit 1").all(s.id);
+    for (const r of rows) {
+      let text = "";
+      try {
+        const p = JSON.parse(r.payload);
+        text = typeof p?.content?.text === "string" ? p.content.text : "";
+      } catch { /* ignore malformed fixture rows */ }
+      if (text.length > best) { best = text.length; fixtureSid = s.id; }
+    }
   }
-  console.log(`fixture: ${restoreModels.length} session(s) set to ${FIXTURE} for this run`);
+  if (fixtureSid && best >= 120) {
+    const row = sessions.find((s) => s.id === fixtureSid);
+    let current = "";
+    try { current = String(JSON.parse(row.models ?? "{}")?.currentModelId ?? ""); } catch { current = ""; }
+    if (current.includes(":")) {
+      fixtureModel = current;
+      restoreModels.push({ id: row.id, models: row.models ?? null });
+    } else {
+      restoreModels.push({ id: row.id, models: row.models ?? null });
+      sqlite.prepare("update sessions set models = ? where id = ?").run(JSON.stringify({ currentModelId: FIXTURE, availableModels: [] }), row.id);
+    }
+  } else {
+    const rows = sqlite.prepare("select id, models from sessions where models is null or models not like '%:%'").all();
+    for (const r of rows) {
+      restoreModels.push({ id: r.id, models: r.models ?? null });
+      sqlite.prepare("update sessions set models = ? where id = ?").run(JSON.stringify({ currentModelId: FIXTURE, availableModels: [] }), r.id);
+    }
+  }
+  console.log(`fixture: ${restoreModels.length} session(s) targeted at ${fixtureModel} for this run`);
 } catch (e) {
   console.log(`fixture: skipped (${String(e).slice(0, 80)}) — the provider assertion will only see the fallback route`);
 }
@@ -62,12 +94,12 @@ try {
   const pickedIds = await ev(`(async () => {
     const d = await (await fetch('/api/sessions')).json();
     const all = [...(d.live ?? []), ...(d.cold ?? [])].map((s) => ({ id: s.id, model: s.models?.currentModelId ?? null }));
-    return { all, firstPrefixed: all.find((s) => (s.model ?? '').includes(':')) ?? null };
+    return { all, target: all.find((s) => s.id === ${JSON.stringify(fixtureSid)}) ?? all.find((s) => s.model === ${JSON.stringify(FIXTURE)}) ?? all.find((s) => (s.model ?? '').includes(':')) ?? all[0] ?? null };
   })()`);
-  // A session whose model carries a provider prefix (`deepseek:deepseek-v4-flash`) is the one that
-  // can prove 语音总结 follows the session's own provider; otherwise fall back to the first session.
-  const sid = (pickedIds.firstPrefixed ?? pickedIds.all[0])?.id ?? null;
-  const sessionModel = (pickedIds.firstPrefixed ?? pickedIds.all[0])?.model ?? null;
+  // A session whose model carries a provider prefix (`deepseek:…`) is the one that can prove
+  // 语音总结 follows the session's own provider; otherwise fall back to the first session.
+  const sid = pickedIds.target?.id ?? null;
+  const sessionModel = pickedIds.target?.model || (sid === fixtureSid ? fixtureModel : null);
   check("found a session to read messages from", Boolean(sid), String(sid));
   const picked = await ev(`(async () => {
     const d = await (await fetch('/api/sessions/${sid}/messages?tail=1')).json();
@@ -242,6 +274,7 @@ try {
   await ev(`document.querySelector('[data-testid="summary-fixed-mode"]').click()`);
   check("choosing 固定 reveals the Provider and model pickers",
     await waitFor(`Boolean(document.querySelector('[data-testid="summary-provider"]')) && Boolean(document.querySelector('[data-testid="summary-model"]'))`));
+  await waitFor(`[...document.querySelectorAll('[data-testid="summary-provider"] option')].some(o => o.value === 'tencent-tokenhub')`, 10_000);
   const providerOpts = await ev(`[...document.querySelectorAll('[data-testid="summary-provider"] option')].map(o => o.value)`);
   check("the Provider picker lists the usable providers (incl. tencent-tokenhub) and the legacy option",
     providerOpts.includes('tencent-tokenhub') && providerOpts.includes(''), JSON.stringify(providerOpts));
