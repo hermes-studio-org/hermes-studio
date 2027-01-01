@@ -44,6 +44,15 @@ interface PendingSpeech { kind: "say" | "create" | "wrap"; text?: string; mood?:
 
 const INPUT_RATE = 16000;
 const OUTPUT_RATE = 24000;
+/** Qwen4 Live has no response.done; finalize a turn only after a long quiet gap. */
+const LIVE_QUIET_MS = 2500;
+/** Bound on waiting for a text-triggered Qwen4 turn to start. */
+const LIVE_RESPONSE_WAIT_MS = 12000;
+/** Hangup waits this long for the server's session.closed before releasing the socket. */
+const LIVE_CLOSE_WAIT_MS = 2000;
+/** Silence keepalive for /live when the mic pipeline is absent or suspended. */
+const LIVE_SILENCE_INTERVAL_MS = 60;
+const LIVE_SILENCE_FRAME_BYTES = 1280; // 40 ms @ 16 kHz PCM16
 
 function b64encode(bytes: Uint8Array): string {
   let s = "";
@@ -60,6 +69,8 @@ function b64decode(str: string): Uint8Array {
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
 }
+
+const LIVE_SILENCE_B64 = b64encode(new Uint8Array(LIVE_SILENCE_FRAME_BYTES));
 
 export class LiveSession {
   private ws: WebSocket | null = null;
@@ -86,6 +97,10 @@ export class LiveSession {
   private liveAssistantSeq = 0;
   private liveQuietTimer: ReturnType<typeof setTimeout> | null = null;
   private liveResponseTimer: ReturnType<typeof setTimeout> | null = null;
+  private liveSilenceTimer: ReturnType<typeof setInterval> | null = null;
+  private lastMicFrameAt = 0;
+  private closeTimer: ReturnType<typeof setTimeout> | null = null;
+  private closing = false;
   private lastLiveActivity = 0;
   private muted = false;
   private responding = false;
@@ -173,16 +188,17 @@ export class LiveSession {
       if (this.closed) return;
       let data: Record<string, unknown>;
       try { data = JSON.parse(String(ev.data)) as Record<string, unknown>; } catch { return; }
+      if (this.closing && data.type !== "session.closed") return;
       try { this.onEvent(data); } catch (e) { this.h.onError(String((e as Error)?.message ?? e)); }
     };
     ws.onerror = () => {
-      if (!this.closed) this.h.onError("实时语音连接出错");
+      if (!this.closed && !this.closing) this.h.onError("实时语音连接出错");
     };
     ws.onclose = (ev) => {
       if (this.closed) return;
       this.closed = true;
       this.teardown();
-      this.h.onClosed(ev.reason || "连接已断开");
+      if (!this.closing) this.h.onClosed(ev.reason || "连接已断开");
     };
   }
 
@@ -248,7 +264,7 @@ export class LiveSession {
     let sum = 0;
     for (let i = 0; i < processed.length; i++) sum += processed[i] * processed[i];
     this.micRms = Math.sqrt(sum / processed.length);
-    if (this.closed || !this.ready) return;
+    if (this.closed || this.closing || !this.ready) return;
     if (this.muted && !this.liveProto) return;
     const ws = this.ws;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
@@ -256,6 +272,7 @@ export class LiveSession {
     // Qwen4 Live is server-driven: keeping the audio stream alive (silence while muted) is what
     // lets a text say()/instruction trigger a reply. The muted mic still never leaves the browser.
     const bytes = this.muted ? new Uint8Array(pcm.byteLength) : new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+    this.lastMicFrameAt = Date.now();
     if (this.liveProto) {
       this.wsSendLive("session.input_audio.append", { audio: b64encode(bytes) });
       return;
@@ -409,13 +426,19 @@ export class LiveSession {
     switch (type) {
       case "session.updated": {
         this.ready = true;
+        this.startLiveSilenceKeepalive();
         this.syncPhase();
         return;
       }
       case "session.input_transcript.delta": {
         const piece = String(ev.delta ?? ev.text ?? "");
         if (!piece) return;
-        if (!this.liveUserItem) this.liveUserItem = `live-u-${++this.liveUserSeq}`;
+        if (!this.liveUserItem) {
+          this.liveUserItem = `live-u-${++this.liveUserSeq}`;
+          // A new user utterance is a new turn, not a continuation of a queued say/wrap.
+          this.nextRelayed = false;
+          this.nextMood = null;
+        }
         this.liveUser += piece;
         this.userText = this.liveUser;
         this.h.onUserText(this.liveUser, false, { item: this.liveUserItem });
@@ -463,9 +486,14 @@ export class LiveSession {
           type?: string;
           item?: { type?: string; name?: string; call_id?: string; arguments?: string; status?: string };
         };
-        if (inner.type !== "response.output_item.done") return;
+        const isDone = inner.type === "response.output_item.done";
+        const isAdded = inner.type === "response.output_item.added";
+        if (!isDone && !isAdded) return;
         const item = inner.item ?? {};
         if (item.type !== "function_call" || !item.call_id || !item.name) return;
+        // The docs example delivers a completed item on output_item.added; only accept a
+        // terminal completed added item, and always accept done (unless it failed/cancelled).
+        if (isAdded && item.status !== "completed") return;
         if (item.status === "cancelled" || item.status === "incomplete" || item.status === "failed") return;
         if (this.ranCalls.has(item.call_id)) return;
         this.ranCalls.add(item.call_id);
@@ -473,10 +501,11 @@ export class LiveSession {
         return;
       }
       case "session.closed": {
+        if (this.closeTimer) { clearTimeout(this.closeTimer); this.closeTimer = null; }
         if (!this.closed) {
           this.closed = true;
           this.teardown();
-          this.h.onClosed(String(ev.reason || "连接已断开"));
+          if (!this.closing) this.h.onClosed(String(ev.reason || "连接已断开"));
         }
         return;
       }
@@ -535,14 +564,14 @@ export class LiveSession {
     this.responding = true;
     if (this.liveResponseTimer) { clearTimeout(this.liveResponseTimer); this.liveResponseTimer = null; }
     if (this.liveQuietTimer) clearTimeout(this.liveQuietTimer);
-    this.liveQuietTimer = setTimeout(() => this.maybeFinishLiveAssistant(), 1000);
+    this.liveQuietTimer = setTimeout(() => this.maybeFinishLiveAssistant(), LIVE_QUIET_MS);
     this.syncPhase();
   }
 
   private maybeFinishLiveAssistant(): void {
     this.liveQuietTimer = null;
     if (!this.liveActive) return;
-    if (Date.now() - this.lastLiveActivity < 1000 || this.liveAudioStillPlaying()) {
+    if (Date.now() - this.lastLiveActivity < LIVE_QUIET_MS || this.liveAudioStillPlaying()) {
       this.liveQuietTimer = setTimeout(() => this.maybeFinishLiveAssistant(), 250);
       return;
     }
@@ -582,18 +611,17 @@ export class LiveSession {
   }
 
   /** After a text say()/tool output the live server starts a turn on its own when audio is
-   *  streaming; arm a release so a missed turn can't wedge the speech queue forever. */
+   *  streaming; arm a release so a missed turn can't wedge the speech queue forever. Keep the
+   *  relay flag/mood: a slow-but-valid reply should still be marked as relaying the result. */
   private armLiveResponseWait(): void {
     if (this.liveResponseTimer) clearTimeout(this.liveResponseTimer);
     this.liveResponseTimer = setTimeout(() => {
       this.liveResponseTimer = null;
       if (this.liveActive || !this.responding) return;
       this.responding = false;
-      this.nextRelayed = false;
-      this.nextMood = null;
       this.syncPhase();
       this.pump();
-    }, 8000);
+    }, LIVE_RESPONSE_WAIT_MS);
   }
 
   private playAudio(b64: string): void {
@@ -633,10 +661,22 @@ export class LiveSession {
   }
 
   private wsSend(ev: Record<string, unknown>): boolean {
+    if (this.closing) return false;
     const ws = this.ws;
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
     ws.send(JSON.stringify(ev));
     return true;
+  }
+
+  /** On /live the server triggers replies from the audio stream, so keep sending silence even
+   *  when the mic failed to open or the AudioContext is suspended (real frames always win). */
+  private startLiveSilenceKeepalive(): void {
+    if (this.liveSilenceTimer) return;
+    this.liveSilenceTimer = setInterval(() => {
+      if (!this.liveProto || !this.ready || this.closed || this.closing) return;
+      if (Date.now() - this.lastMicFrameAt < 250) return;
+      this.wsSendLive("session.input_audio.append", { audio: LIVE_SILENCE_B64 });
+    }, LIVE_SILENCE_INTERVAL_MS);
   }
 
   /** Queue the text to be said word-for-word by the voice model (system note + response.create). */
@@ -777,7 +817,9 @@ export class LiveSession {
     this.syncPhase();
   }
 
-  /** Local barge / tap interrupt: drop playback and cancel the in-flight response. */
+  /** Local barge / tap interrupt: drop playback and cancel the in-flight response.
+   *  On /realtime this sends response.cancel; /live has no client-side cancel event, so the
+   *  live path only clears local playback/queue (interrupt() is not wired for /live calls). */
   interrupt(): void {
     if (this.responding && this.curItem) {
       this.cutHeard.set(this.curItem, this.curAssistant);
@@ -794,16 +836,35 @@ export class LiveSession {
   }
 
   close(): void {
-    if (this.closed) return;
-    if (this.liveProto) this.wsSendLive("session.close");
+    if (this.closed || this.closing) return;
+    if (this.liveProto) {
+      // /live lifecycle: send session.close, stop capture/playback, keep reading until
+      // session.closed (it carries final usage) or a bounded timeout, then release the socket.
+      if (!this.wsSendLive("session.close")) {
+        this.closed = true;
+        this.teardown();
+        return;
+      }
+      this.closing = true;
+      this.stopCapture();
+      this.flushPlayback();
+      if (this.liveUserTimer) { clearTimeout(this.liveUserTimer); this.liveUserTimer = null; }
+      if (this.liveQuietTimer) { clearTimeout(this.liveQuietTimer); this.liveQuietTimer = null; }
+      if (this.liveResponseTimer) { clearTimeout(this.liveResponseTimer); this.liveResponseTimer = null; }
+      if (this.liveSilenceTimer) { clearInterval(this.liveSilenceTimer); this.liveSilenceTimer = null; }
+      this.closeTimer = setTimeout(() => {
+        this.closeTimer = null;
+        if (this.closed) return;
+        this.closed = true;
+        this.teardown();
+      }, LIVE_CLOSE_WAIT_MS);
+      return;
+    }
     this.closed = true;
     this.teardown();
   }
 
-  private teardown(): void {
-    if (this.liveUserTimer) { clearTimeout(this.liveUserTimer); this.liveUserTimer = null; }
-    if (this.liveQuietTimer) { clearTimeout(this.liveQuietTimer); this.liveQuietTimer = null; }
-    if (this.liveResponseTimer) { clearTimeout(this.liveResponseTimer); this.liveResponseTimer = null; }
+  private stopCapture(): void {
     try { this.proc?.disconnect(); } catch { /* ignore */ }
     try { this.srcNode?.disconnect(); } catch { /* ignore */ }
     try { this.sinkGain?.disconnect(); } catch { /* ignore */ }
@@ -812,6 +873,15 @@ export class LiveSession {
     this.sinkGain = null;
     this.micProc = null;
     if (this.stream) { this.stream.getTracks().forEach((t) => t.stop()); this.stream = null; }
+  }
+
+  private teardown(): void {
+    if (this.liveUserTimer) { clearTimeout(this.liveUserTimer); this.liveUserTimer = null; }
+    if (this.liveQuietTimer) { clearTimeout(this.liveQuietTimer); this.liveQuietTimer = null; }
+    if (this.liveResponseTimer) { clearTimeout(this.liveResponseTimer); this.liveResponseTimer = null; }
+    if (this.liveSilenceTimer) { clearInterval(this.liveSilenceTimer); this.liveSilenceTimer = null; }
+    if (this.closeTimer) { clearTimeout(this.closeTimer); this.closeTimer = null; }
+    this.stopCapture();
     this.flushPlayback();
     if (this.ctx) { void this.ctx.close().catch(() => {}); this.ctx = null; }
     const ws = this.ws;
