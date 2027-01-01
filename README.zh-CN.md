@@ -398,10 +398,11 @@ Hermes 内置的 SQLite 3.50.4（落在 WAL-reset 区间内）在两个写入者
   不是它旁边的一个文件，也不是浏览器的 localStorage：设置从手机跟到笔记本，同一个实例的两个标签页也不
   可能不一致。一个 pre-store 时代的 `settings.json` 会被导入一次并保留为 `.imported`；浏览器只保存每段
   的一个副本，好让首帧就已经正确
-- **百炼 (DashScope) 语音，一等公民**：经其推理 WebSocket 做流式识别
-  （`qwen-audio-3.1-asr-flash-streaming` —— 话一出口词就出现），经 OpenAI 兼容 chat 路由做批量识别
-  （`qwen3-asr-flash`），经 `SpeechSynthesizer` 做合成（`qwen-audio-3.0-tts-flash`，音色如
-  `longanhuan_v3.6`）。浏览器打不开那个 socket（握手需要 auth header），而 key 不能离开服务端，所以驾驶
+- **百炼 (DashScope) 语音，一等公民**：默认使用 Qwen-Audio-4 —— 经其推理 WebSocket 做流式识别
+  （`qwen-audio-4-asr-streaming` —— 话一出口词就出现），经原生 multimodal-generation 接口做批量识别
+  （`qwen-audio-4-asr`），经 `SpeechSynthesizer` 做合成（`qwen-audio-4-tts`，音色
+  `longanhuan_v4`）。模型与音色下拉框同时保留 Qwen3.1 / 3.0 模型，随时一键回退；实时通话仍用
+  `qwen-audio-3.1-realtime-flash`，等 Qwen-Audio-4-Live 的协议适配落地后再切换。浏览器打不开那个 socket（握手需要 auth header），而 key 不能离开服务端，所以驾驶
   舱拥有上游连接，浏览器通过 `/ws/asr` 转发 PCM
 - **热词，固定的和动态的**：一份固定列表（`词=权重`，`50` = 超级热词）进入识别器的即时词表，外加上从
   这个会话自己的 transcript 及其邻居里挖出的实体词 —— 合并、去重、封顶，并可在设置页预览

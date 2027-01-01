@@ -20,6 +20,13 @@ import "../../shared/src/env-alias.mjs"; // env-alias: mirror legacy AGENTUS_* -
 import fs from "node:fs";
 import path from "node:path";
 import type { BackendId, ProactivitySettings } from "../../shared/src/index.js";
+import {
+  VOICE_LEGACY_DEFAULTS,
+  VOICE_TTS_MODELS,
+  matchVoiceStack,
+  type VoiceStackId,
+  voiceStack,
+} from "../../shared/src/voice-models.js";
 import type { Store } from "./store/store.js";
 
 /** A word the operator corrected after dictation. Stored separately from the fixed list so
@@ -37,6 +44,9 @@ export interface CorrectedHotword {
 }
 
 export interface VoiceSettings {
+  /** Which shipped ASR/TTS stack the current model fields match. Stored so a future default
+   *  can migrate untouched installations once and leave hand-edited ones alone. */
+  stack: VoiceStackId;
   provider: "browser" | "openai" | "dashscope";
   /** base URL. dashscope: the MaaS root (…/compatible-mode stripped) or the full
    *  compatible-mode URL — both accepted, normalised on use. openai: the /v1 base. */
@@ -621,15 +631,16 @@ function pickModelUsage(raw: unknown): Record<string, number> {
 }
 
 const DEFAULTS: VoiceSettings = {
+  stack: "qwen4",
   provider: "dashscope",
   baseUrl: "",
   apiKey: "",
-  asrModel: "qwen-audio-3.1-asr-flash-streaming",
-  asrBatchModel: "qwen3-asr-flash",
+  asrModel: "qwen-audio-4-asr-streaming",
+  asrBatchModel: "qwen-audio-4-asr",
   asrStream: true,
   ttsStream: true,
-  ttsModel: "qwen-audio-3.0-tts-flash",
-  ttsVoice: "longanhuan_v3.6",
+  ttsModel: "qwen-audio-4-tts",
+  ttsVoice: "longanhuan_v4",
   // mp3, not wav: measured on a real endpoint, the same 84-character reply is 664 KB of wav
   // versus 193 KB of mp3 (and 154 KB vs 37 KB for one sentence). The operator is often on a
   // phone or through a tunnel, where those bytes are the wait. Still a setting: wav is one
@@ -645,6 +656,32 @@ const DEFAULTS: VoiceSettings = {
   liveAsrModel: "fun-asr",
   liveBaseUrl: "",
 };
+
+/** One-time upgrade for installations that never touched the old shipped defaults.
+ *  The ASR/TTS values were exactly what 0.72.x defaulted to, so moving them to the Qwen4
+ *  stack preserves the operator's key, endpoint and hotwords. Anything hand-edited is left
+ *  alone and simply labelled `custom`; the Qwen4 stack is still one click away in settings. */
+function normalizeVoiceInput(raw: Partial<VoiceSettings>): Partial<VoiceSettings> {
+  const out: Partial<VoiceSettings> = { ...raw };
+  const untouched = out.asrModel === VOICE_LEGACY_DEFAULTS.asrModel
+    && out.asrBatchModel === VOICE_LEGACY_DEFAULTS.asrBatchModel
+    && out.ttsModel === VOICE_LEGACY_DEFAULTS.ttsModel
+    && out.ttsVoice === VOICE_LEGACY_DEFAULTS.ttsVoice;
+  if (untouched) {
+    const s = voiceStack("qwen4")!;
+    out.asrModel = s.asrModel;
+    out.asrBatchModel = s.asrBatchModel;
+    out.ttsModel = s.ttsModel;
+    out.ttsVoice = s.ttsVoice;
+  }
+  out.stack = matchVoiceStack({
+    asrModel: out.asrModel ?? DEFAULTS.asrModel,
+    asrBatchModel: out.asrBatchModel ?? DEFAULTS.asrBatchModel,
+    ttsModel: out.ttsModel ?? DEFAULTS.ttsModel,
+    ttsVoice: out.ttsVoice ?? DEFAULTS.ttsVoice,
+  });
+  return out;
+}
 
 let db: Store | null = null;
 let legacyFile = "";
@@ -712,7 +749,7 @@ export function initSettings(dataDir: string, store: Store): Settings {
       fs.renameSync(legacyFile, `${legacyFile}.imported`);
     } catch { /* no legacy file: nothing to migrate */ }
   }
-  const storedVoice = (stored.voice ?? {}) as Partial<VoiceSettings>;
+  const storedVoice = normalizeVoiceInput((stored.voice ?? {}) as Partial<VoiceSettings>);
   const rawLimit = Number(storedVoice.hotwordLimit);
   const safeLimit = Number.isFinite(rawLimit) ? Math.max(0, Math.min(2000, Math.round(rawLimit))) : DEFAULTS.hotwordLimit;
   const safeCorrected = Array.isArray(storedVoice.correctedHotwords)
@@ -904,6 +941,7 @@ export function publicSettings(): Record<string, unknown> {
     apiKeySet: Boolean(v.apiKey),
     apiKeyMasked: mask(v.apiKey),
     apiKeySource: envCreds?.source ?? null,
+    stack: v.stack,
     theme: cache.theme,
     themeDefaults: THEME_DEFAULT,
     mic: cache.mic,
@@ -912,9 +950,9 @@ export function publicSettings(): Record<string, unknown> {
     call: cache.call,
     callDefaults: CALL_DEFAULT,
     callRange: CALL_RANGE,
-    // The 百炼 system voices shipped with qwen-audio-3.0-tts-flash. A dropdown cannot be
-    // complete (tenants add voices), so the page also accepts a typed id.
-    ttsVoices: ["longanhuan_v3.6", "longjielidou_v3.6", "loongeva_v3.6", "loongjohn"],
+    // All shipped TTS system voices (Qwen3.6 + Qwen4 generations), kept for API compatibility;
+    // the settings page reads the per-model catalog in shared/src/voice-models.ts instead.
+    ttsVoices: VOICE_TTS_MODELS.flatMap((m) => m.voices?.map((x) => x.id) ?? []),
     asrModel: v.asrModel,
     asrBatchModel: v.asrBatchModel,
     asrStream: v.asrStream,
@@ -970,6 +1008,18 @@ function fieldError(field: string, message: string): Error {
  *  config reaches an external API with the operator's credentials. */
 export function saveSettings(patch: Record<string, unknown>): Settings {
   const v = { ...cache.voice };
+  // Choosing a stack is the one-click path: fill the four fields atomically before individual
+  // field picks, so an old page that only knows a subset cannot leave a half-switched stack.
+  if ("stack" in patch && !["qwen4", "qwen3", "custom"].includes(String(patch.stack))) {
+    throw fieldError("voice.stack", "invalid voice stack");
+  }
+  const chosenStack = typeof patch.stack === "string" ? voiceStack(patch.stack as VoiceStackId) : null;
+  if (chosenStack) {
+    v.asrModel = chosenStack.asrModel;
+    v.asrBatchModel = chosenStack.asrBatchModel;
+    v.ttsModel = chosenStack.ttsModel;
+    v.ttsVoice = chosenStack.ttsVoice;
+  }
   const pick = <K extends keyof VoiceSettings>(k: K, ok: (x: unknown) => x is VoiceSettings[K]): boolean => {
     if (!(k in patch)) return false;
     const raw = patch[k];
@@ -978,6 +1028,7 @@ export function saveSettings(patch: Record<string, unknown>): Settings {
     return true;
   };
   pick("provider", (x): x is VoiceSettings["provider"] => ["browser", "openai", "dashscope"].includes(String(x)));
+  pick("stack", (x): x is VoiceStackId => x === "qwen4" || x === "qwen3" || x === "custom");
   pick("baseUrl", (x): x is string => typeof x === "string" && (x === "" || /^https?:\/\//.test(x)));
   pick("asrModel", (x): x is string => typeof x === "string" && x.length <= 100);
   pick("asrBatchModel", (x): x is string => typeof x === "string" && x.length <= 100);
@@ -1013,6 +1064,7 @@ export function saveSettings(patch: Record<string, unknown>): Settings {
   }
   // a baseUrl typed as the compatible-mode URL still works: store the root for the
   // native endpoints and derive the compatible path from it
+  v.stack = matchVoiceStack(v);
   cache = { ...cache, voice: v, updatedAt: Date.now() };
   persist();
   return cache;
