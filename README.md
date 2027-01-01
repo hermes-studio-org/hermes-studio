@@ -474,10 +474,13 @@ with `hermes-studio cockpit skill`, which is also why the document is never past
   laptop, and two tabs of one instance cannot disagree. A pre-store `settings.json` is
   imported once and kept as `.imported`; the browser keeps a copy of each section only so
   the first frame is already right
-- **百炼 (DashScope) speech, first-class**: streaming recognition over its inference
-  WebSocket (`qwen-audio-3.1-asr-flash-streaming` — words appear as they are spoken),
-  batch recognition over the OpenAI-compatible chat route (`qwen3-asr-flash`), synthesis
-  via `SpeechSynthesizer` (`qwen-audio-3.0-tts-flash`, voices such as `longanhuan_v3.6`).
+- **百炼 (DashScope) speech, first-class**: Qwen-Audio-4 defaults — streaming recognition
+  over its inference WebSocket (`qwen-audio-4-asr-streaming` — words appear as they are
+  spoken), batch recognition over the native multimodal-generation endpoint
+  (`qwen-audio-4-asr`), synthesis via `SpeechSynthesizer` (`qwen-audio-4-tts`, voice
+  `longanhuan_v4`). The model and voice dropdowns also keep the Qwen3.1 / 3.0 models for
+  one-click fallback; live calls still use `qwen-audio-3.1-realtime-flash` until the
+  Qwen-Audio-4-Live protocol adapter lands.
   The browser cannot open that socket (the handshake needs an auth header) and the key
   must not leave the server, so the cockpit owns the upstream connection and the browser
   relays PCM through `/ws/asr`

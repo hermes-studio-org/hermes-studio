@@ -1560,3 +1560,22 @@ export interface StoredMessage {
    *  这个字段（undefined），渲染按「未归属」处理。 */
   turnId?: number;
 }
+
+export type {
+  VoiceModelFamily,
+  VoiceOption,
+  VoiceModelOption,
+  VoiceStack,
+  VoiceStackId,
+} from "./voice-models.js";
+export {
+  VOICE_ASR_MODELS,
+  VOICE_ASR_BATCH_MODELS,
+  VOICE_TTS_MODELS,
+  VOICE_LIVE_MODELS,
+  VOICE_STACKS,
+  VOICE_LEGACY_DEFAULTS,
+  voiceStack,
+  matchVoiceStack,
+  voicesOf,
+} from "./voice-models.js";

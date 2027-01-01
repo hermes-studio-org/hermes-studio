@@ -124,13 +124,40 @@ export function hotwordContext(words: string[]): string {
 /** One-shot transcription (the stop-and-finalise path, and the batch model).
  *  `audio` is raw bytes; `mime` decides the data URL prefix the model is told. */
 export async function dashscopeAsr(audio: Buffer, mime: string, opts: { contextWords?: string[] } = {}): Promise<string> {
-  const { key, compat } = creds();
+  const { key, root, compat } = creds();
   const v = getSettings().voice;
   const dataUrl = `data:${mime || "audio/wav"};base64,${audio.toString("base64")}`;
   const messages: unknown[] = [];
   const ctx = hotwordContext(opts.contextWords ?? []);
   if (ctx) messages.push({ role: "system", content: [{ type: "text", text: ctx }] });
   messages.push({ role: "user", content: [{ type: "input_audio", input_audio: { data: dataUrl } }] });
+
+  // Qwen-Audio-4-ASR is served by the native multimodal-generation endpoint, not by the
+  // OpenAI-compatible chat/completions route qwen3-asr-flash uses. Its answer is top-level
+  // `text`; keep the old route below for anyone still on the qwen3 batch model.
+  if (/^qwen-audio-4-asr(?:-|$)/.test(v.asrBatchModel)) {
+    const format = /mpeg|mp3/i.test(mime) ? "mp3" : /wav/i.test(mime) ? "wav" : /pcm/i.test(mime) ? "pcm" : undefined;
+    const res = await fetchJson(`${root}/api/v1/services/aigc/multimodal-generation/generation`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${key}`,
+        "content-type": "application/json",
+        "X-DashScope-SSE": "disable",
+      },
+      body: JSON.stringify({
+        model: v.asrBatchModel,
+        input: { messages },
+        ...(format ? { parameters: { format } } : {}),
+      }),
+    }, "dashscope asr");
+    const data = (await res.json()) as { text?: string; sentence?: { text?: string }; output?: { choices?: { message?: { content?: { text?: string }[] } }[] } };
+    const text = data?.text
+      ?? data?.sentence?.text
+      ?? data?.output?.choices?.[0]?.message?.content?.map((c) => c.text ?? "").join("")
+      ?? "";
+    return String(text).trim();
+  }
+
   const res = await fetchJson(`${compat}/chat/completions`, {
     method: "POST",
     headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },

@@ -8,12 +8,24 @@
 //     they follow the operator to any browser;
 //   * this browser (localStorage): the dictation engine and read-aloud — a phone and a
 //     desktop do not have the same microphones or voices.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { IconArrowLeft, IconClose, IconMic, IconRefresh, IconSettings, IconStop, IconVolume } from "./Icons";
 import { BRAND } from "./studioBrand";
 import { pushTheme, useTheme, type ThemeConfig } from "./theme";
 import { AccountPanels, type AccountInfo } from "./Account";
 import { PLAN_GUIDANCE_VARIANTS } from "../../shared/src/index";
+import {
+  VOICE_ASR_MODELS,
+  VOICE_ASR_BATCH_MODELS,
+  VOICE_LIVE_MODELS,
+  VOICE_STACKS,
+  VOICE_TTS_MODELS,
+  matchVoiceStack,
+  voiceStack,
+  voicesOf,
+  type VoiceModelOption,
+  type VoiceStackId,
+} from "../../shared/src/voice-models";
 import { NotifySettings } from "./NotifySettings";
 import { TrustCard } from "./TrustCard";
 import { WebNotifySettings } from "./WebNotifySettings";
@@ -82,10 +94,9 @@ const SET_NAV: { id: string; label: string; hint: string; items: { anchor: strin
     id: "voice", label: "语音", hint: "怎么听、怎么说",
     items: [
       { anchor: "set-mic", label: "麦克风 / 收音" },
-      { anchor: "set-asr", label: "语音识别（ASR）" },
-      { anchor: "set-live", label: "实时通话" },
+      { anchor: "set-voice", label: "语音服务（连接）" },
+      { anchor: "set-voice-models", label: "模型与音色" },
       { anchor: "set-hotwords", label: "热词" },
-      { anchor: "set-tts", label: "语音合成（TTS）" },
       { anchor: "set-summary", label: "语音总结" },
       { anchor: "set-browser", label: "这个浏览器" },
     ],
@@ -98,6 +109,7 @@ interface SettingsView {
   apiKeySet: boolean;
   apiKeyMasked: string;
   apiKeySource: string | null;
+  stack?: VoiceStackId;
   asrModel: string;
   asrBatchModel: string;
   asrStream: boolean;
@@ -181,6 +193,7 @@ interface HotwordList {
  *  operator writes a list). */
 interface Draft {
   provider: SettingsView["provider"];
+  stack: VoiceStackId;
   baseUrl: string;
   asrModel: string;
   asrBatchModel: string;
@@ -205,8 +218,15 @@ interface Draft {
 const ACCENTS = ["#4aacdf", "#ffb454", "#76bbdf", "#4ec9a0", "#8f7bd7", "#ff6b9d"];
 
 function draftOf(v: SettingsView): Draft {
+  const models = {
+    asrModel: v.asrModel,
+    asrBatchModel: v.asrBatchModel,
+    ttsModel: v.ttsModel,
+    ttsVoice: v.ttsVoice,
+  };
   return {
     provider: v.provider,
+    stack: v.stack ?? matchVoiceStack(models),
     baseUrl: v.baseUrl,
     asrModel: v.asrModel,
     asrBatchModel: v.asrBatchModel,
@@ -234,7 +254,7 @@ const sameDraft = (a: Draft, b: Draft): boolean => JSON.stringify(a) === JSON.st
  *  settings is not stored at all, so a tab reopened later cannot resurrect stale values. */
 const DRAFT_KEY = "hermes-studio.settings-draft.v1";
 const DRAFT_FIELDS: (keyof Draft)[] = [
-  "provider", "baseUrl", "asrModel", "asrBatchModel", "asrStream",
+  "provider", "stack", "baseUrl", "asrModel", "asrBatchModel", "asrStream",
   "ttsModel", "ttsVoice", "ttsStream", "ttsFormat",
   "dynamicHotwords", "hotwordLimit", "hotwordsText",
   "liveModel", "liveVoice", "liveAsrModel", "liveBaseUrl",
@@ -824,6 +844,67 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
       storeDraft(next, view);
       return next;
     });
+  };
+
+  /** Apply a shipped voice stack to every ASR/TTS field at once. */
+  const applyStack = (id: VoiceStackId): void => {
+    const s = voiceStack(id);
+    setDraft((cur) => {
+      if (!cur) return cur;
+      const next: Draft = s
+        ? { ...cur, stack: id, asrModel: s.asrModel, asrBatchModel: s.asrBatchModel, ttsModel: s.ttsModel, ttsVoice: s.ttsVoice }
+        : { ...cur, stack: id };
+      storeDraft(next, view);
+      return next;
+    });
+  };
+
+  /** Change one ASR/TTS model or voice; the stack badge becomes 自定义 unless it still matches. */
+  const setVoiceModel = (key: "asrModel" | "asrBatchModel" | "ttsModel" | "ttsVoice", value: string): void => {
+    setDraft((cur) => {
+      if (!cur) return cur;
+      const next: Draft = { ...cur, [key]: value };
+      next.stack = matchVoiceStack(next);
+      storeDraft(next, view);
+      return next;
+    });
+  };
+
+  /** Model/voice <select> options: curated catalog first, then the current value and anything
+   *  the endpoint discovered (so an OpenAI-compatible provider or a newly released id is not
+   *  locked out just because this build predates it). */
+  const modelOptions = (list: VoiceModelOption[], current: string, extra: string[] = []): ReactNode => {
+    const known = new Set(list.map((m) => m.id));
+    const rest = [...new Set([current, ...extra].filter((id) => id && !known.has(id)))];
+    return (
+      <>
+        {(["qwen4", "qwen3"] as const).map((family) => {
+          const group = list.filter((m) => m.family === family);
+          if (!group.length) return null;
+          return (
+            <optgroup key={family} label={family === "qwen4" ? "千问4（最新 · 推荐）" : "千问3.x（兼容）"}>
+              {group.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+            </optgroup>
+          );
+        })}
+        {rest.length ? (
+          <optgroup label="当前值 / 端点发现">
+            {rest.map((id) => <option key={id} value={id}>{id}</option>)}
+          </optgroup>
+        ) : null}
+      </>
+    );
+  };
+
+  const voiceOptions = (list: VoiceModelOption[], currentModel: string, currentVoice: string): ReactNode => {
+    const voices = voicesOf(list, currentModel);
+    const extra = currentVoice && !voices.some((v) => v.id === currentVoice) ? currentVoice : "";
+    return (
+      <>
+        {voices.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}
+        {extra ? <option value={extra}>{extra}（当前）</option> : null}
+      </>
+    );
   };
 
   const listening = dict.status === "listening" || dict.status === "requesting" || dict.status === "recording";
@@ -1464,12 +1545,14 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
 
         <MicSettingsCard />
 
-        <section className="set-card" id="set-asr" data-setgroup="voice">
-          <h3>语音识别（ASR）</h3>
+        {/* ---------- 语音服务（连接） ---------- */}
+        <section className="set-card" id="set-voice" data-setgroup="voice">
+          <h3>语音服务</h3>
           <p className="set-hint">
+            百炼（DashScope）的端点与密钥只配这一份，听写、朗读和实时通话共用。
             当前生效：<b>{caps.provider}</b>
-            {caps.stt.streaming ? " · 流式" : ""}
-            {caps.stt.server ? ` · ${caps.stt.streaming ? caps.stt.model : caps.stt.batchModel}` : " · 未配置（只能用浏览器自带识别）"}
+            {caps.stt.server ? ` · 听写 ${caps.stt.streaming ? "流式" : "批量"}` : " · 未配置（只能用浏览器自带识别）"}
+            {caps.tts.server ? " · 朗读已就绪" : ""}
           </p>
           <div className="set-row">
             <label>提供方</label>
@@ -1478,7 +1561,7 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
               value={draft?.provider ?? "browser"}
               onChange={(e) => field("provider", e.target.value as Draft["provider"])}
             >
-              <option value="dashscope">阿里百炼（DashScope，本文档默认）</option>
+              <option value="dashscope">阿里百炼（DashScope，默认）</option>
               <option value="openai">OpenAI 兼容端点</option>
               <option value="browser">浏览器自带（不经过服务端）</option>
             </select>
@@ -1551,10 +1634,59 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
           {view?.apiKeySource ? (
             <p className="set-hint">密钥来自环境：<code>{view.apiKeySource}</code>（<code>DASHSCOPE_API_KEY</code> / <code>DASHSCOPE_BASE_URL</code>）</p>
           ) : null}
+          <p className="set-hint">
+            {modelsErr
+              ? `无法读取端点模型列表：${modelsErr}`
+              : models
+                ? `端点报告 ${models.total} 个模型（识别类 ${models.asr.length}、合成类 ${models.tts.length}），已并入下面下拉框的“端点发现”分组。`
+                : "正在读取端点模型列表…"}
+            <button className="set-mini" onClick={() => void reloadModels()} disabled={busy === "models"}>
+              <IconRefresh size={11} /> 重新读取
+            </button>
+          </p>
+        </section>
+
+        {/* ---------- 模型与音色：听写 / 朗读 / 通话 聚合在一张卡 ---------- */}
+        <section className="set-card" id="set-voice-models" data-setgroup="voice">
+          <h3>模型与音色</h3>
+          <p className="set-hint">
+            这里集中选三件事：怎么听（ASR）、怎么念（TTS）、通话用什么模型。模型和音色成对切换，
+            换模型时音色下拉框会自动换成该代可用音色。
+          </p>
+          <div className="set-row">
+            <label>语音方案</label>
+            <div className="set-pair">
+              <select
+                className="set-select"
+                value={draft?.stack ?? "custom"}
+                onChange={(e) => applyStack(e.target.value as VoiceStackId)}
+              >
+                {VOICE_STACKS.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+                {draft?.stack === "custom" ? <option value="custom">自定义（分别选择下面各项）</option> : null}
+              </select>
+              <span className="set-hint">
+                {draft?.stack === "custom"
+                  ? "当前是自定义组合。可以随时切回千问4或千问3.x方案。"
+                  : (VOICE_STACKS.find((s) => s.id === draft?.stack)?.hint ?? "")}
+              </span>
+            </div>
+          </div>
+          <p className="set-hint">
+            千问4方案默认：<code>qwen-audio-4-asr-streaming</code> + <code>qwen-audio-4-asr</code> + <code>qwen-audio-4-tts</code>（龙安欢 v4）。
+            实时通话仍是 <code>qwen-audio-3.1-realtime-flash</code>；Qwen-Audio-4-Live 要换新的 <code>/live</code> 协议，适配完成后会加入上方下拉框。
+          </p>
+
+          <h4 className="set-subhead">听写（ASR）</h4>
           <div className="set-row">
             <label>流式模型</label>
             <div className="set-pair">
-              <input className="set-input" list="asr-models" value={draft?.asrModel ?? ""} onChange={(e) => field("asrModel", e.target.value)} spellCheck={false} />
+              <select
+                className="set-select"
+                value={draft?.asrModel ?? ""}
+                onChange={(e) => setVoiceModel("asrModel", e.target.value)}
+              >
+                {modelOptions(VOICE_ASR_MODELS, draft?.asrModel ?? "", models?.asr ?? [])}
+              </select>
               <label className="set-check">
                 <input type="checkbox" checked={Boolean(draft?.asrStream)} onChange={(e) => field("asrStream", e.target.checked)} />
                 启用流式（边说边出字）
@@ -1563,74 +1695,137 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
           </div>
           <div className="set-row">
             <label>批量模型</label>
-            <input className="set-input" list="asr-models" value={draft?.asrBatchModel ?? ""} onChange={(e) => field("asrBatchModel", e.target.value)} spellCheck={false} />
+            <select
+              className="set-select"
+              value={draft?.asrBatchModel ?? ""}
+              onChange={(e) => setVoiceModel("asrBatchModel", e.target.value)}
+            >
+              {modelOptions(VOICE_ASR_BATCH_MODELS, draft?.asrBatchModel ?? "", models?.asr ?? [])}
+            </select>
           </div>
-          <datalist id="asr-models">
-            {(models?.asr ?? []).map((m) => <option key={m} value={m} />)}
-          </datalist>
           <p className="set-hint">
-            {modelsErr
-              ? `无法读取端点模型列表：${modelsErr}`
-              : models
-                ? `端点报告 ${models.total} 个模型，其中识别类 ${models.asr.length} 个（上面可直接选，也可以手填任意 id）`
-                : "正在读取端点模型列表…"}
-            <button className="set-mini" onClick={() => void reloadModels()} disabled={busy === "models"}>
-              <IconRefresh size={11} /> 重新读取
-            </button>
+            流式识别支持即时热词（下面的热词卡）；批量模型用于停止收音后的整段转写和流式不可用时的回退。
+            Qwen-Audio-4-ASR 走百炼原生多模态接口，答案格式与 qwen3-asr-flash 不同，已由服务端分别适配。
           </p>
-        </section>
 
-        {/* ---------- 实时通话（live 档） ---------- */}
-        <section className="set-card" id="set-live" data-setgroup="voice">
-          <h3>实时通话</h3>
-          <p className="set-hint">
-            通话页「实时通话」档（端到端语音，浏览器直连 WS）。现在是百炼 Qwen Realtime 协议
-            （<code>POST /api/v1/tokens</code> 铸临时 key + <code>/api-ws/v1/realtime</code>）；可改同协议的其他模型 / 音色 / 端点。
-          </p>
+          <h4 className="set-subhead">朗读（TTS）</h4>
           <div className="set-row">
             <label>模型</label>
-            <input
-              className="set-input"
-              placeholder="qwen-audio-3.1-realtime-flash"
-              value={draft?.liveModel ?? ""}
-              onChange={(e) => field("liveModel", e.target.value)}
-              spellCheck={false}
-            />
+            <select
+              className="set-select"
+              value={draft?.ttsModel ?? ""}
+              onChange={(e) => {
+                const model = e.target.value;
+                const nextVoice = voicesOf(VOICE_TTS_MODELS, model)[0]?.id ?? draft?.ttsVoice ?? "";
+                setDraft((cur) => {
+                  if (!cur) return cur;
+                  const next: Draft = { ...cur, ttsModel: model, ttsVoice: nextVoice };
+                  next.stack = matchVoiceStack(next);
+                  storeDraft(next, view);
+                  return next;
+                });
+              }}
+            >
+              {modelOptions(VOICE_TTS_MODELS, draft?.ttsModel ?? "", models?.tts ?? [])}
+            </select>
           </div>
           <div className="set-row">
             <label>音色</label>
-            <input
-              className="set-input"
-              placeholder="longanqian_v3.1"
-              value={draft?.liveVoice ?? ""}
-              onChange={(e) => field("liveVoice", e.target.value)}
-              spellCheck={false}
-            />
+            <div className="set-pair">
+              <select
+                className="set-select"
+                value={draft?.ttsVoice ?? ""}
+                onChange={(e) => setVoiceModel("ttsVoice", e.target.value)}
+              >
+                {voiceOptions(VOICE_TTS_MODELS, draft?.ttsModel ?? "", draft?.ttsVoice ?? "")}
+              </select>
+              <select className="set-select" value={draft?.ttsFormat ?? "wav"} onChange={(e) => field("ttsFormat", e.target.value as Draft["ttsFormat"])}>
+                <option value="wav">wav</option>
+                <option value="mp3">mp3</option>
+              </select>
+            </div>
           </div>
           <div className="set-row">
-            <label>转写模型</label>
-            <input
-              className="set-input"
-              placeholder="fun-asr"
-              value={draft?.liveAsrModel ?? ""}
-              onChange={(e) => field("liveAsrModel", e.target.value)}
-              spellCheck={false}
-            />
-          </div>
-          <div className="set-row">
-            <label>端点</label>
-            <input
-              className="set-input"
-              placeholder="留空 = 复用上面语音端点（百炼 MaaS 根地址）"
-              value={draft?.liveBaseUrl ?? ""}
-              onChange={(e) => field("liveBaseUrl", e.target.value)}
-              spellCheck={false}
-            />
+            <label>流式合成</label>
+            <label className="set-check">
+              <input type="checkbox" checked={draft?.ttsStream !== false} onChange={(e) => field("ttsStream", e.target.checked)} />
+              边说边播（WebSocket）
+            </label>
           </div>
           <p className="set-hint">
-            旁路转写字幕默认用百炼 <code>fun-asr</code>（也可填 <code>qwen3-asr-flash-realtime</code>）。
-            接非百炼协议的厂商（OpenAI / Gemini 等）需要另加传输适配，改端点不够。
+            流式合成一拿到第一句就出声（实测首声约 0.3 s，整句 HTTP 路径约 0.7 s），打断时上游立刻停、
+            没念完的部分不再计费。关掉则退回整句 HTTP 取回。仅百炼支持流式；其它 OpenAI 兼容端点始终走整句路径。
           </p>
+          <div className="set-row">
+            <label>试听</label>
+            <div className="set-pair">
+              <input className="set-input" value={ttsText} onChange={(e) => setTtsText(e.target.value)} />
+              <button className="set-mini" onClick={() => void testTts()} disabled={busy === "tts"}>
+                <IconVolume size={12} /> {busy === "tts" ? "合成中…" : "合成并播放"}
+              </button>
+            </div>
+          </div>
+          <p className="set-hint">试听使用已保存的配置（有未保存修改会先保存）。</p>
+
+          <h4 className="set-subhead">实时通话（Live）</h4>
+          <p className="set-hint">
+            通话页「实时通话」档：浏览器直连百炼 WebSocket（<code>/api-ws/v1/realtime</code>），
+            当前协议支持 <code>qwen-audio-3.1-realtime-flash</code> / <code>qwen-audio-3.1-realtime-plus</code>。
+            Qwen-Audio-4-Live 使用新的 <code>/api-ws/v1/live</code> 和 <code>session.*</code> 事件协议，
+            需要单独的传输适配（不在本版），所以这里暂不列出，避免选中后连不上。
+          </p>
+          <div className="set-row">
+            <label>模型</label>
+            <select
+              className="set-select"
+              value={draft?.liveModel ?? ""}
+              onChange={(e) => {
+                const model = e.target.value;
+                const nextVoice = voicesOf(VOICE_LIVE_MODELS, model)[0]?.id ?? draft?.liveVoice ?? "";
+                field("liveModel", model);
+                field("liveVoice", nextVoice);
+              }}
+            >
+              {modelOptions(VOICE_LIVE_MODELS, draft?.liveModel ?? "", [])}
+            </select>
+          </div>
+          <div className="set-row">
+            <label>音色</label>
+            <select
+              className="set-select"
+              value={draft?.liveVoice ?? ""}
+              onChange={(e) => field("liveVoice", e.target.value)}
+            >
+              {voiceOptions(VOICE_LIVE_MODELS, draft?.liveModel ?? "", draft?.liveVoice ?? "")}
+            </select>
+          </div>
+          <details className="set-builtin">
+            <summary>高级：转写模型 / 独立端点</summary>
+            <div className="set-row">
+              <label>转写模型</label>
+              <input
+                className="set-input"
+                placeholder="fun-asr"
+                value={draft?.liveAsrModel ?? ""}
+                onChange={(e) => field("liveAsrModel", e.target.value)}
+                spellCheck={false}
+              />
+            </div>
+            <div className="set-row">
+              <label>端点</label>
+              <input
+                className="set-input"
+                placeholder="留空 = 复用上面语音端点（百炼 MaaS 根地址）"
+                value={draft?.liveBaseUrl ?? ""}
+                onChange={(e) => field("liveBaseUrl", e.target.value)}
+                spellCheck={false}
+              />
+            </div>
+            <p className="set-hint">
+              旁路转写字幕默认用百炼 <code>fun-asr</code>（也可填 <code>qwen3-asr-flash-realtime</code>）。
+              接非百炼协议的厂商（OpenAI / Gemini 等）需要另加传输适配，改端点不够。
+            </p>
+          </details>
         </section>
 
         {/* ---------- 热词 ---------- */}
@@ -1920,57 +2115,6 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
           </p>
           {summaryMsg ? <p className="set-hint">{summaryMsg}</p> : null}
         </section>
-        <section className="set-card" id="set-tts" data-setgroup="voice">
-          <h3>语音合成（TTS）</h3>
-          <p className="set-hint">
-            走百炼的 <code>SpeechSynthesizer</code>（合成结果由服务端取回，密钥不出服务端）。
-            朗读按钮仍可在下面选择走浏览器自带声音。
-          </p>
-          <div className="set-row">
-            <label>模型</label>
-            <input className="set-input" list="tts-models" value={draft?.ttsModel ?? ""} onChange={(e) => field("ttsModel", e.target.value)} spellCheck={false} />
-          </div>
-          <datalist id="tts-models">
-            {(models?.tts ?? []).map((m) => <option key={m} value={m} />)}
-          </datalist>
-          <div className="set-row">
-            <label>流式合成</label>
-            <label className="set-check">
-              <input type="checkbox" checked={draft?.ttsStream !== false} onChange={(e) => field("ttsStream", e.target.checked)} />
-              边说边播（WebSocket）
-            </label>
-          </div>
-          <p className="set-hint">
-            流式合成一拿到第一句就出声（实测首声约 0.3 s，整句 HTTP 路径约 0.7 s），打断时上游立刻停、
-            没念完的部分不再计费。关掉则退回整句 HTTP 取回，行为与以前完全一致。仅百炼支持流式；
-            其它 OpenAI 兼容端点始终走整句路径。
-          </p>
-          <div className="set-row">
-            <label>音色</label>
-            <div className="set-pair">
-              <input className="set-input" list="tts-voices" value={draft?.ttsVoice ?? ""} onChange={(e) => field("ttsVoice", e.target.value)} spellCheck={false} />
-              <select className="set-select" value={draft?.ttsFormat ?? "wav"} onChange={(e) => field("ttsFormat", e.target.value as Draft["ttsFormat"])}>
-                <option value="wav">wav</option>
-                <option value="mp3">mp3</option>
-              </select>
-            </div>
-          </div>
-          <datalist id="tts-voices">
-            {(view?.ttsVoices ?? []).map((v) => <option key={v} value={v} />)}
-          </datalist>
-          <p className="set-hint">默认 <code>longanhuan_v3.6</code> = 龙安欢。系统音色还有 loongjielidou / loongeva / loongjohn，手填任意音色 id 也可以。</p>
-          <div className="set-row">
-            <label>试听</label>
-            <div className="set-pair">
-              <input className="set-input" value={ttsText} onChange={(e) => setTtsText(e.target.value)} />
-              <button className="set-mini" onClick={() => void testTts()} disabled={busy === "tts"}>
-                <IconVolume size={12} /> {busy === "tts" ? "合成中…" : "合成并播放"}
-              </button>
-            </div>
-          </div>
-          <p className="set-hint">试听使用已保存的配置（有未保存修改会先保存）。</p>
-        </section>
-
         {/* ---------- 这个浏览器 ---------- */}
         <section className="set-card" id="set-browser" data-setgroup="voice">
           <h3>这个浏览器</h3>

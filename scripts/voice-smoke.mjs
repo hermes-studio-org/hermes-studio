@@ -104,7 +104,14 @@ const provider = createServer((req, res) => {
       res.end(wav);
       return;
     }
-    // 百炼's OpenAI-compatible routes (batch ASR + the model list)
+    // Qwen-Audio-4-ASR: native multimodal-generation endpoint (top-level `text`)
+    if (/\/api\/v1\/services\/aigc\/multimodal-generation\/generation/.test(req.url ?? "")) {
+      seen.asrBodies.push(body.toString("utf8"));
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ text: "百炼听写结果", sentence: { text: "百炼听写结果" } }));
+      return;
+    }
+    // 百炼's OpenAI-compatible routes (legacy batch ASR + the model list)
     if (/\/compatible-mode\/v1\/chat\/completions/.test(req.url ?? "")) {
       seen.asrBodies.push(body.toString("utf8"));
       res.writeHead(200, { "content-type": "application/json" });
@@ -291,8 +298,8 @@ try {
   // The shipped default is 百炼 with no credentials: the page states the intent, and the
   // capability probe tells the truth (no key => the browser does the work).
   check("default provider is 百炼, unconfigured", s0.body?.provider === "dashscope" && s0.body?.apiKeySet === false, `provider=${s0.body?.provider} keySet=${s0.body?.apiKeySet}`);
-  check("default ASR models are the 百炼 ones", s0.body?.asrModel === "qwen-audio-3.1-asr-flash-streaming" && s0.body?.asrBatchModel === "qwen3-asr-flash");
-  check("default TTS voice is 龙安欢", s0.body?.ttsVoice === "longanhuan_v3.6" && s0.body?.ttsModel === "qwen-audio-3.0-tts-flash");
+  check("default ASR models are the Qwen4 ones", s0.body?.asrModel === "qwen-audio-4-asr-streaming" && s0.body?.asrBatchModel === "qwen-audio-4-asr");
+  check("default TTS voice is 龙安欢 v4", s0.body?.ttsVoice === "longanhuan_v4" && s0.body?.ttsModel === "qwen-audio-4-tts");
   // mp3, not wav: the same 84-character reply measured 664 KB of wav versus 193 KB of mp3, and
   // the operator is often on a phone or through a tunnel where those bytes are the wait.
   check("the shipped synthesis format is mp3 (wav is 3× the bytes for the same audio)",
@@ -426,7 +433,20 @@ try {
   check("the .env bootstrap shows up as the provider", env0.body?.provider === "dashscope" && env0.body?.apiKeySet === true, `${env0.body?.provider} keySet=${env0.body?.apiKeySet}`);
   check("the .env source is named for the operator", String(env0.body?.apiKeySource ?? "").includes(".hermes/.env"), String(env0.body?.apiKeySource));
   const capsEnv = await get2("/api/voice");
-  check("caps report 百炼 streaming with the default models", capsEnv.body?.provider === "dashscope" && capsEnv.body?.stt?.streaming === true && capsEnv.body?.stt?.model === "qwen-audio-3.1-asr-flash-streaming", JSON.stringify(capsEnv.body?.stt));
+  check("caps report 百炼 streaming with the default models", capsEnv.body?.provider === "dashscope" && capsEnv.body?.stt?.streaming === true && capsEnv.body?.stt?.model === "qwen-audio-4-asr-streaming", JSON.stringify(capsEnv.body?.stt));
+  check("the default voice stack is marked qwen4", env0.body?.stack === "qwen4", String(env0.body?.stack));
+  const stack3 = await fetch(`${base2}/api/settings`, { method: "PUT", headers: H2, body: JSON.stringify({ voice: { stack: "qwen3" } }) });
+  const stack3Body = await stack3.json();
+  check("choosing the qwen3 stack switches ASR + TTS models and voice together",
+    stack3.status === 200 && stack3Body.stack === "qwen3" && stack3Body.asrModel === "qwen-audio-3.1-asr-flash-streaming"
+      && stack3Body.asrBatchModel === "qwen3-asr-flash" && stack3Body.ttsModel === "qwen-audio-3.0-tts-flash" && stack3Body.ttsVoice === "longanhuan_v3.6",
+    JSON.stringify({ stack: stack3Body.stack, asr: stack3Body.asrModel, tts: stack3Body.ttsModel, voice: stack3Body.ttsVoice }));
+  const stack4 = await fetch(`${base2}/api/settings`, { method: "PUT", headers: H2, body: JSON.stringify({ voice: { stack: "qwen4" } }) });
+  const stack4Body = await stack4.json();
+  check("choosing the qwen4 stack switches everything back",
+    stack4.status === 200 && stack4Body.stack === "qwen4" && stack4Body.asrModel === "qwen-audio-4-asr-streaming"
+      && stack4Body.asrBatchModel === "qwen-audio-4-asr" && stack4Body.ttsModel === "qwen-audio-4-tts" && stack4Body.ttsVoice === "longanhuan_v4",
+    JSON.stringify({ stack: stack4Body.stack, asr: stack4Body.asrModel, tts: stack4Body.ttsModel, voice: stack4Body.ttsVoice }));
 
   const hotEnv = await fetch(`${base2}/api/settings`, { method: "PUT", headers: H2, body: JSON.stringify({ voice: { hotwords: ["Hermes Studio=5", "ACP"] } }) });
   check("hotwords save through the same page api", hotEnv.status === 200, `status ${hotEnv.status}`);
@@ -436,7 +456,7 @@ try {
   const synthBody = seen.ttsBodies[seen.ttsBodies.length - 1] ?? "";
   // mp3 since 2026-10-04 (the same audio measured 2.4x smaller than wav); the assertion is the
   // shipped default, and the settings check above pins `defaults.ttsFormat` to the same value.
-  check("百炼 TTS body carries model + voice + format", /qwen-audio-3\.0-tts-flash/.test(synthBody) && /longanhuan_v3\.6/.test(synthBody) && /"format":"mp3"/.test(synthBody), synthBody.slice(0, 130));
+  check("百炼 TTS body carries Qwen4 model + voice + format", /qwen-audio-4-tts/.test(synthBody) && /longanhuan_v4/.test(synthBody) && /"format":"mp3"/.test(synthBody), synthBody.slice(0, 130));
 
   // ---- 9b. the streaming synthesis relay (#81) ----
   // Runs on THIS instance on purpose: the relay refuses to open at all without a configured
@@ -676,7 +696,7 @@ try {
 
   const sttEnv = await fetch(`${base2}/api/stt`, { method: "POST", headers: { ...H2, "content-type": "audio/wav" }, body: Buffer.from("RIFFfake-input") });
   const sttEnvBody = await sttEnv.json();
-  check("百炼 batch ASR: compat chat/completions answers", sttEnv.status === 200 && /百炼听写结果/.test(String(sttEnvBody.text ?? "")), JSON.stringify(sttEnvBody).slice(0, 90));
+  check("百炼 batch ASR: Qwen4 native multimodal-generation answers", sttEnv.status === 200 && /百炼听写结果/.test(String(sttEnvBody.text ?? "")), JSON.stringify(sttEnvBody).slice(0, 90));
   const asrBody = seen.asrBodies[seen.asrBodies.length - 1] ?? "";
   check("the ASR request carries an input_audio data URL", /"type":"input_audio"/.test(asrBody) && /data:audio\/wav;base64,/.test(asrBody), asrBody.slice(0, 110));
   check("hotwords ride along as the entity list", /Hermes Studio/.test(asrBody) && /ACP/.test(asrBody), asrBody.slice(0, 160));
@@ -724,6 +744,55 @@ try {
   check("…and the legacy file is kept as .imported, not deleted",
     fs.existsSync(path.join(legacyDir, "settings.json.imported")) && !fs.existsSync(path.join(legacyDir, "settings.json")));
   killGroup(third.proc);
+
+  // ---- 11b. voice default migration: untouched 0.72.x defaults move to Qwen4 once, custom stays custom ----
+  const oldVoiceDir = mkdtempSync(path.join(tmpdir(), "agentus-old-voice-"));
+  fs.writeFileSync(
+    path.join(oldVoiceDir, "settings.json"),
+    JSON.stringify({ voice: {
+      provider: "dashscope", baseUrl: "https://example.test/compatible-mode/v1", apiKey: "sk-test-voice-migrate",
+      asrModel: "qwen-audio-3.1-asr-flash-streaming", asrBatchModel: "qwen3-asr-flash",
+      ttsModel: "qwen-audio-3.0-tts-flash", ttsVoice: "longanhuan_v3.6", ttsFormat: "wav",
+      liveModel: "qwen-audio-3.1-realtime-flash", liveVoice: "longanqian_v3.1", hotwords: ["Hermes Studio=5"],
+    }, updatedAt: 1 }),
+    { mode: 0o600 },
+  );
+  const oldVoiceP = await boot(oldVoiceDir, { HERMES_STUDIO_PORT: String(await freePort()) }, home2);
+  const migVoice = await (async () => {
+    const res = await fetch(oldVoiceP.base + "/api/settings", { headers: { ...H, authorization: `Bearer ${tokenFor(oldVoiceDir)}` } });
+    return { status: res.status, body: await res.json().catch(() => null) };
+  })();
+  check("an untouched old voice config migrates to the Qwen4 stack (stack + ASR + TTS + voice)",
+    migVoice.body?.stack === "qwen4" && migVoice.body?.asrModel === "qwen-audio-4-asr-streaming"
+      && migVoice.body?.asrBatchModel === "qwen-audio-4-asr" && migVoice.body?.ttsModel === "qwen-audio-4-tts"
+      && migVoice.body?.ttsVoice === "longanhuan_v4",
+    JSON.stringify({ stack: migVoice.body?.stack, asr: migVoice.body?.asrModel, tts: migVoice.body?.ttsModel, voice: migVoice.body?.ttsVoice }));
+  check("…while the key, endpoint, format and hotwords survive the migration",
+    migVoice.body?.apiKeySet === true && migVoice.body?.baseUrl === "https://example.test/compatible-mode/v1"
+      && migVoice.body?.ttsFormat === "wav" && /Hermes Studio/.test(String(migVoice.body?.hotwords ?? "")),
+    JSON.stringify({ keySet: migVoice.body?.apiKeySet, baseUrl: migVoice.body?.baseUrl, fmt: migVoice.body?.ttsFormat, hotwords: migVoice.body?.hotwords }));
+  killGroup(oldVoiceP.proc);
+
+  const customVoiceDir = mkdtempSync(path.join(tmpdir(), "agentus-custom-voice-"));
+  fs.writeFileSync(
+    path.join(customVoiceDir, "settings.json"),
+    JSON.stringify({ voice: {
+      provider: "dashscope", baseUrl: "https://example.test/compatible-mode/v1", apiKey: "sk-test-voice-custom",
+      asrModel: "qwen-audio-3.1-asr-flash-streaming", asrBatchModel: "qwen3-asr-flash",
+      ttsModel: "my-custom-tts", ttsVoice: "my-voice",
+    }, updatedAt: 1 }),
+    { mode: 0o600 },
+  );
+  const customVoiceP = await boot(customVoiceDir, { HERMES_STUDIO_PORT: String(await freePort()) }, home2);
+  const migCustom = await (async () => {
+    const res = await fetch(customVoiceP.base + "/api/settings", { headers: { ...H, authorization: `Bearer ${tokenFor(customVoiceDir)}` } });
+    return { status: res.status, body: await res.json().catch(() => null) };
+  })();
+  check("a hand-edited voice config keeps its models and is labelled custom",
+    migCustom.body?.stack === "custom" && migCustom.body?.asrModel === "qwen-audio-3.1-asr-flash-streaming"
+      && migCustom.body?.ttsModel === "my-custom-tts" && migCustom.body?.ttsVoice === "my-voice",
+    JSON.stringify({ stack: migCustom.body?.stack, asr: migCustom.body?.asrModel, tts: migCustom.body?.ttsModel, voice: migCustom.body?.ttsVoice }));
+  killGroup(customVoiceP.proc);
 
   // a call section that is STILL at the old shipped defaults (最少字数 1 was the old default)
   // must follow the new ones instead of carrying a fossil of them into the panel
