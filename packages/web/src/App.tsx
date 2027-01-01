@@ -5224,9 +5224,10 @@ function effortOptionsWithInherit(
   const list = (options ?? []).map((o) => (typeof o === "string"
     ? { value: o, name: o }
     : { value: String(o.value ?? ""), name: String(o.name ?? o.value ?? "") }));
-  if (!list.some((o) => o.value === "default")) {
-    list.unshift({ value: "default", name: inherited ? `继承默认（${inherited}）` : "继承默认" });
-  }
+  const defaultLabel = inherited ? `继承默认（${inherited}）` : "继承默认";
+  const hit = list.find((o) => o.value === "default");
+  if (hit) hit.name = defaultLabel;
+  else list.unshift({ value: "default", name: defaultLabel });
   return list;
 }
 
