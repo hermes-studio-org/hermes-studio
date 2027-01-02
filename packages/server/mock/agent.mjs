@@ -1627,6 +1627,10 @@ const agent = () => ({
       });
       const mode = s.currentModeId || "default";
       if (mode !== "dont_ask" && mode !== "accept_edits") {
+        // `[tool] [timeout:900]` — an adapter that advertises Hermes' real approval window via
+        // `_meta.hermes.timeoutS`; QA uses this to prove the card counts the agent's window, not a
+        // hard-coded client constant. No marker = old adapter shape (no metadata).
+        const permTimeout = /\[timeout:(\d+)\]/.exec(text);
         const resp = await agent._conn.requestPermission({
           sessionId,
           toolCall: {
@@ -1635,6 +1639,7 @@ const agent = () => ({
             kind: "edit",
             ...(diffContent ? { content: diffContent } : {}),
           },
+          ...(permTimeout ? { _meta: { hermes: { timeoutS: Number(permTimeout[1]) } } } : {}),
           options: wantHermes
             ? [
                 { optionId: "allow_once", name: "Allow edit", kind: "allow_once" },

@@ -117,12 +117,14 @@ try {
 // Permission prompts must not hang a session forever (design.md §8-4).
 // Env-tunable so QA can exercise the timeout path in seconds instead of minutes.
 //
-// 45 s, not 5 min: a vendor that owns the session may give up on its own first, and Hermes does —
-// its edit approval is answered 「denied」 at 60 s (measured 2026-11-06: `Tool write_file returned
-// error (60.17s)`). A card that outlives the agent's own deadline is worse than no card: the
-// operator clicks 允许 at 70 s, the click looks accepted, and nothing happens. Expiring first means
-// the card always tells the truth.
-const PERMISSION_TIMEOUT_MS = Number(process.env.HERMES_STUDIO_PERM_TIMEOUT_MS || 45_000);
+// Hermes is the authority on its own approval window and sends it as `_meta.hermes.timeoutS`
+// (since studio/hermes-1.1.2+build7) — use it verbatim, never a shorter local guess. The fallback
+// below is Hermes' own default (`approvals.timeout: 300`), for older adapters that send no
+// metadata; a late server `permission-resolved` still settles the card if that fallback overruns.
+// An explicit Hermes deadline can be long (the user runs 900 s); cap only at a day to avoid a
+// permanently stuck promise if a malformed value arrives.
+const PERMISSION_TIMEOUT_MS = Number(process.env.HERMES_STUDIO_PERM_TIMEOUT_MS || 300_000);
+const PERMISSION_TIMEOUT_MAX_MS = 24 * 60 * 60_000;
 /** Hermes' clarify window defaults to 90 s of silence and sends the real deadline in the
  *  elicitation `_meta`; this constant is only the fallback for an older fork that does not.
  *  An answered-elsewhere / expired clarify cancels the adapter's wait, so a card that outlives
@@ -6205,13 +6207,22 @@ export class SessionManager {
   ): Promise<RequestPermissionResponse> {
     const requestId = randomUUID().slice(0, 8);
     const tc = (params.toolCall ?? {}) as PermissionToolCall;
+    // The real window Hermes enforces, when the adapter sends it (clarify already does this via
+    // `_meta.hermes.timeoutS`); otherwise fall back to Hermes' 300 s default / env override.
+    const meta = (params as unknown as { _meta?: { hermes?: { timeoutS?: unknown } } })._meta;
+    const timeoutS = Number(meta?.hermes?.timeoutS);
+    const timeoutMs = Number.isFinite(timeoutS) && timeoutS > 0
+      ? Math.max(5_000, Math.min(timeoutS * 1000, PERMISSION_TIMEOUT_MAX_MS))
+      : PERMISSION_TIMEOUT_MS;
+    const createdAt = Date.now();
     const view: PermissionRequestView = {
       requestId,
       sessionId: live.info.id,
       toolCallTitle: tc.title ?? "tool call",
       kind: tc.kind ?? "other",
       options: (params.options ?? []) as PermissionRequestView["options"],
-      createdAt: Date.now(),
+      createdAt,
+      expiresAt: createdAt + timeoutMs,
       ...permissionArtifacts(tc),
     };
     const sig = `${view.kind}:${view.toolCallTitle}`;
@@ -6244,7 +6255,7 @@ export class SessionManager {
         // 超时也是「有结论」：卡片上要留下「没人答，已取消」，不能一直挂着等批准。
         this.#settleRow(live, live.approvalSeq.get(requestId), { ...view, decision: d });
         live.approvalSeq.delete(requestId);
-      }, PERMISSION_TIMEOUT_MS);
+      }, timeoutMs);
       live.pendingPermissions.set(requestId, { view, resolve, timer });
     });
   }

@@ -126,6 +126,8 @@ export type MsgView =
       key: string; kind: "approval"; requestId: string; title: string; kind2: string;
       path: string | null; diff: PermissionRequestView["diff"];
       options: PermissionRequestView["options"]; decision: PermissionDecision | null; at?: number;
+      /** When the cockpit's permission timer expires (epoch ms); absent on pre-countdown rows. */
+      expiresAt?: number | null;
     }
   /** 交互式问题卡片（`messages.kind = "question"`）：clarify 的结构化问题。和审批行一样先落库、
    *  有请求 id，答完把决定写回同一行；是否仍在等由 `v.qs` 说了算。 */
@@ -3309,6 +3311,7 @@ export class Cockpit {
           options: Array.isArray(p.options) ? (p.options as PermissionRequestView["options"]) : [],
           decision: decision ?? null,
           at,
+          expiresAt: typeof p.expiresAt === "number" ? p.expiresAt : null,
         };
         const at0 = index.get(key);
         if (at0 !== undefined && list[at0]?.kind === "approval") list[at0] = row;
