@@ -64,7 +64,7 @@ version and `+build<N>` say exactly which baseline and which fork build this is.
 `studio/vX.Y.Z/...` format used a fork-build counter that could be mistaken for an upstream
 version, so it is retired. `N` counts fork builds of that upstream baseline; a new upstream release starts again at `build1`. The timestamp in the last segment sorts, so "newest" is a `sort -V`.
 
-**Current integration build: `studio/hermes-1.1.2+build7/merge-20270102-1311`** — the newest tag on the fork,
+**Current integration build: `studio/hermes-1.1.2+build8/merge-20270102-1720`** — the newest tag on the fork,
 built on Hermes `v1.1.2`. Build 1 rebased the fork's ACP patches onto upstream v1.1.2 (65 carried commits plus
 one alignment fix) and re-implemented the compaction fixes on the new `agent/compaction/` architecture; build 2
 adds the ACP side of the native Hermes goal bar (#186): goal snapshots as `_meta.hermes.kind="goal"` state
@@ -88,6 +88,10 @@ the gateway's real clarify deadline in `_meta.hermes.timeoutS`), and `/btw` is e
 Build 7 makes permission requests carry Hermes' real approval window as `_meta.hermes.timeoutS`
 (the prompt's absolute deadline converted to remaining seconds when present), so a cockpit counts
 down the same window the agent enforces instead of a shorter client-side guess.
+Build 8 on Hermes `v1.1.2` advertises the session's installed skills in `available_commands_update`
+(metadata `_meta.hermes.kind="skill"` with origin and usage) and routes a selected skill prompt
+through `command.dispatch`, including stacked `/a /b task`; ACP history replay shows `/skill task`
+rather than the expanded skill body.
 This line is for orientation only, not the source of truth: the
 `TAG=$(…)` step below resolves the newest one on every run, so read it there if this sentence
 never looks stale.
