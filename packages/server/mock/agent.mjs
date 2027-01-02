@@ -932,13 +932,18 @@ const agent = () => ({
     // Scenarios cover the §5 Studio UI acceptance: native inline, delayed native checkpoint
     // (waiting + elapsed growing), fallback, failed, cancelled, an unadopted completion, duplicate
     // frames, a long wait for reconnect, and a malformed object that must fall back to the text path.
-    const cmpM = /\[compaction:([a-z_]+)\]/.exec(text);
+    const cmpM = /\[compaction:([a-z_]+)(?:@([a-z_]+))?\]/.exec(text);
     if (cmpM) {
       const scenario = cmpM[1];
-      const cid = `cmp-${scenario}-${sessionId}-${Date.now().toString(36)}`;
+      const entry = cmpM[2] || "turn_start";
+      const cid = `cmp-${scenario}-${entry}-${sessionId}-${Date.now().toString(36)}`;
       const baseC = {
         id: cid, phase: "started", method: "native_inline", fallbackReason: null,
         elapsedMs: 0, adopted: false, retained: null, retryable: null,
+        // P4 attempt ledger (#192): old producers may omit these; mock sends the full contract.
+        commitStatus: null, failureClass: null, auxProvider: null, auxModel: null,
+        tokensBefore: null, tokensAfter: null, effectiveThreshold: null, contextLimit: null,
+        summaryGenerationMs: null, auxCallDurationMs: null, commitMs: null, queueWaitMs: null,
       };
       const emitC = (patch, delay, sentence) => {
         setTimeout(() => {
@@ -953,10 +958,34 @@ const agent = () => ({
           }).catch(() => undefined);
         }, delay);
       };
+      if (entry === "post_tool") {
+        // A tool finished immediately before the compaction gate opened: the status frame is
+        // therefore emitted AFTER a real tool_call/tool_call_update pair, matching the runtime's
+        // `post_tool` trigger entry.
+        const tid = `tc-${sessionId}-cmp-${Date.now().toString(36)}`;
+        setTimeout(() => {
+          void (async () => {
+            await send(agent._conn, sessionId, {
+              sessionUpdate: "tool_call", toolCallId: tid, title: "Compaction gate check",
+              kind: "read", status: "in_progress",
+            }).catch(() => undefined);
+            await send(agent._conn, sessionId, {
+              sessionUpdate: "tool_call_update", toolCallId: tid, status: "completed",
+              rawOutput: "gate open",
+            }).catch(() => undefined);
+          })();
+        }, 10);
+      }
       if (scenario === "inline") {
         emitC({}, 100, "🗜️ Compacting context — native inline");
         emitC({ phase: "waiting", elapsedMs: 1200 }, 700, "🗜️ Compacting context — waiting inline");
-        emitC({ phase: "completed", elapsedMs: 3200, adopted: true }, 1400, "✓ Context compaction complete");
+        emitC({
+          phase: "completed", elapsedMs: 3200, adopted: true,
+          commitStatus: "committed", failureClass: "none",
+          auxProvider: "openai-api", auxModel: "gpt-6-luna",
+          tokensBefore: 12400, tokensAfter: 9100, effectiveThreshold: 23120, contextLimit: 272000,
+          summaryGenerationMs: 1200, auxCallDurationMs: 900, commitMs: 120, queueWaitMs: 300,
+        }, 1400, "✓ Context compaction complete");
         emitC({ phase: "resumed", elapsedMs: 3300 }, 1800, "▶ Resumed after compaction");
       } else if (scenario === "delayed") {
         emitC({ phase: "started", method: "native_checkpoint" }, 100, "🗜️ Compacting context — native checkpoint");
@@ -964,30 +993,53 @@ const agent = () => ({
           emitC({ phase: "waiting", method: "native_checkpoint", elapsedMs: 1000 + i * 1000 }, 900 + i * 1000,
             "⏳ Waiting for native checkpoint");
         }
-        emitC({ phase: "completed", method: "native_checkpoint", elapsedMs: 5200, adopted: true }, 3900,
-          "✓ Context compaction complete");
+        emitC({
+          phase: "completed", method: "native_checkpoint", elapsedMs: 5200, adopted: true,
+          commitStatus: "committed", failureClass: "none",
+          auxProvider: "openai-api", auxModel: "gpt-6-luna",
+          tokensBefore: 26400, tokensAfter: 18100, effectiveThreshold: 23120, contextLimit: 272000,
+          summaryGenerationMs: 2600, auxCallDurationMs: 2100, commitMs: 90, queueWaitMs: 400,
+        }, 3900, "✓ Context compaction complete");
         emitC({ phase: "resumed", method: "native_checkpoint", elapsedMs: 5300 }, 4400,
           "▶ Resumed after compaction");
       } else if (scenario === "fallback") {
         emitC({ phase: "started", method: "native_checkpoint" }, 100, "🗜️ Compacting context — native checkpoint");
         emitC({ phase: "waiting", method: "native_checkpoint", elapsedMs: 800 }, 700, "⏳ Waiting for native checkpoint");
-        emitC({ phase: "fallback", method: "local_summary", fallbackReason: "原生 checkpoint 超时未返回", elapsedMs: 2500 }, 1600,
-          "↪ Falling back to local summary");
-        emitC({ phase: "completed", method: "local_summary", elapsedMs: 4800, adopted: true }, 2700,
-          "✓ Context compaction complete");
+        emitC({
+          phase: "fallback", method: "local_summary", fallbackReason: "timeout", elapsedMs: 2500,
+          commitStatus: "aborted", failureClass: "timeout",
+          auxProvider: "openai-api", auxModel: "gpt-6-luna",
+        }, 1600, "↪ Falling back to local summary");
+        emitC({
+          phase: "completed", method: "local_summary", elapsedMs: 4800, adopted: true,
+          commitStatus: "committed", failureClass: "none",
+          auxProvider: "openai-api", auxModel: "gpt-6-luna",
+          tokensBefore: 24800, tokensAfter: 16200, effectiveThreshold: 23120, contextLimit: 272000,
+          summaryGenerationMs: 1800, auxCallDurationMs: 1500, commitMs: 100, queueWaitMs: 500,
+        }, 2700, "✓ Context compaction complete");
         emitC({ phase: "resumed", method: "local_summary", elapsedMs: 4900 }, 3200, "▶ Resumed after compaction");
       } else if (scenario === "failed") {
         emitC({ phase: "started", method: "native_checkpoint" }, 100, "🗜️ Compacting context — native checkpoint");
-        emitC({ phase: "failed", method: "native_checkpoint", retained: "new_input", retryable: true, elapsedMs: 1500 }, 900,
-          "✗ Compaction failed");
+        emitC({
+          phase: "failed", method: "native_checkpoint", retained: "new_input", retryable: true, elapsedMs: 1500,
+          commitStatus: "failed", failureClass: "timeout",
+          auxProvider: "openai-api", auxModel: "gpt-6-luna",
+          tokensBefore: 22100, effectiveThreshold: 23120, contextLimit: 272000,
+        }, 900, "✗ Compaction failed");
       } else if (scenario === "cancelled") {
         emitC({ phase: "started", method: "local_summary" }, 100, "🗜️ Compacting context — local summary");
-        emitC({ phase: "cancelled", method: "local_summary", retained: "turn", retryable: false, elapsedMs: 1800 }, 900,
-          "✗ Compaction cancelled");
+        emitC({
+          phase: "cancelled", method: "local_summary", retained: "turn", retryable: false, elapsedMs: 1800,
+          commitStatus: "aborted", failureClass: "commit_fence_cancelled",
+        }, 900, "✗ Compaction cancelled");
       } else if (scenario === "unadopted") {
         emitC({ phase: "started", method: "local_summary" }, 100, "🗜️ Compacting context — local summary");
-        emitC({ phase: "completed", method: "local_summary", elapsedMs: 2000, adopted: false }, 800,
-          "✓ Context compaction complete (not adopted)");
+        emitC({
+          phase: "completed", method: "local_summary", elapsedMs: 2000, adopted: false,
+          commitStatus: "skipped", failureClass: "no_progress",
+          tokensBefore: 4200, tokensAfter: 4200, effectiveThreshold: 23120, contextLimit: 272000,
+          summaryGenerationMs: 800, auxCallDurationMs: 700, commitMs: 0, queueWaitMs: 50,
+        }, 800, "✓ Context compaction complete (not adopted)");
       } else if (scenario === "dupe") {
         for (const d of [100, 350, 500]) emitC({}, d, "🗜️ Compacting context — duplicate start");
         for (const d of [800, 1050]) emitC({ phase: "waiting", elapsedMs: 1000 }, d, "⏳ Waiting (duplicate)");
@@ -1041,6 +1093,53 @@ const agent = () => ({
         emitC({ phase: "started", method: "native_checkpoint" }, 100, "🗜️ Compacting context — native checkpoint");
         emitC({ phase: "failed", method: "native_checkpoint", retained: "new_input", retryable: false, elapsedMs: 1500 },
           900, "✗ Compaction failed");
+      } else if (scenario === "m_started") {
+        emitC({ phase: "started", method: "native_checkpoint" }, 100, "🗜️ Compacting context — native checkpoint");
+      } else if (scenario === "m_waiting") {
+        emitC({ phase: "waiting", method: "native_checkpoint", elapsedMs: 5000 }, 100,
+          "⏳ Waiting for native checkpoint");
+      } else if (scenario === "m_fallback") {
+        emitC({
+          phase: "fallback", method: "local_summary", fallbackReason: "timeout", elapsedMs: 2500,
+          commitStatus: "aborted", failureClass: "timeout",
+          auxProvider: "openai-api", auxModel: "gpt-6-luna",
+        }, 100, "↪ Falling back to local summary");
+      } else if (scenario === "m_adopted") {
+        emitC({
+          phase: "completed", method: "native_inline", elapsedMs: 3200, adopted: true,
+          commitStatus: "committed", failureClass: "none",
+          auxProvider: "openai-api", auxModel: "gpt-6-luna",
+          tokensBefore: 12400, tokensAfter: 9100, effectiveThreshold: 23120, contextLimit: 272000,
+          summaryGenerationMs: 1200, auxCallDurationMs: 900, commitMs: 120, queueWaitMs: 300,
+        }, 100, "✓ Context compaction complete");
+      } else if (scenario === "m_unadopted") {
+        emitC({
+          phase: "completed", method: "local_summary", elapsedMs: 2000, adopted: false,
+          commitStatus: "skipped", failureClass: "no_progress",
+          tokensBefore: 4200, tokensAfter: 4200, effectiveThreshold: 23120, contextLimit: 272000,
+          summaryGenerationMs: 800, auxCallDurationMs: 700, commitMs: 0, queueWaitMs: 50,
+        }, 100, "✓ Context compaction complete (not adopted)");
+      } else if (scenario === "m_resumed") {
+        emitC({
+          phase: "completed", method: "native_checkpoint", elapsedMs: 1400, adopted: true,
+          commitStatus: "committed", failureClass: "none",
+          auxProvider: "openai-api", auxModel: "gpt-6-luna",
+          tokensBefore: 26400, tokensAfter: 18100, effectiveThreshold: 23120, contextLimit: 272000,
+        }, 100, "✓ Context compaction complete");
+        emitC({ phase: "resumed", method: "native_checkpoint", elapsedMs: 1500, adopted: false }, 450,
+          "▶ Resumed after compaction");
+      } else if (scenario === "m_cancelled") {
+        emitC({
+          phase: "cancelled", method: "local_summary", retained: "turn", retryable: false, elapsedMs: 1800,
+          commitStatus: "aborted", failureClass: "commit_fence_cancelled",
+        }, 100, "✗ Compaction cancelled");
+      } else if (scenario === "m_failed") {
+        emitC({
+          phase: "failed", method: "native_checkpoint", retained: "new_input", retryable: true, elapsedMs: 1500,
+          commitStatus: "failed", failureClass: "timeout",
+          auxProvider: "openai-api", auxModel: "gpt-6-luna",
+          tokensBefore: 22100, effectiveThreshold: 23120, contextLimit: 272000,
+        }, 100, "✗ Compaction failed");
       } else if (scenario === "invalid") {
         // Malformed object → the server must NOT emit structured detail; old text path applies.
         setTimeout(() => {

@@ -58,6 +58,7 @@ import type {
   AttachmentSummary,
   BackgroundTask,
   BackendId,
+  CompactionCommitStatus,
   CompactionMethod,
   CompactionPhase,
   CompactionRetained,
@@ -86,7 +87,9 @@ import type {
   TurnOutcome,
 } from "../../../shared/src/index.js";
 export type { TurnOutcome } from "../../../shared/src/index.js";
-import { estimateStreamTokens, mergeCompactionStatus, GOAL_CONTROL_ACTIONS } from "../../../shared/src/index.js";
+import {
+  COMPACTION_COMMIT_STATUSES, estimateStreamTokens, mergeCompactionStatus, GOAL_CONTROL_ACTIONS,
+} from "../../../shared/src/index.js";
 import { wireSessions } from "../session-wire.js";
 import { acceptsToolWrite, acceptsWriteFrom, clampExplanation, clampTitle, demoteInProgress, foldPlanUpdate, hasUnfinished, normalizeItems, v2PlanEnabled } from "../plan/plan.js";
 import { PLAN_GUIDANCE_ACTIVE, PLAN_GUIDANCE_INTRO, PLAN_GUIDANCE_NATIVE } from "../../../shared/src/index.js";
@@ -7508,16 +7511,17 @@ const COMPACTION_METHODS: readonly CompactionMethod[] = [
 ];
 const COMPACTION_RETAINED: readonly CompactionRetained[] = ["new_input", "turn", "tool_results"];
 
-/** The structured compaction detail on a status carrier (issue #179), or null.
+/** The structured compaction detail on a status carrier (issue #179 + #192 P4), or null.
  *
  *  Shape: `_meta.hermes = { kind: "status", statusKind?, text, compaction: { id, phase, method,
- *  fallbackReason, elapsedMs, adopted, retained, retryable } }`.
+ *  fallbackReason, elapsedMs, adopted, retained, retryable, ...12 attempt-ledger fields } }`.
  *
- *  Read STRICTLY: every contract field must be present with the contracted type/value. A missing or
- *  malformed field returns null, which makes the caller fall through to the pre-existing text path
- *  (status + statusKind → persisted note) — that is the backward-compatibility promise for older
- *  agents and for a producer mid-deploy. `adopted` is normalised to true only on `completed`: a
- *  frame that claims adoption in another phase must never make the page show a success.
+ *  The base eight fields are read STRICTLY: a missing or malformed base field returns null, which makes
+ *  the caller fall through to the pre-existing text path — that is the backward-compatibility promise
+ *  for older agents. The twelve P4 attempt-ledger fields are OPTIONAL: older producers omit them and
+ *  they become null; malformed optional values degrade to null instead of dropping the whole status.
+ *  `adopted` is normalised to true only on `completed`: a frame that claims adoption in another phase
+ *  must never make the page show a success.
  */
 export function compactionOf(u: Record<string, unknown>): CompactionStatus | null {
   if (hermesKindOf(u) !== "status") return null;
@@ -7545,6 +7549,22 @@ export function compactionOf(u: Record<string, unknown>): CompactionStatus | nul
   const retryable = r.retryable === null ? null : typeof r.retryable === "boolean" ? r.retryable : undefined;
   if (retryable === undefined) return null;
   const phase = r.phase as CompactionPhase;
+  // P4 attempt ledger (#192): all twelve fields are part of the contract, but optional for older
+  // producers. The wire schema caps identifiers / ignores content; we still bound strings here.
+  const text = (k: string, max = 256): string | null => {
+    const v = r[k];
+    if (typeof v !== "string") return null;
+    const t = v.trim();
+    return t ? t.slice(0, max) : null;
+  };
+  const nonNegInt = (k: string): number | null => {
+    const v = r[k];
+    return typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.round(v) : null;
+  };
+  const rawCommit = r.commitStatus;
+  const commitStatus: CompactionCommitStatus | null = typeof rawCommit === "string"
+    && (COMPACTION_COMMIT_STATUSES as readonly string[]).includes(rawCommit)
+    ? (rawCommit as CompactionCommitStatus) : null;
   return {
     id,
     phase,
@@ -7554,6 +7574,18 @@ export function compactionOf(u: Record<string, unknown>): CompactionStatus | nul
     adopted: phase === "completed" && r.adopted === true,
     retained,
     retryable,
+    commitStatus,
+    failureClass: text("failureClass", 64),
+    auxProvider: text("auxProvider", 64),
+    auxModel: text("auxModel", 256),
+    tokensBefore: nonNegInt("tokensBefore"),
+    tokensAfter: nonNegInt("tokensAfter"),
+    effectiveThreshold: nonNegInt("effectiveThreshold"),
+    contextLimit: nonNegInt("contextLimit"),
+    summaryGenerationMs: nonNegInt("summaryGenerationMs"),
+    auxCallDurationMs: nonNegInt("auxCallDurationMs"),
+    commitMs: nonNegInt("commitMs"),
+    queueWaitMs: nonNegInt("queueWaitMs"),
   };
 }
 

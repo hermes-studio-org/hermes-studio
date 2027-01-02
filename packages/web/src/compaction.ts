@@ -6,7 +6,7 @@
 // one, completion ONLY when the result was adopted, resumption only when execution really resumed,
 // and on failure/cancellation whether the task stopped, what input is retained and what to retry.
 // No percentages are ever derived here: elapsed time and durations are the only numbers.
-import type { CompactionMethod, CompactionRetained, CompactionStatus } from "../../shared/src/index";
+import type { CompactionCommitStatus, CompactionMethod, CompactionRetained, CompactionStatus } from "../../shared/src/index";
 
 /** Human duration (seconds → 1 分 12 秒). Never a percentage, never a countdown. */
 export function formatCompactionDuration(ms: number): string {
@@ -15,6 +15,97 @@ export function formatCompactionDuration(ms: number): string {
   const m = Math.floor(total / 60);
   const s = total % 60;
   return s ? `${m} 分 ${s} 秒` : `${m} 分`;
+}
+
+/** Compact duration for attempt-ledger milliseconds (sub-second stays readable). */
+export function formatCompactionSpan(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return "未说明";
+  const rounded = Math.round(ms);
+  if (rounded < 1000) return `${rounded} 毫秒`;
+  if (rounded % 1000 === 0) return `${rounded / 1000} 秒`;
+  return `${(rounded / 1000).toFixed(1)} 秒`;
+}
+
+function formatTokens(n: number): string {
+  return Number.isFinite(n) ? Math.round(n).toLocaleString("en-US") : "未说明";
+}
+
+/** Stable fallback codes → readable Chinese. Raw codes never reach the user. */
+export const COMPACTION_FALLBACK_REASON_LABEL: Record<string, string> = {
+  unsupported: "当前模型或路由不支持原生压缩",
+  rejected: "服务端拒绝了原生压缩请求",
+  timeout: "原生压缩超时",
+  empty_checkpoint: "原生压缩未返回检查点",
+  too_large: "请求超出模型窗口",
+  unknown_reserve: "无法确定输出预留",
+  route_changed: "模型或路由已切换",
+  stale: "压缩结果已过期",
+  error: "原生压缩失败",
+  wait_timeout: "等待压缩超时",
+  context_timeout: "压缩超时",
+  checkpoint_timeout: "原生 checkpoint 超时",
+  no_progress: "压缩没有进展",
+  overflow: "上下文已溢出",
+  budget_exhausted: "压缩预算已用尽",
+  provider_error: "压缩服务返回错误",
+  unsupported_model: "当前模型不支持原生压缩",
+  native_unavailable: "原生压缩不可用",
+  summary_failed: "本地摘要生成失败",
+};
+
+/** Readable explanation for a fallback reason; unknown stable codes become generic copy. */
+export function compactionFallbackReasonLabel(reason: string | null | undefined): string {
+  const raw = (reason ?? "").trim();
+  if (!raw) return "未说明";
+  const key = raw.toLowerCase().replace(/[-\s]+/g, "_");
+  if (COMPACTION_FALLBACK_REASON_LABEL[key]) return COMPACTION_FALLBACK_REASON_LABEL[key];
+  // Legacy producers may carry an already-human sentence. Keep real prose, never a bare code.
+  if (/[\u3400-\u9fff]/.test(raw)) return raw;
+  if (/\s/.test(raw) && !/^[a-z0-9_.:-]+$/i.test(raw)) return raw;
+  return "原生压缩不可用";
+}
+
+const FAILURE_CLASS_LABEL: Record<string, string> = {
+  none: "",
+  would_grow: "压缩后反而变大",
+  no_progress: "压缩没有进展",
+  empty_transcript: "对话为空",
+  attempt_superseded: "已被新的压缩取代",
+  snapshot_stale: "压缩结果已过期",
+  commit_fence_cancelled: "提交被取消",
+  stall_interrupted: "流停滞中断",
+  session_ownership_lost: "会话归属已丢失",
+  summary_model_benched: "摘要模型被暂停",
+  summary_server_failure: "摘要服务返回错误",
+  timeout: "压缩超时",
+  exception: "压缩过程异常",
+  rollback: "提交后回滚",
+};
+
+/** Readable failure-class explanation; unknown classes stay generic rather than leaking codes. */
+export function compactionFailureClassLabel(failureClass: string | null | undefined): string {
+  const raw = (failureClass ?? "").trim();
+  if (!raw || raw === "none") return "";
+  const key = raw.toLowerCase();
+  if (FAILURE_CLASS_LABEL[key]) return FAILURE_CLASS_LABEL[key];
+  if (key.startsWith("blocked:")) return "压缩被前置条件阻塞";
+  if (key.startsWith("exception:")) return "压缩过程异常";
+  if (key.startsWith("rollback:")) return "提交后回滚";
+  return "其他原因";
+}
+
+const COMMIT_STATUS_LABEL: Record<CompactionCommitStatus, string> = {
+  committed: "已提交",
+  aborted: "已中止",
+  failed: "提交失败",
+  blocked: "提交被阻塞",
+  skipped: "已跳过",
+  unknown: "提交状态未说明",
+  other: "其他结局",
+};
+
+export function compactionCommitStatusLabel(status: CompactionCommitStatus | null | undefined): string {
+  return status ? (COMMIT_STATUS_LABEL[status] ?? "提交状态未说明") : "";
 }
 
 /** Name of the mechanism doing the work, said in full on start/fallback. */
@@ -53,6 +144,57 @@ function retryText(retryable: boolean | null, phase: "failed" | "cancelled"): st
   return "是否可重试未说明";
 }
 
+/** Machine-stable reason/outcome key for aggregation and data attributes (never rendered raw). */
+export function compactionReasonCode(c: CompactionStatus): string {
+  const fallback = (c.fallbackReason ?? "").trim();
+  if (fallback) return fallback;
+  const failure = (c.failureClass ?? "").trim();
+  if (failure && failure !== "none") return failure;
+  return c.commitStatus || c.phase;
+}
+
+/**
+ * Aggregate attempt outcomes by the same stable reason key that is exposed as
+ * `data-reason-code` (fallback code › failure class › commit status › phase). Operations can build
+ * "why does this session take the slow path" counts without reading any message content.
+ */
+export function aggregateCompactionReasons(statuses: Array<Pick<CompactionStatus, "fallbackReason" | "failureClass" | "commitStatus" | "phase">>): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const s of statuses) {
+    const code = compactionReasonCode(s as CompactionStatus);
+    counts[code] = (counts[code] ?? 0) + 1;
+  }
+  return counts;
+}
+
+/**
+ * Second line for the P4 attempt ledger (#192): commit status / failure cause / aux route / token
+ * deltas / threshold / durations. Returns null when the producer supplied none of the fields, so
+ * older agents render exactly the row they rendered before.
+ */
+export function compactionMetaLine(c: CompactionStatus): string | null {
+  const parts: string[] = [];
+  const commit = compactionCommitStatusLabel(c.commitStatus);
+  const failure = compactionFailureClassLabel(c.failureClass);
+  if (commit) parts.push(failure ? `${commit} · 原因：${failure}` : commit);
+  else if (failure) parts.push(`原因：${failure}`);
+  if (c.auxProvider || c.auxModel) {
+    parts.push(`辅助 ${[c.auxProvider, c.auxModel].filter(Boolean).join("/")}`);
+  }
+  if (c.tokensBefore !== null || c.tokensAfter !== null) {
+    const before = c.tokensBefore === null ? "未说明" : formatTokens(c.tokensBefore);
+    const after = c.tokensAfter === null ? "未说明" : formatTokens(c.tokensAfter);
+    parts.push(`上下文 ${before} → ${after}`);
+  }
+  if (c.effectiveThreshold !== null) parts.push(`阈值 ${formatTokens(c.effectiveThreshold)}`);
+  if (c.contextLimit !== null) parts.push(`窗口 ${formatTokens(c.contextLimit)}`);
+  if (c.summaryGenerationMs !== null) parts.push(`摘要 ${formatCompactionSpan(c.summaryGenerationMs)}`);
+  if (c.auxCallDurationMs !== null) parts.push(`辅助调用 ${formatCompactionSpan(c.auxCallDurationMs)}`);
+  if (c.commitMs !== null) parts.push(`提交 ${formatCompactionSpan(c.commitMs)}`);
+  if (c.queueWaitMs !== null) parts.push(`排队 ${formatCompactionSpan(c.queueWaitMs)}`);
+  return parts.length ? parts.join(" · ") : null;
+}
+
 /**
  * The one visible sentence for a compaction status.
  *
@@ -69,7 +211,7 @@ export function compactionStatusLine(c: CompactionStatus, elapsedNowMs?: number)
       return `回合等待${WAIT_FOR[c.method] ?? label} · 已等待 ${formatCompactionDuration(ms)}`;
     }
     case "fallback": {
-      const reason = (c.fallbackReason ?? "").trim() || "未说明";
+      const reason = compactionFallbackReasonLabel(c.fallbackReason);
       return `已回退到${label} · 原因：${reason}`;
     }
     case "completed":
@@ -77,7 +219,7 @@ export function compactionStatusLine(c: CompactionStatus, elapsedNowMs?: number)
       // read as success — the session did not take the result, so it is not done.
       return c.adopted
         ? `压缩完成并已采纳（${label}）· 总耗时 ${formatCompactionDuration(c.elapsedMs)}`
-        : `压缩结果未被采纳（${label}）· 耗时 ${formatCompactionDuration(c.elapsedMs)}`;
+        : `压缩结果未被采纳，上下文未变化（${label}）· 耗时 ${formatCompactionDuration(c.elapsedMs)}`;
     case "resumed":
       // A resumed frame alone is NOT an adoption event (issue #180 E): say adoption only when a
       // confirmed `completed`/`adopted=true` was retained for this operation id.

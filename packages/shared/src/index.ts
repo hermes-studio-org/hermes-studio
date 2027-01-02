@@ -1535,13 +1535,27 @@ export type CompactionMethod = "native_inline" | "native_checkpoint" | "local_su
 /** What input the session kept when a compaction failed or was cancelled. */
 export type CompactionRetained = "new_input" | "turn" | "tool_results";
 
-/** The exact contract of `_meta.hermes.compaction` (issue #179). No percentages, ever. */
+/** Closed commit-status enum carried by the P4 attempt ledger (issue #192). */
+export type CompactionCommitStatus = "committed" | "aborted" | "failed" | "blocked" | "skipped" | "unknown" | "other";
+
+/** Every attempt-ledger field added by issue #192 P4; null when an older producer omits it. */
+export const COMPACTION_ATTEMPT_FIELDS = [
+  "commitStatus", "failureClass", "auxProvider", "auxModel",
+  "tokensBefore", "tokensAfter", "effectiveThreshold", "contextLimit",
+  "summaryGenerationMs", "auxCallDurationMs", "commitMs", "queueWaitMs",
+] as const;
+
+export const COMPACTION_COMMIT_STATUSES: readonly CompactionCommitStatus[] = [
+  "committed", "aborted", "failed", "blocked", "skipped", "unknown", "other",
+];
+
+/** The exact contract of `_meta.hermes.compaction` (issue #179 + P4 #192). No percentages, ever. */
 export interface CompactionStatus {
   /** same run across every phase of one compaction */
   id: string;
   phase: CompactionPhase;
   method: CompactionMethod;
-  /** why the method changed (fallback only), null otherwise */
+  /** why the method changed (fallback only), stable code or legacy text, null otherwise */
   fallbackReason: string | null;
   elapsedMs: number;
   /** true ONLY on `completed`, and only after the result was truly adopted */
@@ -1549,6 +1563,29 @@ export interface CompactionStatus {
   retained: CompactionRetained | null;
   /** whether the operator needs to retry (failed / cancelled); null when unknown */
   retryable: boolean | null;
+  /** P4 attempt ledger — stable enums / identifiers / non-negative ints only, never content */
+  commitStatus: CompactionCommitStatus | null;
+  failureClass: string | null;
+  auxProvider: string | null;
+  auxModel: string | null;
+  tokensBefore: number | null;
+  tokensAfter: number | null;
+  effectiveThreshold: number | null;
+  contextLimit: number | null;
+  summaryGenerationMs: number | null;
+  auxCallDurationMs: number | null;
+  commitMs: number | null;
+  queueWaitMs: number | null;
+}
+
+/** Fill absent P4 fields with null and preserve an explicit 0 (a real duration). */
+export function normalizeCompactionAttempt(c: Partial<CompactionStatus>): Pick<CompactionStatus, typeof COMPACTION_ATTEMPT_FIELDS[number]> {
+  const out = {} as Record<string, unknown>;
+  for (const key of COMPACTION_ATTEMPT_FIELDS) {
+    const v = c[key];
+    out[key] = v === undefined ? null : v;
+  }
+  return out as Pick<CompactionStatus, typeof COMPACTION_ATTEMPT_FIELDS[number]>;
 }
 
 /** One retained compaction status, as re-sent in the `sessions` snapshot on attach. */
@@ -1597,10 +1634,18 @@ export function mergeCompactionStatus(
   prev: CompactionStatus | null | undefined,
   next: CompactionStatus,
 ): CompactionStatus | null {
+  const carryAttemptFields = (): Pick<CompactionStatus, typeof COMPACTION_ATTEMPT_FIELDS[number]> => {
+    const out = {} as Record<string, unknown>;
+    for (const key of COMPACTION_ATTEMPT_FIELDS) {
+      const nv = next[key];
+      out[key] = nv === undefined || nv === null ? (prev?.[key] ?? null) : nv;
+    }
+    return out as Pick<CompactionStatus, typeof COMPACTION_ATTEMPT_FIELDS[number]>;
+  };
   // The server normalizes live wire frames to `adopted=true` only on `completed`, but a snapshot
   // re-sends its already-merged entry, so a `resumed` row may legitimately arrive adopted=true.
   const trustedAdoption = (next.phase === "completed" || next.phase === "resumed") && next.adopted === true;
-  if (!prev) return { ...next, adopted: trustedAdoption };
+  if (!prev) return { ...next, ...carryAttemptFields(), adopted: trustedAdoption };
   const prevAdopted = prev.adopted === true;
   const prevFinalSuccess = prev.phase === "completed" && prevAdopted;
   const prevUnadoptedCompleted = prev.phase === "completed" && !prevAdopted;
@@ -1611,13 +1656,13 @@ export function mergeCompactionStatus(
   if (prevFinalSuccess && next.phase !== "completed" && next.phase !== "resumed") return null;
   const elapsedMs = Math.max(prev.elapsedMs, next.elapsedMs);
   if (prevUnadoptedCompleted && (next.phase === "failed" || next.phase === "cancelled")) {
-    return { ...next, elapsedMs, adopted: false };
+    return { ...next, ...carryAttemptFields(), elapsedMs, adopted: false };
   }
   const prevRank = COMPACTION_PHASE_RANK[prev.phase];
   const nextRank = COMPACTION_PHASE_RANK[next.phase];
   if (nextRank < prevRank) return null;
   const adopted = prevAdopted || trustedAdoption;
-  return { ...next, adopted, elapsedMs };
+  return { ...next, ...carryAttemptFields(), adopted, elapsedMs };
 }
 
 /** 一条记忆召回条目 —— `note` 行 `payload.items` 的元素（issue #37）。

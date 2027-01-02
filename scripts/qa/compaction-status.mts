@@ -14,7 +14,8 @@ import os from "node:os";
 import path from "node:path";
 import WebSocket from "ws";
 import { compactionOf } from "../../packages/server/src/acp/session-manager.ts";
-import { compactionStatusLine, formatCompactionDuration } from "../../packages/web/src/compaction.ts";
+import { mergeCompactionStatus } from "../../packages/shared/src/index.ts";
+import { aggregateCompactionReasons, compactionMetaLine, compactionReasonCode, compactionStatusLine, formatCompactionDuration } from "../../packages/web/src/compaction.ts";
 import type { CompactionStatus } from "../../packages/shared/src/index.ts";
 
 const REPO = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..");
@@ -33,7 +34,11 @@ const frame = (compaction: unknown, text = "🗜️ Compacting context", statusK
 });
 const base = (over: Partial<CompactionStatus> = {}): CompactionStatus => ({
   id: "cmp-1", phase: "started", method: "native_inline", fallbackReason: null,
-  elapsedMs: 0, adopted: false, retained: null, retryable: null, ...over,
+  elapsedMs: 0, adopted: false, retained: null, retryable: null,
+  commitStatus: null, failureClass: null, auxProvider: null, auxModel: null,
+  tokensBefore: null, tokensAfter: null, effectiveThreshold: null, contextLimit: null,
+  summaryGenerationMs: null, auxCallDurationMs: null, commitMs: null, queueWaitMs: null,
+  ...over,
 });
 
 // ── 1. parser ──────────────────────────────────────────────────────────────────────────────────
@@ -48,6 +53,30 @@ console.log("\n[1] server parser: strict contract, malformed → null (old path)
   check("all seven phases parse", ["started", "waiting", "fallback", "completed", "resumed", "failed", "cancelled"]
     .every((p) => compactionOf(frame(base({ phase: p as CompactionStatus["phase"] })) as never)?.phase === p));
   check("fallbackReason string survives", compactionOf(frame(base({ phase: "fallback", fallbackReason: "checkpoint timeout" })) as never)?.fallbackReason === "checkpoint timeout");
+  const attempt = compactionOf(frame(base({
+    commitStatus: "committed", failureClass: "none", auxProvider: "openai-api", auxModel: "gpt-6-luna",
+    tokensBefore: 12400, tokensAfter: 9100, effectiveThreshold: 23120, contextLimit: 272000,
+    summaryGenerationMs: 1200, auxCallDurationMs: 900, commitMs: 120, queueWaitMs: 300,
+  })) as never);
+  check("P4 attempt ledger: all 12 fields parse and round-trip",
+    attempt?.commitStatus === "committed" && attempt.failureClass === "none"
+    && attempt.auxProvider === "openai-api" && attempt.auxModel === "gpt-6-luna"
+    && attempt.tokensBefore === 12400 && attempt.tokensAfter === 9100
+    && attempt.effectiveThreshold === 23120 && attempt.contextLimit === 272000
+    && attempt.summaryGenerationMs === 1200 && attempt.auxCallDurationMs === 900
+    && attempt.commitMs === 120 && attempt.queueWaitMs === 300, JSON.stringify(attempt));
+  const oldFrame = compactionOf(frame(base()) as never);
+  check("P4 fields absent (older producer) degrade to null without dropping the status",
+    oldFrame?.commitStatus === null && oldFrame.failureClass === null && oldFrame.tokensBefore === null
+    && oldFrame.queueWaitMs === null, JSON.stringify(oldFrame));
+  const badAttempt = compactionOf(frame({
+    ...base(), commitStatus: "bogus", tokensBefore: -5, tokensAfter: "nine", auxModel: "  gpt-6-luna  ",
+    summaryGenerationMs: 0, queueWaitMs: 1.6,
+  }) as never);
+  check("malformed/negative P4 optional values degrade individually (0 and rounding preserved)",
+    badAttempt?.commitStatus === null && badAttempt.tokensBefore === null && badAttempt.tokensAfter === null
+    && badAttempt.auxModel === "gpt-6-luna" && badAttempt.summaryGenerationMs === 0
+    && badAttempt.queueWaitMs === 2, JSON.stringify(badAttempt));
   check("retained + retryable survive", (() => {
     const c = compactionOf(frame(base({ phase: "failed", retained: "new_input", retryable: true })) as never);
     return c?.retained === "new_input" && c?.retryable === true;
@@ -389,7 +418,58 @@ console.log("\n[3] rendered copy: phase copy, labels, durations, no percentages,
   check("waiting elapsed grows with elapsedMs", /已等待 5 秒/.test(w2), w2);
   check("waiting for a prepared summary names the background commit", /后台准备摘要提交/.test(line({ phase: "waiting", method: "prepared_summary" })));
   const fb = line({ phase: "fallback", method: "local_summary", fallbackReason: "checkpoint timeout" });
-  check("fallback names the reason and the fallback method", /原因：checkpoint timeout/.test(fb) && /本地摘要/.test(fb), fb);
+  check("fallback maps a stable code to readable Chinese (never pasted raw) and names the fallback method",
+    /原因：原生 checkpoint 超时/.test(fb) && !/checkpoint timeout/.test(fb) && /本地摘要/.test(fb), fb);
+  const fbCode = line({ phase: "fallback", method: "local_summary", fallbackReason: "unknown_reserve" });
+  check("fallback unknown_reserve code has a Chinese explanation", /无法确定输出预留/.test(fbCode) && !/unknown_reserve/.test(fbCode), fbCode);
+  const fbUnknown = line({ phase: "fallback", method: "local_summary", fallbackReason: "some_new_code" });
+  check("fallback unknown stable code does not leak raw code", !/some_new_code/.test(fbUnknown) && /原生压缩不可用/.test(fbUnknown), fbUnknown);
+  const meta = compactionMetaLine({
+    ...base(), phase: "completed", adopted: true, commitStatus: "committed", failureClass: "none",
+    auxProvider: "openai-api", auxModel: "gpt-6-luna", tokensBefore: 12400, tokensAfter: 9100,
+    effectiveThreshold: 23120, contextLimit: 272000, summaryGenerationMs: 1200,
+    auxCallDurationMs: 900, commitMs: 120, queueWaitMs: 300,
+  });
+  check("P4 meta line surfaces commit, aux route, tokens, threshold/window and durations in Chinese",
+    Boolean(meta) && /已提交/.test(meta!) && meta!.includes("openai-api/gpt-6-luna")
+    && /12,400 → 9,100/.test(meta!) && /阈值 23,120/.test(meta!) && /窗口 272,000/.test(meta!)
+    && /摘要 1.2 秒/.test(meta!) && /排队 300 毫秒/.test(meta!), String(meta));
+  const metaFail = compactionMetaLine({ ...base(), phase: "failed", commitStatus: "failed", failureClass: "timeout" });
+  check("P4 meta line explains a failure class in Chinese (code not pasted)",
+    Boolean(metaFail) && /提交失败/.test(metaFail!) && /压缩超时/.test(metaFail!) && !/failure_class|timeout/.test(metaFail!), String(metaFail));
+  check("P4 meta line absent when no attempt fields are supplied (old producers unchanged)",
+    compactionMetaLine(base()) === null);
+
+  // ── P4 merge semantics: later frames that omit attempt fields must not erase them ─────────────
+  const p4 = {
+    commitStatus: "committed" as const, failureClass: "none", auxProvider: "openai-api", auxModel: "gpt-6-luna",
+    tokensBefore: 12400, tokensAfter: 9100, effectiveThreshold: 23120, contextLimit: 272000,
+    summaryGenerationMs: 1200, auxCallDurationMs: 900, commitMs: 120, queueWaitMs: 300,
+  };
+  const mergedP4 = mergeCompactionStatus(
+    base({ phase: "completed", adopted: true, elapsedMs: 2000, ...p4 }),
+    base({ phase: "resumed", adopted: false, elapsedMs: 2100 }),
+  );
+  check("merge carries P4 attempt fields onto a later frame that omits them (null-safe, 0 preserved)",
+    mergedP4?.tokensBefore === 12400 && mergedP4.tokensAfter === 9100 && mergedP4.commitStatus === "committed"
+    && mergedP4.auxModel === "gpt-6-luna" && mergedP4.commitMs === 120 && mergedP4.adopted === true,
+    JSON.stringify(mergedP4));
+  check("merge lets a later non-null attempt value update the earlier one",
+    mergeCompactionStatus(
+      base({ phase: "completed", adopted: true, ...p4 }),
+      base({ phase: "completed", adopted: true, commitStatus: "skipped", tokensAfter: 12400, commitMs: 0 }),
+    )?.commitStatus === "skipped");
+  check("compactionReasonCode skips failureClass=none and returns the stable fallback code",
+    compactionReasonCode(base({ phase: "completed", adopted: true, ...p4 })) === "committed"
+    && compactionReasonCode(base({ phase: "fallback", fallbackReason: "timeout", failureClass: "timeout" })) === "timeout"
+    && compactionReasonCode(base({ phase: "failed", failureClass: "no_progress" })) === "no_progress");
+  check("aggregateCompactionReasons groups stable reason codes without message content",
+    JSON.stringify(aggregateCompactionReasons([
+      base({ phase: "fallback", fallbackReason: "timeout" }),
+      base({ phase: "fallback", fallbackReason: "timeout" }),
+      base({ phase: "failed", failureClass: "no_progress" }),
+      base({ phase: "completed", adopted: true, ...p4 }),
+    ])) === JSON.stringify({ timeout: 2, no_progress: 1, committed: 1 }));
   const done = line({ phase: "completed", method: "native_checkpoint", elapsedMs: 72000, adopted: true });
   check("completed (adopted) claims completion with total duration", /完成/.test(done) && /总耗时 1 分 12 秒/.test(done), done);
   const unadopted = line({ phase: "completed", method: "native_checkpoint", elapsedMs: 2000, adopted: false });
@@ -505,8 +585,10 @@ try {
   check("a status event carries the structured compaction object", Boolean(firstCmp)
     && firstCmp.sessionId === sid && firstCmp.compaction.phase === "started"
     && firstCmp.compaction.method === "native_inline", JSON.stringify(firstCmp?.compaction ?? null));
-  const keys = ["id", "phase", "method", "fallbackReason", "elapsedMs", "adopted", "retained", "retryable"];
-  check("contract fields are all present on the wire", Boolean(firstCmp) && keys.every((k) => k in firstCmp.compaction)
+  const keys = ["id", "phase", "method", "fallbackReason", "elapsedMs", "adopted", "retained", "retryable",
+    "commitStatus", "failureClass", "auxProvider", "auxModel", "tokensBefore", "tokensAfter",
+    "effectiveThreshold", "contextLimit", "summaryGenerationMs", "auxCallDurationMs", "commitMs", "queueWaitMs"];
+  check("contract fields are all present on the wire (8 base + 12 P4)", Boolean(firstCmp) && keys.every((k) => k in firstCmp.compaction)
     && Object.keys(firstCmp.compaction).length === keys.length, JSON.stringify(Object.keys(firstCmp?.compaction ?? {})));
   const inlineId = firstCmp?.compaction?.id;
   await waitFor(a.frames, (f) => f.t === "status" && f.compaction?.id === inlineId && f.compaction.phase === "completed");

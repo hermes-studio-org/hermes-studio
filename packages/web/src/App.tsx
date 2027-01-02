@@ -21,7 +21,7 @@ import { WorkflowPanel } from "./WorkflowPanel";
 import { clockHM, messageTime, relTime, stamp } from "./time";
 import { durationWords, turnLineLabel, turnLinePhase, turnPulseState } from "./turn-state";
 import { studioTipIndex, studioTips } from "./studioTips";
-import { compactionStatusLine } from "./compaction";
+import { compactionMetaLine, compactionReasonCode, compactionStatusLine } from "./compaction";
 import { backendChoices, markOf } from "./agents";
 import { slashPaletteMatches, slashQueryOf, slashSubcommandMatches } from "./slashPalette";
 import { composeSkillPrompt, skillCommands, skillOriginLabel, skillPaletteMatches, splitLeadingSkills, type SkillCommand } from "./composerSkills";
@@ -2837,6 +2837,7 @@ function StatusNoteRow({ n }: {
         ? c.elapsedMs + Math.max(0, now - (n.compactionAt ?? n.at))
         : undefined)
     : n.text;
+  const metaLine = c ? compactionMetaLine(c) : null;
   const hh = `${String(clock.getHours()).padStart(2, "0")}:${String(clock.getMinutes()).padStart(2, "0")}:${String(clock.getSeconds()).padStart(2, "0")}`;
   // 「recalled 8 memories」只说记忆被用上了，没说用上的是哪几条 —— 展开就是这行唯一缺的那半句话
   // （issue #37）。没有条目的行（压缩、警告、别家 agent 的状态行）保持原来那一行，一个像素都不变。
@@ -2866,11 +2867,26 @@ function StatusNoteRow({ n }: {
       data-phase={c?.phase}
       data-method={c?.method}
       data-adopted={c ? (c.adopted ? "true" : "false") : undefined}
+      data-fallback-reason={c?.fallbackReason ?? undefined}
+      data-reason-code={c ? compactionReasonCode(c) : undefined}
+      data-commit-status={c?.commitStatus ?? undefined}
+      data-failure-class={c?.failureClass ?? undefined}
+      data-aux-provider={c?.auxProvider ?? undefined}
+      data-aux-model={c?.auxModel ?? undefined}
+      data-tokens-before={c?.tokensBefore ?? undefined}
+      data-tokens-after={c?.tokensAfter ?? undefined}
+      data-effective-threshold={c?.effectiveThreshold ?? undefined}
+      data-context-limit={c?.contextLimit ?? undefined}
+      data-summary-generation-ms={c?.summaryGenerationMs ?? undefined}
+      data-aux-call-duration-ms={c?.auxCallDurationMs ?? undefined}
+      data-commit-ms={c?.commitMs ?? undefined}
+      data-queue-wait-ms={c?.queueWaitMs ?? undefined}
       role="note"
       title={c ? `${clock.toLocaleString()} · ${n.text}` : clock.toLocaleString()}
     >
       <span className="status-note-time">{hh}</span>
       <span className="status-note-text">{line}</span>
+      {metaLine ? <span className="status-note-meta">{metaLine}</span> : null}
       {items.length ? (
         <>
           <button

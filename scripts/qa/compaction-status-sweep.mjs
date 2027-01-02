@@ -138,9 +138,26 @@ const notes = () => ev(`JSON.stringify([...document.querySelectorAll('.stream-in
   phase: e.dataset.phase || null,
   method: e.dataset.method || null,
   adopted: e.dataset.adopted || null,
+  reasonCode: e.dataset.reasonCode || null,
+  fallbackReason: e.dataset.fallbackReason || null,
+  commitStatus: e.dataset.commitStatus || null,
+  failureClass: e.dataset.failureClass || null,
+  auxProvider: e.dataset.auxProvider || null,
+  auxModel: e.dataset.auxModel || null,
+  tokensBefore: e.dataset.tokensBefore || null,
+  tokensAfter: e.dataset.tokensAfter || null,
+  effectiveThreshold: e.dataset.effectiveThreshold || null,
+  contextLimit: e.dataset.contextLimit || null,
+  summaryGenerationMs: e.dataset.summaryGenerationMs || null,
+  auxCallDurationMs: e.dataset.auxCallDurationMs || null,
+  commitMs: e.dataset.commitMs || null,
+  queueWaitMs: e.dataset.queueWaitMs || null,
   cls: e.className,
   text: e.querySelector('.status-note-text')?.textContent || '',
+  meta: e.querySelector('.status-note-meta')?.textContent || '',
   time: e.querySelector('.status-note-time')?.textContent || '',
+  color: getComputedStyle(e).color,
+  borderColor: getComputedStyle(e).borderLeftColor,
   inStream: Boolean(e.closest('.stream-inner')),
   of: e.scrollWidth - e.clientWidth,
   h: Math.round(e.getBoundingClientRect().height),
@@ -218,10 +235,19 @@ try {
   const dDone = await waitRow((n) => n.id === delayedId && n.phase === "completed", 12000);
   check("completed row carries adopted=true and a total duration", dDone?.adopted === "true"
     && /完成/.test(dDone?.text ?? "") && /总耗时/.test(dDone?.text ?? ""), dDone?.text);
+  check("P4 attempt ledger is visible on the completed row as Chinese metadata",
+    dDone?.commitStatus === "committed" && dDone?.auxModel === "gpt-6-luna"
+    && dDone?.tokensBefore === "26400" && dDone?.tokensAfter === "18100"
+    && /已提交/.test(dDone?.meta ?? "") && /上下文 26,400 → 18,100/.test(dDone?.meta ?? "")
+    && /辅助 openai-api\/gpt-6-luna/.test(dDone?.meta ?? "") && dDone?.reasonCode === "committed",
+    JSON.stringify({ meta: dDone?.meta, reason: dDone?.reasonCode, commit: dDone?.commitStatus }));
   const dResumed = await waitRow((n) => n.id === delayedId && n.phase === "resumed", 8000);
   check("resumed is shown only when the resumed phase arrives", /恢复执行/.test(dResumed?.text ?? ""), dResumed?.text);
   check("resumed after confirmed adoption retains adopted=true and shows it",
     dResumed?.adopted === "true" && /已采纳/.test(dResumed?.text ?? ""), JSON.stringify(dResumed));
+  check("P4 attempt fields survive a later resumed frame that omits them (merge keeps last value)",
+    dResumed?.tokensBefore === "26400" && dResumed?.commitStatus === "committed"
+    && /上下文 26,400 → 18,100/.test(dResumed?.meta ?? ""), JSON.stringify({ meta: dResumed?.meta, c: dResumed?.commitStatus }));
   check("started → waiting → completed → resumed remains ONE row", (await rowsForId(delayedId)).length === 1,
     `${(await rowsForId(delayedId)).length} rows`);
   await shot("02-completed-resumed.png");
@@ -233,6 +259,9 @@ try {
   const fb = await waitRow((n) => n.id?.startsWith("cmp-fallback-") && n.phase === "fallback", 12000);
   check("fallback row names the fallback method and the reason", fb?.method === "local_summary"
     && /本地摘要/.test(fb?.text ?? "") && /原因：/.test(fb?.text ?? "") && /超时/.test(fb?.text ?? ""), fb?.text);
+  check("fallback reason stable code maps to Chinese and is never pasted raw",
+    fb?.fallbackReason === "timeout" && fb?.reasonCode === "timeout"
+    && !/timeout/i.test(fb?.text ?? "") && !/timeout/i.test(fb?.meta ?? ""), JSON.stringify({ text: fb?.text, meta: fb?.meta }));
   await shot("03-fallback.png");
   const fbId = fb?.id;
   const fbDone = await waitRow((n) => n.id === fbId && n.phase === "completed", 10000);

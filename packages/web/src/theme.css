@@ -607,13 +607,34 @@ button { font: inherit; }
 .status-note-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 /* 两种值得区分的语气：警告（降级/被拦截）与完成（压缩结束）。其余保持安静。 */
 .status-note[data-kind="warn"] { color: var(--warn, #c07a12); border-left-color: var(--warn, #c07a12); }
+/* Legacy text-only completion (old agents, no structured object). Structured rows are
+   `data-kind="compaction"` and are coloured by `data-phase` below — never by kind alone. */
 .status-note[data-kind="compacted"] { color: var(--ok, #3f8f5f); border-left-color: var(--ok, #3f8f5f); }
-/* Structured compaction (issue #179): same row shape as the traditional text compaction. Green
-   only for an ADOPTED completion; fallback/failure/cancellation use the attention colour. */
+/* Structured compaction (issues #179/#192): one dedicated tone per phase.
+   started  → neutral (just beginning)
+   waiting  → accent (actively waiting, distinct from success/warning)
+   fallback → warn (mechanism changed)
+   completed adopted → ok (green ONLY here)
+   completed unadopted → neutral (explicitly NOT green: context did not change)
+   resumed  → thought purple (execution continued, distinct from completed)
+   failed / cancelled → warn (attention; amber)
+   Free text without a structured object keeps the base dim colour. */
+.status-note.status-note-compaction { color: var(--text-dim); border-left-color: var(--line); }
+.status-note[data-phase="started"] { color: var(--text-dim); border-left-color: var(--line); }
+.status-note[data-phase="waiting"] { color: var(--accent-text, var(--accent, #4aacdf)); border-left-color: var(--accent, #4aacdf); }
+.status-note[data-phase="fallback"] { color: var(--warn, #c07a12); border-left-color: var(--warn, #c07a12); }
 .status-note[data-phase="completed"][data-adopted="true"] { color: var(--ok, #3f8f5f); border-left-color: var(--ok, #3f8f5f); }
-.status-note[data-phase="fallback"],
+.status-note[data-phase="completed"][data-adopted="false"] { color: var(--text-dim); border-left-color: var(--line); }
+.status-note[data-phase="resumed"] { color: var(--thought, #8f7bd7); border-left-color: var(--thought, #8f7bd7); }
 .status-note[data-phase="failed"],
 .status-note[data-phase="cancelled"] { color: var(--warn, #c07a12); border-left-color: var(--warn, #c07a12); }
+/* P4 attempt ledger (#192): second line under the sentence; wraps under the text column and
+   disappears entirely for older producers that send none of the twelve fields. */
+.status-note-meta {
+  flex: 0 0 100%; min-width: 0; padding-left: 54px;
+  font-size: 10.5px; line-height: 1.45; color: var(--text-dim); opacity: 0.78;
+  overflow-wrap: anywhere; font-variant-numeric: tabular-nums;
+}
 /* 一轮的 token 账（issue #70）：比状态行更安静 —— 数字用等宽好对齐，整行略暗，
    别抢回复本身；「未上报」时更淡（它不是错误，只是这个 agent 没有这个能力）。 */
 .turn-usage { font-size: 11px; color: var(--text-dim); opacity: 0.85; }
