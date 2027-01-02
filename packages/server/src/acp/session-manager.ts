@@ -2065,6 +2065,9 @@ export class SessionManager {
       const init = await conn.initialize({
         protocolVersion: 1,
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, elicitation: { form: {} } } as never,
+        // build11 G10: SDK's typed ClientCapabilities drops `_meta` inside capabilities, so advertise
+        // structured compaction status on InitializeRequest._meta (schema extension point).
+        _meta: { hermesStudio: { compactionStatus: true } },
       });
       live.caps = readCaps(init?.agentCapabilities);
       const newMeta = this.#handshakeMeta(spec);
@@ -2583,6 +2586,7 @@ export class SessionManager {
       const reloadInit = await conn.initialize({
         protocolVersion: 1,
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, elicitation: { form: {} } } as never,
+        _meta: { hermesStudio: { compactionStatus: true } },
       });
       live.caps = readCaps(reloadInit?.agentCapabilities);
       live.caps.gatewayOwned = false; // decided below, from what `session/load` says it adopted

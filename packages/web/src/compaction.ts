@@ -60,9 +60,9 @@ export function compactionFallbackReasonLabel(reason: string | null | undefined)
   if (!raw) return "未说明";
   const key = raw.toLowerCase().replace(/[-\s]+/g, "_");
   if (COMPACTION_FALLBACK_REASON_LABEL[key]) return COMPACTION_FALLBACK_REASON_LABEL[key];
-  // Legacy producers may carry an already-human sentence. Keep real prose, never a bare code.
+  // Legacy/malformed producers may carry an already-Chinese sentence; keep that. Any non-Chinese
+  // prose or bare code is never echoed raw — stable codes are mapped above, the rest is generic.
   if (/[\u3400-\u9fff]/.test(raw)) return raw;
-  if (/\s/.test(raw) && !/^[a-z0-9_.:-]+$/i.test(raw)) return raw;
   return "原生压缩不可用";
 }
 
@@ -175,7 +175,10 @@ function retryText(retryable: boolean | null, phase: "failed" | "cancelled"): st
 /** Machine-stable reason/outcome key for aggregation and data attributes (never rendered raw). */
 export function compactionReasonCode(c: CompactionStatus): string {
   const fallback = (c.fallbackReason ?? "").trim();
-  if (fallback) return fallback;
+  if (fallback) {
+    const normalized = fallback.toLowerCase().replace(/[-\s]+/g, "_");
+    return COMPACTION_FALLBACK_REASON_LABEL[normalized] ? normalized : fallback;
+  }
   const failure = (c.failureClass ?? "").trim();
   if (failure && failure !== "none") return failure;
   return c.commitStatus || c.phase;
@@ -218,17 +221,17 @@ export function compactionMetaLine(c: CompactionStatus): string | null {
   if (c.auxProvider || c.auxModel) {
     parts.push(`辅助 ${[c.auxProvider, c.auxModel].filter(Boolean).join("/")}`);
   }
-  if (c.tokensBefore !== null || c.tokensAfter !== null) {
-    const before = c.tokensBefore === null ? "未说明" : formatTokens(c.tokensBefore);
-    const after = c.tokensAfter === null ? "未说明" : formatTokens(c.tokensAfter);
+  if (c.tokensBefore != null || c.tokensAfter != null) {
+    const before = c.tokensBefore == null ? "未说明" : formatTokens(c.tokensBefore);
+    const after = c.tokensAfter == null ? "未说明" : formatTokens(c.tokensAfter);
     parts.push(`上下文 ${before} → ${after}`);
   }
-  if (c.effectiveThreshold !== null) parts.push(`阈值 ${formatTokens(c.effectiveThreshold)}`);
-  if (c.contextLimit !== null) parts.push(`窗口 ${formatTokens(c.contextLimit)}`);
-  if (c.summaryGenerationMs !== null) parts.push(`摘要 ${formatCompactionSpan(c.summaryGenerationMs)}`);
-  if (c.auxCallDurationMs !== null) parts.push(`辅助调用 ${formatCompactionSpan(c.auxCallDurationMs)}`);
-  if (c.commitMs !== null) parts.push(`提交 ${formatCompactionSpan(c.commitMs)}`);
-  if (c.queueWaitMs !== null) parts.push(`排队 ${formatCompactionSpan(c.queueWaitMs)}`);
+  if (c.effectiveThreshold != null) parts.push(`阈值 ${formatTokens(c.effectiveThreshold)}`);
+  if (c.contextLimit != null) parts.push(`窗口 ${formatTokens(c.contextLimit)}`);
+  if (c.summaryGenerationMs != null) parts.push(`摘要 ${formatCompactionSpan(c.summaryGenerationMs)}`);
+  if (c.auxCallDurationMs != null) parts.push(`辅助调用 ${formatCompactionSpan(c.auxCallDurationMs)}`);
+  if (c.commitMs != null) parts.push(`提交 ${formatCompactionSpan(c.commitMs)}`);
+  if (c.queueWaitMs != null) parts.push(`排队 ${formatCompactionSpan(c.queueWaitMs)}`);
   return parts.length ? parts.join(" · ") : null;
 }
 

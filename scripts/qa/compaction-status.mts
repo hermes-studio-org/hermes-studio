@@ -508,6 +508,17 @@ console.log("\n[3] rendered copy: phase copy, labels, durations, no percentages,
     compactionReasonCode(base({ phase: "completed", adopted: true, ...p4 })) === "committed"
     && compactionReasonCode(base({ phase: "fallback", fallbackReason: "timeout", failureClass: "timeout" })) === "timeout"
     && compactionReasonCode(base({ phase: "failed", failureClass: "no_progress" })) === "no_progress");
+  check("review F1: legacy/variant fallback code normalizes to the same stable reason key",
+    compactionReasonCode(base({ phase: "fallback", fallbackReason: "checkpoint timeout" })) === "checkpoint_timeout"
+    && compactionReasonCode(base({ phase: "fallback", fallbackReason: "Checkpoint-Timeout" })) === "checkpoint_timeout");
+  check("review F2: missing numeric P4 keys (undefined) produce no bogus meta line",
+    compactionMetaLine({ id: "x", phase: "started", method: "native_inline", fallbackReason: null, elapsedMs: 0,
+      adopted: false, retained: null, retryable: null } as CompactionStatus) === null);
+  check("review F3: unknown English prose fallbackReason never reaches the user raw",
+    (() => {
+      const line = compactionStatusLine(base({ phase: "fallback", fallbackReason: "native checkpoint timed out" }));
+      return !line.includes("native checkpoint") && !line.includes("timed out") && line.includes("原生压缩不可用");
+    })());
   check("aggregateCompactionReasons groups stable reason codes without message content",
     JSON.stringify(aggregateCompactionReasons([
       base({ phase: "fallback", fallbackReason: "timeout" }),
