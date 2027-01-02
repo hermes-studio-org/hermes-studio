@@ -4523,20 +4523,9 @@ function QuestionRow({ m, sid }: { m: Extract<MsgView, { kind: "question" }>; si
     const pickedLabels = chosen.filter((x) => choices.some((c) => c.label === x));
     const otherText = chosen.filter((x) => !choices.some((c) => c.label === x)).join("、");
     const canReview = choices.length > 0;
-    const toggleReview = (): void => { if (canReview) setReview((x) => !x); };
     return (
       <div className="msg question-row">
-        <div
-          className={`question-card done q-review${review ? " open" : ""}${canReview ? " clickable" : ""}`}
-          role={canReview ? "button" : undefined}
-          tabIndex={canReview ? 0 : undefined}
-          aria-expanded={canReview ? review : undefined}
-          aria-label={canReview ? `${m.question}；${result}；点击${review ? "收起" : "查看"}当时的选项` : undefined}
-          onClick={toggleReview}
-          onKeyDown={(e) => {
-            if (canReview && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); toggleReview(); }
-          }}
-        >
+        <div className={`question-card done q-review${review ? " open" : ""}`}>
           <div className="q-head">
             <span className="q-mark">?</span>
             <span className="q-kicker">需要你回答</span>
@@ -4546,7 +4535,14 @@ function QuestionRow({ m, sid }: { m: Extract<MsgView, { kind: "question" }>; si
           <div className="q-result">{result}</div>
           {canReview ? (
             <>
-              <div className="q-review-hint">{review ? "收起当时的选项" : "点击卡片查看当时的选项"}</div>
+              <button
+                type="button"
+                className="q-detail"
+                aria-expanded={review}
+                onClick={() => setReview((x) => !x)}
+              >
+                详情 <IconChevronRight size={11} className="q-detail-chev" />
+              </button>
               {review ? (
                 <div className="q-opts q-review-opts">
                   {choices.map((c) => {
