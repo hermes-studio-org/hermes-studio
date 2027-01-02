@@ -1035,6 +1035,9 @@ export interface PermissionRequestView {
   kind: string;
   options: { optionId: string; name: string; kind: string }[];
   createdAt: number;
+  /** When the cockpit's own permission timer gives up (epoch ms). The card shows a countdown;
+   *  old persisted rows may lack it, so callers fall back to no countdown rather than guessing. */
+  expiresAt?: number;
   /** The file the request is about, when the agent named one (its own diff content path,
    *  else the tool call's `rawInput.path`). Null for a request that is not about a file. */
   path?: string | null;

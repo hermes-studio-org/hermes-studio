@@ -72,17 +72,19 @@ const ev = async (x, to = 40000) => {
 /** Everything the approval surface shows, in one read: the popup, the transcript cards, the header
  *  chip, the rail badges and the fold label. `answered` is the LOCAL state a click produces. */
 const READ = `(() => {
-  const d = document.querySelector('.perm-dialog');
+  const h = document.querySelector('.perm-hint');
+  const flat = (el) => el ? el.innerText.split(String.fromCharCode(10)).join(' ') : null;
   return {
-    hasDialog: Boolean(d),
-    dialogReq: d ? d.dataset.requestId : null,
-    dialogWaiting: d ? d.dataset.waiting : null,
-    queue: d ? (d.querySelector('.perm-queue')?.innerText.replace(/\\n/g, ' ') ?? null) : null,
-    answered: d ? (d.querySelector('.perm-answered')?.innerText.replace(/\\n/g, ' ') ?? null) : null,
+    hint: Boolean(h),
+    hintText: flat(h),
     cards: [...document.querySelectorAll('.perm-card')].map((c) => ({
-      text: c.innerText.replace(/\\n/g, ' | ').slice(0, 70),
-      answered: (c.querySelector('.perm-answered')?.innerText.replace(/\\n/g, ' ') ?? null),
+      id: (c.closest('.msg') || {}).dataset?.approvalId ?? null,
+      pending: !c.classList.contains('done') && Boolean(c.querySelector('.opts button')),
+      countdown: (c.querySelector('.perm-left') || {}).textContent ?? null,
+      text: flat(c)?.slice(0, 90) ?? null,
+      answered: flat(c.querySelector('.perm-answered')),
     })),
+    pending: [...document.querySelectorAll('.perm-card:not(.done)')].filter((c) => c.querySelector('.opts button')).length,
     chip: (document.querySelector('.perm-chip') || {}).innerText ?? null,
     railBadges: [...document.querySelectorAll('.badge.perm')].map((b) => b.innerText.trim()),
     rows: [...document.querySelectorAll('.session-item')].map((r) => ({
@@ -103,7 +105,10 @@ const prompt = (sid, text) => ev(`fetch('/api/sessions/${sid}/prompt',{method:'P
 const goTo = async (sid) => { await send("Page.navigate", { url: BASE + "/?session=" + sid }); await sleep(4200); };
 const offline = (on) => send("Network.emulateNetworkConditions", { offline: on, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
 const clickAllow = () => ev(`(() => {
-  const b = [...document.querySelectorAll('.perm-dialog button')].find((x) => /allow|允许/i.test(x.innerText));
+  const cards = [...document.querySelectorAll('.perm-card:not(.done)')].filter((c) => c.querySelector('.opts button'));
+  const card = cards.find((c) => !c.querySelector('.perm-answered')) || cards[0];
+  const b = card && [...card.querySelectorAll('.opts button')].find((x) => /allow|允许/i.test(x.innerText) && !/always/i.test(x.innerText))
+    || card && [...card.querySelectorAll('.opts button')].find((x) => /allow|允许/i.test(x.innerText));
   if (!b) return 'no allow button';
   b.click();
   return b.innerText.trim();
@@ -141,11 +146,13 @@ await goTo(sidA);
 await expandWorkspaces();
 await prompt(sidA, "[tool2] two writes at once");
 let s = null;
-for (let i = 0; i < 50; i++) { s = await ev(READ); if (s.hasDialog && s.cards.length >= 2) break; await sleep(300); }
-check("the dialog is up for the requests", s.hasDialog, JSON.stringify(s.dialogReq));
-check("…and says how many are waiting behind it (waiting=2, 「还有 1 个」)",
-  s.dialogWaiting === "2" && /还有\s*1\s*个/.test(s.queue ?? ""), `waiting=${s.dialogWaiting} queue=${s.queue}`);
-check("both requests are drawn in the transcript", s.cards.length === 2, JSON.stringify(s.cards.map((c) => c.text)));
+for (let i = 0; i < 50; i++) { s = await ev(READ); if (s.pending >= 2) break; await sleep(300); }
+check("no approval modal opens — approvals are inline cards now", await ev(`!document.querySelector('.perm-dialog') && !document.querySelector('.modal-bg.perm-bg')`));
+check("the hint bar above the composer announces both requests",
+  s.hint && /2\s*个操作等你批准/.test(s.hintText ?? ""), `hint=${JSON.stringify(s.hintText)}`);
+check("both requests are drawn in the transcript as pending cards", s.pending === 2, JSON.stringify(s.cards.map((c) => c.text)));
+check("each pending card shows a live countdown", s.cards.filter((c) => c.countdown && c.pending).length === 2,
+  JSON.stringify(s.cards.map((c) => c.countdown)));
 check("the rail badges that row with the waiting count", s.railBadges.includes("⚿ 2"), JSON.stringify(s.railBadges));
 check("the count belongs to that session only (exactly one badged row)",
   s.rows.filter((r) => r.badge).length === 1
@@ -159,43 +166,41 @@ await sleep(500);
 console.log("  offline click:", await clickAllow());
 await sleep(900);
 s = await ev(READ);
-check("the click is answered in the dialog BEFORE any server reply can arrive",
-  Boolean(s.answered) && /已提交/.test(s.answered), JSON.stringify(s.answered));
-check("…and the transcript card says the same, so the state is not dialog-only",
-  s.cards.some((c) => c.answered && /已提交/.test(c.answered)), JSON.stringify(s.cards));
-// It is a STATE, not a flash: hold the network down and it is still there a second later. (What the
-// server holds cannot be asked from here while the page has no network — checked on reconnect.)
-await sleep(1200);
-const held = await ev(`(() => {
-  const d = document.querySelector('.perm-dialog'), c = document.querySelector('.perm-card');
-  return { dialog: d ? d.querySelector('.perm-answered')?.innerText ?? null : null,
-           card: c ? c.querySelector('.perm-answered')?.innerText ?? null : null };
-})()`);
-check("…and it stays put while the answer is still in flight",
-  /已提交/.test(held.dialog ?? "") && /已提交/.test(held.card ?? ""), JSON.stringify(held));
+const answeredCard = s.cards.find((c) => c.answered && /已提交/.test(c.answered));
+check("the click is answered on the card BEFORE any server reply can arrive", Boolean(answeredCard),
+  JSON.stringify(s.cards));
+check("…and it is a STATE, not a flash: still there a second later", await (async () => {
+  await sleep(1200);
+  return ev(`(() => [...document.querySelectorAll('.perm-card')].some((c) => /已提交/.test(c.querySelector('.perm-answered')?.innerText || '')))()`);
+})(), "the local echo disappeared while offline");
 check("…and the same request cannot be answered twice",
-  (await clickAllow()) === "no allow button", "a second Allow was still clickable");
+  await ev(`(() => {
+    const id = ${JSON.stringify(answeredCard?.id ?? null)};
+    const m = id ? document.querySelector('.msg[data-approval-id="' + id + '"]') : document.querySelector('.perm-card');
+    return !m || !m.querySelector('.opts button');
+  })()`), "a second Allow was still clickable on the same card");
 
-// ---- A3. back online: the queued answer lands, and the surface moves on ------------------------
+// ---- A3. back online: the queued answer lands, the second card is still waiting, no modal ------
 await offline(false);
 console.log("\n  A3. back online");
 await sleep(2500);
 s = await ev(READ);
 check("the queued answer reached the server", (await pendingFor(sidA)).length === 1);
-check("the surface moved to the SECOND request (never the same card twice)",
-  s.hasDialog && s.dialogReq !== null && s.dialogWaiting === "1",
-  JSON.stringify({ req: s.dialogReq, waiting: s.dialogWaiting }));
-check("one request left, so no 「还有 N 个」 hint any more", s.queue === null, `queue=${s.queue}`);
-check("one card left in the transcript", s.cards.length === 1, JSON.stringify(s.cards.map((c) => c.text)));
-const firstReq = s.dialogReq;
+check("exactly one card is still pending (the second request)", s.pending === 1,
+  JSON.stringify(s.cards.map((c) => ({ pending: c.pending, text: c.text }))));
+check("the hint bar now says one request is waiting", s.hint && /1\s*个操作等你批准/.test(s.hintText ?? ""),
+  `hint=${JSON.stringify(s.hintText)}`);
+check("the first card remains as a settled receipt, the second as a live card",
+  s.cards.length === 2 && s.cards.filter((c) => c.pending).length === 1, JSON.stringify(s.cards.map((c) => c.text)));
 await clickAllow();
-for (let i = 0; i < 30; i++) { s = await ev(READ); if (!s.hasDialog && !s.cards.length) break; await sleep(300); }
-check("no dialog left", !s.hasDialog, JSON.stringify(s.dialogReq));
-check("no approval card left in the transcript", s.cards.length === 0, JSON.stringify(s.cards));
+for (let i = 0; i < 30; i++) { s = await ev(READ); if (!s.pending && !s.hint && !s.chip) break; await sleep(300); }
+check("no pending card left", s.pending === 0, JSON.stringify(s.cards.map((c) => c.pending)));
+check("no hint bar left", !s.hint, JSON.stringify(s.hintText));
 check("no ⚿ chip left in the header", !s.chip, String(s.chip));
 check("no ⚿ badge left in the rail", !s.railBadges.length, JSON.stringify(s.railBadges));
-check("…and it was a different request than the first one", firstReq !== null && s.dialogReq === null,
-  `first=${firstReq}`);
+check("both receipts stayed in the transcript after answering", s.cards.length === 2
+  && s.cards.every((c) => !c.pending), JSON.stringify(s.cards.map((c) => c.text)));
+check("still no modal, ever", await ev(`!document.querySelector('.perm-dialog') && !document.querySelector('.modal-bg.perm-bg')`));
 await sleep(2500);
 await expandToolRows();
 s = await ev(READ);
@@ -245,19 +250,19 @@ check("the page's socket was hooked (so 「written into a live socket」 is what
 console.log("  click, with the frame swallowed:", await clickAllow());
 await sleep(900);
 s = await ev(READ);
-check("the click is still answered IMMEDIATELY (the fix for 「点了没反应」)",
-  Boolean(s.answered) && /已提交/.test(s.answered), JSON.stringify(s.answered));
+check("the click is still answered IMMEDIATELY on the card (the fix for 「点了没反应」)",
+  s.cards.some((c) => c.answered && /已提交/.test(c.answered)), JSON.stringify(s.cards));
 check("…and the frame really was written into a live socket (the swallow counted it)",
   (await ev("window.__droppedPerm")) === 1, `dropped=${await ev("window.__droppedPerm")}`);
 let lapse = null;
 for (let i = 0; i < 30; i++) {
   await sleep(500);
   lapse = await ev(`(() => {
-    const d = document.querySelector('.perm-dialog');
+    const c = document.querySelector('.perm-card');
     return {
-      unconfirmed: d ? (d.querySelector('.perm-unconfirmed')?.innerText.replace(/\\n/g, ' ') ?? null) : null,
-      allow: d ? Boolean([...d.querySelectorAll('button')].find((x) => /allow|允许/i.test(x.innerText))) : false,
-      stillClaiming: Boolean(d && d.querySelector('.perm-answered')),
+      unconfirmed: c ? (c.querySelector('.perm-unconfirmed')?.innerText.split(String.fromCharCode(10)).join(' ') ?? null) : null,
+      allow: c ? Boolean([...c.querySelectorAll('.opts button')].find((x) => /allow|允许/i.test(x.innerText))) : false,
+      stillClaiming: Boolean(c && c.querySelector('.perm-answered')),
     };
   })()`);
   if (lapse.unconfirmed && lapse.allow) break;
@@ -270,8 +275,9 @@ await ev("window.__dropPermSend = false");
 console.log("  retry click:", await clickAllow());
 for (let i = 0; i < 30; i++) { await sleep(400); if (!(await pendingFor(sidL)).length) break; }
 check("the operator's retry lands", (await pendingFor(sidL)).length === 0);
-for (let i = 0; i < 20; i++) { s = await ev(READ); if (!s.hasDialog && !s.cards.length) break; await sleep(300); }
-check("…and the surface clears on the server's word", !s.hasDialog && s.cards.length === 0, JSON.stringify(s.dialogReq));
+for (let i = 0; i < 20; i++) { s = await ev(READ); if (!s.pending && !s.hint) break; await sleep(300); }
+check("…and the pending surface clears on the server's word", s.pending === 0 && !s.hint,
+  JSON.stringify({ pending: s.pending, hint: s.hint, cards: s.cards.length }));
 
 // ═══ B. the agent process dies with a request pending ═══════════════════════════════════════════
 console.log("\n=== B. the agent dies with a request pending ===");
@@ -282,17 +288,17 @@ await goTo(sidB);
 await expandWorkspaces();
 await prompt(sidB, "[tool-hermes] write one file");
 s = null;
-for (let i = 0; i < 50; i++) { s = await ev(READ); if (s.hasDialog) break; await sleep(300); }
-check("the request is up (nothing to clear otherwise)", s.hasDialog, JSON.stringify(s.dialogReq));
+for (let i = 0; i < 50; i++) { s = await ev(READ); if (s.pending) break; await sleep(300); }
+check("the request is up (nothing to clear otherwise)", s.pending === 1, JSON.stringify(s.cards.map((c) => c.text)));
 const rowB = () => s.rows.find((r) => r.title === "QA echo — agent dies");
 check("its rail row carries the ⚿ badge while it waits", rowB()?.badge === "⚿ 1", JSON.stringify(s.rows));
 wire.length = 0;
 cp.execSync(`kill -9 ${pidB}`);
 console.log(`  killed the mock child ${pidB}`);
-for (let i = 0; i < 40; i++) { s = await ev(READ); if (!s.hasDialog && !s.cards.length) break; await sleep(300); }
+for (let i = 0; i < 40; i++) { s = await ev(READ); if (!s.pending && !s.hint) break; await sleep(300); }
 check("the server ANNOUNCED the drop on the wire (permission-resolved)", wire.includes("permission-resolved"), JSON.stringify(wire));
-check("the dialog went away by itself", !s.hasDialog, JSON.stringify(s.dialogReq));
-check("the transcript card went away too", s.cards.length === 0, JSON.stringify(s.cards));
+check("the pending card went away by itself", s.pending === 0, JSON.stringify(s.cards.map((c) => c.text)));
+check("the hint bar went away too", !s.hint, JSON.stringify(s.hintText));
 check("that row's ⚿ badge went away", !rowB()?.badge, JSON.stringify(s.rows));
 check("the server no longer holds the request", (await pendingFor(sidB)).length === 0);
 check("the turn is reported as failed, not left running", /sig=SIGKILL|process exited/.test(s.text), s.text.slice(-160));
@@ -307,8 +313,8 @@ await goTo(sidC);
 await expandWorkspaces();
 await prompt(sidC, "[tool-hermes] one write");
 s = null;
-for (let i = 0; i < 50; i++) { s = await ev(READ); if (s.cards.length) break; await sleep(300); }
-check("the request is up on the target session", s.cards.length === 1, JSON.stringify(s.cards));
+for (let i = 0; i < 50; i++) { s = await ev(READ); if (s.pending) break; await sleep(300); }
+check("the request is up on the target session", s.pending === 1, JSON.stringify(s.cards.map((c) => c.text)));
 // …then five NEWER sessions in the SAME workspace push it past the rail's newest-five cut, and we
 // sit on the newest of those (so no `isActive` pin can cover for the rule).
 const filler = [];

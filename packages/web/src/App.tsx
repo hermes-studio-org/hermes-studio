@@ -110,14 +110,8 @@ export function App(): JSX.Element {
   // The new-session dialog, with the workspace the operator already pointed at (the rail's
   // per-directory 「+」) — no cwd means the standalone button, which browses for one.
   const [modal, setModal] = useState<{ cwd?: string } | false>(false);
-  // ---- the approval dialog -----------------------------------------------------------
-  // A request needs an ANSWER, and the agent gives up on its own if it gets none (Hermes
-  // self-denies after `approvals.timeout`): so a fresh request OPENS a dialog on the session
-  // on screen. 「稍后处理」 puts it away (the request stays pending, and its card stays in the
-  // transcript); the header's ⚿ chip reopens it. Keyed by requestId, so a second request
-  // asks again instead of inheriting the first one's dismissal.
-  const [permSkipped, setPermSkipped] = useState<Record<string, boolean>>({});
-  const [permReopened, setPermReopened] = useState("");
+  // Approvals live inline in the transcript (like clarify cards); no auto-opening modal — the
+  // rail's ⚿ badge, the head chip and the bar above the composer point at the pending card.
   // Settings is a view, not a modal: it replaces the chat area (hermes-studio's shape),
   // so a half-read conversation is still there when the operator comes back.
   const [settings, setSettings] = useState(false);
@@ -234,10 +228,7 @@ export function App(): JSX.Element {
   }, [snap.auth]);
 
   if (snap.auth !== "in") return <AuthScreen />;
-  // The session on screen and the request waiting on it (the dialog reads the FIRST one;
-  // answering or dismissing it brings up the next).
   const activeView = snap.activeId ? cockpit.byId.get(snap.activeId) : undefined;
-  const pendingPerm = activeView?.perms[0] ?? null;
 
   return (
     <div className="app">
@@ -277,7 +268,6 @@ export function App(): JSX.Element {
           settingsOpen={settings}
           onCloseSettings={() => setSettings(false)}
           onLogout={() => void cockpit.logout()}
-          onPermClick={() => { if (pendingPerm) setPermReopened(pendingPerm.requestId); }}
           panelWidth={panel.width}
           panelHandle={panel.handle}
         />
@@ -308,7 +298,6 @@ export function App(): JSX.Element {
               settingsOpen={false}
               onCloseSettings={() => undefined}
               onLogout={() => void cockpit.logout()}
-              onPermClick={() => { if (pendingPerm) setPermReopened(pendingPerm.requestId); }}
               panelWidth={panel.width}
               panelHandle={panel.handle}
             />
@@ -319,19 +308,6 @@ export function App(): JSX.Element {
       {/* Rendered here, not in the rail: the operator may have triggered the resume from the
           phone's bottom sheet and closed it, and this must still be on screen. */}
       {snap.blocked && <BlockedSlotDialog slot={snap.blocked} />}
-      {/* The request that is waiting on THIS session. Shown unless the operator just put it
-          away; a different request always asks again. */}
-      {pendingPerm && activeView && (permReopened === pendingPerm.requestId || !permSkipped[pendingPerm.requestId]) ? (
-        <PermDialog
-          req={pendingPerm}
-          sessionTitle={activeView.info.title}
-          waiting={activeView.perms.length}
-          onSkip={() => {
-            setPermSkipped((s) => ({ ...s, [pendingPerm.requestId]: true }));
-            setPermReopened("");
-          }}
-        />
-      ) : null}
       <StaleBanner />
     </div>
   );
@@ -1929,19 +1905,27 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
   );
 }
 
-function Main({ onMenu, settingsOpen, onCloseSettings, onLogout, onPermClick, panelWidth, panelHandle }: {
+function Main({ onMenu, settingsOpen, onCloseSettings, onLogout, panelWidth, panelHandle }: {
   onMenu: () => void;
   settingsOpen: boolean;
   onCloseSettings: () => void;
   onLogout: () => void;
-  /** Reopen the approval dialog for the request waiting on this session (the ⚿ chip). */
-  onPermClick: () => void;
   /** Resizable workspace panel (`paneWidth.tsx`): width in px, and the handle for its LEFT edge. */
   panelWidth: number;
   panelHandle: JSX.Element;
 }): JSX.Element {
   const snap = useSyncExternalStore(cockpit.subscribe, cockpit.getSnapshot);
   const { active } = snap;
+  /** Scroll the pending approval card into view and flash it (head ⚿ and the bar above the composer). */
+  const jumpToApproval = (requestId: string): void => {
+    const el = document.querySelector<HTMLElement>(`[data-approval-id="${requestId}"]`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    el.classList.remove("perm-flash");
+    void el.offsetWidth;
+    el.classList.add("perm-flash");
+    window.setTimeout(() => el.classList.remove("perm-flash"), 1600);
+  };
   // The panel (files · terminal) is per-slot UI state, not a server thing: it lives
   // here so switching slots keeps the panel open on the new slot's workspace.
   const [panelOpen, setPanelOpen] = useState(false);
@@ -2076,7 +2060,7 @@ function Main({ onMenu, settingsOpen, onCloseSettings, onLogout, onPermClick, pa
         wide={wide}
         call={call}
         onCall={() => { dictation.stop(); setCall(true); }}
-        onPerm={onPermClick}
+        onPerm={() => { const id = active.perms[0]?.requestId; if (id) jumpToApproval(id); }}
         speak={speak}
         btwOpen={btwOpen}
         onBtw={() => {
@@ -2087,6 +2071,16 @@ function Main({ onMenu, settingsOpen, onCloseSettings, onLogout, onPermClick, pa
       <div className={`main-body ${panelMax ? "panel-maximized" : ""}`}>
         <div className="chat-col">
           <Stream v={active} />
+          {active.perms.length ? (
+            <div className="perm-hint" role="status">
+              <span className="perm-hint-text">⚿ 有 {active.perms.length} 个操作等你批准</span>
+              <button
+                type="button"
+                className="perm-hint-btn"
+                onClick={() => jumpToApproval(active.perms[0].requestId)}
+              >查看</button>
+            </div>
+          ) : null}
           <Composer v={active} call={call} onCloseCall={() => { setCall(false); }} onBtw={(q) => openBtw(q, Boolean(q.trim()))} />
         </div>
         {panelOpen && (
@@ -2352,7 +2346,7 @@ function ChatHead({ v, onMenu, panelOpen, panelTab, onOpenPane, panes, wide, cal
         <button
           type="button"
           className="chip perm-chip"
-          title="这个会话有请求等你的答复 —— 点一下打开授权弹窗"
+          title="有操作等你批准；点击定位到审批卡片"
           aria-label={`有 ${v.perms.length} 个请求等你授权`}
           onClick={onPerm}
         >
@@ -4402,11 +4396,32 @@ function WorkRun({ items }: { items: WorkItem[] }): JSX.Element {
  *  from here is the same call the dialog makes (one implementation, one place that talks
  *  to the server). It stays after the dialog is put away, and after a page reload the
  *  request is replayed by the server, so a decision is never only-visible-once. */
+function PermCountdown({ expiresAt }: { expiresAt?: number | null }): JSX.Element | null {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!expiresAt) return;
+    const t = window.setInterval(() => setNow(Date.now()), 500);
+    return () => window.clearInterval(t);
+  }, [expiresAt]);
+  if (!expiresAt) return null;
+  const left = Math.max(0, Math.ceil((expiresAt - now) / 1000));
+  return (
+    <span
+      className={`perm-left${left <= 10 ? " urgent" : ""}`}
+      data-perm-countdown={left}
+      title="Studio 的审批等待窗口；到时没人答会按取消处理"
+    >{left > 0 ? `还剩 ${left} 秒` : "即将超时"}</span>
+  );
+}
+
 function PermCard({ sid, req }: { sid: string; req: PermissionRequestView }): JSX.Element {
   return (
-    <div className="msg">
+    <div className="msg" data-approval-id={req.requestId}>
       <div className="perm-card">
-        <div className="q">🔑 agent 要执行：<b>{req.toolCallTitle}</b>（{req.kind}）</div>
+        <div className="q perm-q">
+          <span>🔑 agent 要执行：<b>{req.toolCallTitle}</b>（{req.kind}）</span>
+          <PermCountdown expiresAt={req.expiresAt} />
+        </div>
         <PermSubject req={req} />
         <div className="opts">
           <PermOptions sid={sid} req={req} />
@@ -4434,6 +4449,7 @@ function ApprovalRow({ m, sid }: { m: Extract<MsgView, { kind: "approval" }>; si
   const req = {
     requestId: m.requestId, sessionId: sid, toolCallTitle: m.title, kind: m.kind2,
     options: m.options, createdAt: m.at ?? Date.now(), path: m.path, diff: m.diff,
+    expiresAt: m.expiresAt ?? undefined,
   } as PermissionRequestView;
   if (!m.decision) {
     return stillLive || !snap.active ? <PermCard sid={sid} req={req} /> : <ApprovalSettled m={m} lapsed />;
@@ -4964,79 +4980,6 @@ function FileChangesPanel({ msgs, sid }: { msgs: MsgView[]; sid?: string }): JSX
         <span className="perm-caret" aria-hidden="true">{open ? "▾" : "▸"}</span>
       </button>
       {open ? files.map((f) => <FileChangeRow key={f.path} f={f} sid={sid} />) : null}
-    </div>
-  );
-}
-
-/** The approval DIALOG — the thing the operator asked for ("要改文件的时候弹出来让我点确认").
- *
- *  Why a dialog on top of the card: a request is a decision with a deadline, and the agent
- *  gives up on its own if nobody answers (Hermes self-denies at `approvals.timeout`, 60 s on
- *  this box). The card lives in the transcript — which is exactly where an operator who
- *  scrolled away from the tail is not looking. This is the same shape as the blocked-slot
- *  dialog: one decision, its cause, and the actions on it.
- *
- *  It reads the FIRST pending request of the session on screen; answering or dismissing it
- *  brings up the next one. `稍后处理` closes the dialog WITHOUT answering — the request stays
- *  pending, its card stays in the transcript, and the header's ⚿ chip brings this back. Esc
- *  is that same "not now", never a deny: a keypress must not decide for the agent. */
-function PermDialog({ req, sessionTitle, waiting, onSkip }: {
-  req: PermissionRequestView; sessionTitle: string; waiting: number; onSkip: () => void;
-}): JSX.Element {
-  useEscape(true, onSkip);
-  // Elapsed time since the request arrived, measured (never a fabricated deadline): how long
-  // the AGENT has been sitting there is the operator's only real urgency signal here.
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const t = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(t);
-  }, [req.requestId]);
-  const waited = Math.max(0, Math.round((now - req.createdAt) / 1000));
-  const answered = cockpit.permAnswer(req.requestId);
-  // Answering this one brings up the NEXT request, drawn the same way (an agent that writes two
-  // files asks twice). Without saying so, that reads as 「我点了允许，它还在那儿」 — measured
-  // 2026-10-11: with two pending, the dialog swapped to the second on the first click and the
-  // operator had no way to tell it was a different request.
-  const others = Math.max(0, waiting - 1);
-  return (
-    /* Clicking the backdrop means "not now", not "nothing happened": the card stays in the
-       transcript with the same buttons, and the ⚿ chip in the header reopens this dialog. A
-       backdrop that swallows the click reads as a broken window — the operator's own words
-       ("弹窗点击不了") — and it also blocks the rail, so a request in one session made every
-       OTHER session unreachable until it was answered. */
-    <div className="modal-bg perm-bg" onClick={onSkip}>
-      <div
-        className="modal perm-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-label="agent 请求授权"
-        data-request-id={req.requestId}
-        data-session-id={req.sessionId}
-        data-waiting={waiting}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <h3>Agent 请求授权</h3>
-        <div className="perm-ask">
-          「{sessionTitle}」里的 agent 停在这里等你答复 —— 它要执行 <b>{req.toolCallTitle}</b>（{req.kind}）。
-        </div>
-        <PermSubject req={req} />
-        <div className="opts perm-opts">
-          <PermOptions sid={req.sessionId} req={req} />
-        </div>
-        {others > 0 && (
-          <div className="perm-queue" role="note">
-            这个会话还有 <b>{others}</b> 个请求等着答复 —— 答完这个，下一个会接着显示在这里。
-          </div>
-        )}
-        <div className="perm-note">
-          已等待 {waited} 秒。一直不答复的话，agent 那边会自己放弃这次请求（等同拒绝），这一轮就停在这里。
-        </div>
-        {!answered && (
-          <div className="row">
-            <button className="cancel" onClick={onSkip}>稍后处理</button>
-          </div>
-        )}
-      </div>
     </div>
   );
 }
