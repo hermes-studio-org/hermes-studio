@@ -233,6 +233,14 @@ export const IconChip = (p: IconProps = {}): JSX.Element =>
 export const IconBrain = (p: IconProps = {}): JSX.Element =>
   svg(<><path d="M9.5 4a2.5 2.5 0 0 1 2.5 2.5v11a2.5 2.5 0 0 1-4.96.44 2.5 2.5 0 0 1-2.96-3.08 3 3 0 0 1-.34-5.58 2.5 2.5 0 0 1 2.26-4.9A2.5 2.5 0 0 1 9.5 4Z" /><path d="M14.5 4A2.5 2.5 0 0 0 12 6.5v11a2.5 2.5 0 0 0 4.96.44 2.5 2.5 0 0 0 2.96-3.08 3 3 0 0 0 .34-5.58 2.5 2.5 0 0 0-2.26-4.9A2.5 2.5 0 0 0 14.5 4Z" /></>, p);
 
+/** 旁问 — a speech bubble with a question mark: a read-only side question, not a new conversation. */
+export const IconChat = (p: IconProps = {}): JSX.Element =>
+  svg(<>
+    <path d="M4 5.5h16a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-9l-4.5 3.2v-3.2H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z" />
+    <path d="M9.6 9.2a2.4 2.4 0 1 1 3.6 2.1c-.8.5-1.2 1-1.2 1.9" />
+    <circle cx="12" cy="15.6" r="0.9" fill="currentColor" stroke="none" />
+  </>, p);
+
 /** fork a session: the branch glyph */
 export const IconFork = (p: IconProps = {}): JSX.Element =>
   svg(<><circle cx="7" cy="5" r="2" /><circle cx="7" cy="19" r="2" /><circle cx="17" cy="9" r="2" /><path d="M7 7v10M17 11c0 3-3 4-6 4H9" /></>, p);
