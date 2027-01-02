@@ -65,6 +65,7 @@ const SET_NAV: { id: string; label: string; hint: string; items: { anchor: strin
     items: [
       { anchor: "set-backends", label: "后端" },
       { anchor: "set-lifecycle", label: "回收与热备" },
+      { anchor: "set-openai-billing", label: "OpenAI API 账单" },
       { anchor: "set-plan", label: "计划提示" },
       { anchor: "set-cockpit", label: "驾驶舱互发" },
       { anchor: "set-observer", label: "观察智能体" },
@@ -155,7 +156,10 @@ interface SettingsView {
     planHint?: { on: boolean; everyTurn: boolean; instruction: string };
     /** Issue #70 step 1: 流式测速胶囊的开关（默认关）。服务端读它决定要不要 1Hz 推送。 */
     showTps?: boolean;
+    /** OpenAI API 账单周期起始日（1–28，1 = 自然月）。 */
+    openaiCycleStartDay?: number;
   };
+  openaiCycleStartRange?: [number, number];
   updatedAt: number;
 }
 
@@ -380,6 +384,8 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
   const [recallMsg, setRecallMsg] = useState("");
   const [showTps, setShowTps] = useState(false);
   const [showTpsMsg, setShowTpsMsg] = useState("");
+  const [openaiCycleDay, setOpenaiCycleDay] = useState<number | null>(null);
+  const [openaiCycleMsg, setOpenaiCycleMsg] = useState("");
   const [planHint, setPlanHint] = useState<{ on: boolean; everyTurn: boolean; instruction: string } | null>(null);
   const [planHintMsg, setPlanHintMsg] = useState("");
   // 驾驶舱互发消息 — the write half of the cockpit CLI (server `settings.agent.cockpitSend`, default on since #163).
@@ -430,6 +436,7 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
       if (typeof data.agent?.recallTotalChars === "number") setRecallTotal(data.agent.recallTotalChars);
       if (data.prefs?.planHint) setPlanHint(data.prefs.planHint);
       if (typeof data.prefs?.showTps === "boolean") setShowTps(data.prefs.showTps);
+      if (typeof data.prefs?.openaiCycleStartDay === "number") setOpenaiCycleDay(data.prefs.openaiCycleStartDay);
       if (typeof data.agent?.cockpitSend === "boolean") setCockpitSend(data.agent.cockpitSend);
       if (typeof data.agent?.showSilentBackground === "boolean") setShowSilentBg(data.agent.showSilentBackground);
       if (data.observer) setObserver(data.observer);
@@ -712,6 +719,31 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
     } catch (e) {
       setShowTps(!on);
       setShowTpsMsg(`保存失败：${(e as Error).message}`);
+    }
+  };
+
+  /** OpenAI API 账单周期起始日 saves on its own (a select): the account-usage endpoint reads
+   *  settings.prefs.openaiCycleStartDay per request, so the next picker open uses the new day. */
+  const saveOpenaiCycle = async (day: number): Promise<void> => {
+    const prev = openaiCycleDay;
+    setOpenaiCycleDay(day);
+    setOpenaiCycleMsg("");
+    try {
+      const res = await fetch("/api/settings", {
+        method: "PUT",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ prefs: { openaiCycleStartDay: day } }),
+      });
+      const data = (await res.json().catch(() => ({}))) as SettingsView & { error?: string };
+      if (!res.ok) throw new Error(data.error ?? `save failed (${res.status})`);
+      setView(data);
+      const saved = data.prefs?.openaiCycleStartDay ?? day;
+      setOpenaiCycleDay(saved);
+      setOpenaiCycleMsg(`已保存：OpenAI API 账单周期从每月 ${saved} 日开始。`);
+    } catch (e) {
+      setOpenaiCycleDay(prev);
+      setOpenaiCycleMsg(`保存失败：${String((e as Error)?.message ?? e)}`);
     }
   };
 
@@ -1216,6 +1248,38 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
             </div>
           </div>
           {recallMsg ? <p className="set-hint">{recallMsg}</p> : null}
+        </section>
+
+        {/* ---------- OpenAI API 账单周期（模型选择器里的「本周期消费」） ---------- */}
+        <section className="set-card" id="set-openai-billing" data-setgroup="agent">
+          <h3>OpenAI API 用量</h3>
+          <p className="set-hint">
+            模型选择器里 OpenAI API 分组显示的是<b>本周期消费</b>（不是余额）。账单周期从哪一天开始由这里决定：
+            运行时按该起始日计算周期，回到设置的值会作为 <code>--cycle-start-day</code> 传给 Hermes CLI。
+          </p>
+          <div className="set-row">
+            <label htmlFor="set-openai-cycle">OpenAI API 账单周期起始日</label>
+            <div className="set-pair">
+              <select
+                id="set-openai-cycle"
+                className="set-select"
+                data-set-key="openaiCycleStartDay"
+                value={openaiCycleDay ?? view?.prefs?.openaiCycleStartDay ?? 1}
+                onChange={(e) => void saveOpenaiCycle(Number(e.target.value))}
+              >
+                {(() => {
+                  const [lo, hi] = view?.openaiCycleStartRange ?? [1, 28];
+                  const days: number[] = [];
+                  for (let d = lo; d <= hi; d++) days.push(d);
+                  return days.map((d) => <option key={d} value={d}>{d} 日</option>);
+                })()}
+              </select>
+              <span className="set-hint">
+                1 = 自然月（每月 1 日到月底）；可选 1–28。
+              </span>
+            </div>
+          </div>
+          {openaiCycleMsg ? <p className="set-hint">{openaiCycleMsg}</p> : null}
         </section>
 
         <section className="set-card" id="set-plan" data-setgroup="agent">

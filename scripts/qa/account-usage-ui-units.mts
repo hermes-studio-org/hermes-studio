@@ -3,8 +3,8 @@
 //   npx tsx scripts/qa/account-usage-ui-units.mts
 import type { AccountUsageView } from "../../packages/shared/src/index.ts";
 import {
-  bottleneckWindow, formatMoney, isQuotaExhausted, remainingPercent, resetCountdown,
-  summaryForUsage, usageForGroup, usageTone,
+  bottleneckWindow, formatMoney, formatSpend, isQuotaExhausted, remainingPercent, resetCountdown,
+  spendCycleText, spendSummaryText, summaryForUsage, usageForGroup, usageTone,
 } from "../../packages/web/src/accountUsage.ts";
 
 let pass = 0, fail = 0;
@@ -46,6 +46,27 @@ const deepseek = (over: Partial<AccountUsageView> = {}): AccountUsageView => ({
   ...over,
 });
 const NOW = Date.parse("2026-12-27T12:00:00Z");
+const openaiApi = (over: Partial<AccountUsageView> = {}): AccountUsageView => ({
+  provider: "openai-api",
+  source: "spend_api",
+  title: "OpenAI API spend",
+  plan: null,
+  fetched_at: "2027-01-02T12:00:00Z",
+  windows: [],
+  details: ["Spend: $0.50 (cycle 2026-12-15..2027-01-14)"],
+  unavailable_reason: null,
+  reset_credits: null,
+  balance: null,
+  spend: {
+    amount: 0.5,
+    currency: "usd",
+    cycle_start: "2026-12-15",
+    cycle_end: "2027-01-14",
+    today_amount: 0.12,
+  },
+  kind: "spend",
+  ...over,
+});
 
 // ---- math / formatting --------------------------------------------------------------------
 check("remaining = 100 - used", remainingPercent(37) === 63 && remainingPercent(12.5) === 88);
@@ -61,9 +82,17 @@ check("countdown handles past/invalid", resetCountdown("2026-12-27T11:59:00Z", N
   && resetCountdown(null, NOW) === "" && resetCountdown("nonsense", NOW) === "");
 check("money formats CNY/USD/other", formatMoney("CNY", "33.12") === "¥33.12"
   && formatMoney("USD", "1.00") === "$1.00" && formatMoney("EUR", "2.00") === "EUR 2.00");
+check("spend formatting is always 2 decimals and currency-aware",
+  formatSpend("usd", 0.5) === "$0.50" && formatSpend("USD", 12) === "$12.00"
+  && formatSpend("CNY", 3.1) === "¥3.10" && formatSpend("EUR", 1.5) === "EUR 1.50");
+check("spend cycle text joins start and end dates",
+  spendCycleText("2026-12-15", "2027-01-14") === "2026-12-15 – 2027-01-14");
+check("spend summary text uses 本周期消费, never 余额",
+  spendSummaryText(openaiApi().spend!) === "本周期消费 $0.50"
+  && !/余额/.test(spendSummaryText(openaiApi().spend!)));
 
 // ---- group matching -----------------------------------------------------------------------
-const usage = { "openai-codex": codex(), deepseek: deepseek() };
+const usage = { "openai-codex": codex(), deepseek: deepseek(), "openai-api": openaiApi() };
 check("matches by model-id prefix even when the group label is a display name",
   usageForGroup(usage, "OpenAI Codex", [{ modelId: "openai-codex:gpt-5.2" }])?.provider === "openai-codex");
 check("matches DeepSeek by model-id prefix", usageForGroup(usage, "DeepSeek", [{ modelId: "deepseek:deepseek-chat" }])?.provider === "deepseek");
@@ -72,6 +101,9 @@ check("model prefix wins over a conflicting group label",
 check("label fallback works when ids do not carry the provider",
   usageForGroup(usage, "OpenAI Codex", [{ modelId: "gpt-5.2" }])?.provider === "openai-codex");
 check("unrelated group gets no usage", usageForGroup(usage, "OpenRouter", [{ modelId: "openrouter:foo" }]) === null);
+check("OpenAI API group matches by model prefix or label",
+  usageForGroup(usage, "OpenAI API", [{ modelId: "openai-api:gpt-5.2" }])?.provider === "openai-api"
+  && usageForGroup(usage, "OpenAI API", [{ modelId: "gpt-5.2" }])?.provider === "openai-api");
 check("empty usage map → null", usageForGroup({}, "DeepSeek", [{ modelId: "deepseek:chat" }]) === null);
 
 // ---- summaries ----------------------------------------------------------------------------
@@ -93,7 +125,9 @@ const exhausted = summaryForUsage(codex({
 check("100% used shows 0% in crit", exhausted?.text === "0% · 2:40" && exhausted.tone === "crit", JSON.stringify(exhausted));
 
 const dsSummary = summaryForUsage(deepseek(), NOW);
-check("DeepSeek summary shows balance", dsSummary?.text === "¥33.12" && dsSummary.tone === "ok", JSON.stringify(dsSummary));
+check("DeepSeek summary shows labelled balance 余额 ¥33.12",
+  dsSummary?.text === "余额 ¥33.12" && dsSummary.tone === "ok"
+  && !/本周期消费/.test(dsSummary.text), JSON.stringify(dsSummary));
 const dsOff = summaryForUsage(deepseek({
   balance: {
     available: false,
@@ -111,7 +145,18 @@ const multi = summaryForUsage(deepseek({
     ],
   },
 }), NOW);
-check("multiple currencies show +N", multi?.text === "¥33.12 +1", JSON.stringify(multi));
+check("multiple currencies show +N", multi?.text === "余额 ¥33.12 +1", JSON.stringify(multi));
+
+const apiSummary = summaryForUsage(openaiApi(), NOW);
+check("OpenAI API spend summary is 本周期消费 $0.50, never 余额",
+  apiSummary?.text === "本周期消费 $0.50" && apiSummary.tone === "ok"
+  && !/余额/.test(apiSummary.text) && /2026-12-15 – 2027-01-14/.test(apiSummary.title)
+  && /今日 \$0\.12/.test(apiSummary.title), JSON.stringify(apiSummary));
+const apiNoToday = summaryForUsage(openaiApi({
+  spend: { amount: 2, currency: "usd", cycle_start: "2027-01-01", cycle_end: "2027-01-31", today_amount: null },
+}), NOW);
+check("spend summary still works with today_amount null and 2-decimal amount",
+  apiNoToday?.text === "本周期消费 $2.00" && !/今日/.test(apiNoToday.title), JSON.stringify(apiNoToday));
 check("summary is null for null / empty docs",
   summaryForUsage(null, NOW) === null
   && summaryForUsage(codex({ windows: [], details: [], reset_credits: null }), NOW) === null);
@@ -120,6 +165,10 @@ check("exhausted detection: 100% window, unavailable balance, but not normal doc
   isQuotaExhausted(codex({ windows: [{ label: "Session", used_percent: 100, resets_at: null, detail: null }] })) === true
   && isQuotaExhausted(deepseek({ balance: { available: false, entries: [] } })) === true
   && isQuotaExhausted(codex()) === false && isQuotaExhausted(deepseek()) === false && isQuotaExhausted(null) === false);
+check("spend is not quota exhaustion (even with kind=spend or a large amount)",
+  isQuotaExhausted(openaiApi()) === false
+  && isQuotaExhausted(openaiApi({ kind: "spend", spend: { amount: 999.99, currency: "usd", cycle_start: "2026-12-01", cycle_end: "2026-12-31", today_amount: null } })) === false
+  && isQuotaExhausted(openaiApi({ kind: null })) === false);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);

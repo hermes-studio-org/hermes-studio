@@ -262,7 +262,7 @@ try {
   check("Codex header shows bottleneck remaining + reset countdown and is crit (100% weekly used)",
     Boolean(codexHead) && /^0% · \d+d \d+h$/.test(codexHead.usage ?? "") && /\bcrit\b/.test(codexHead.cls ?? ""),
     JSON.stringify(codexHead));
-  check("DeepSeek header shows balance only", dsHead?.usage === "¥33.12" && !/\bcrit\b/.test(dsHead.cls ?? ""), JSON.stringify(dsHead));
+  check("DeepSeek header shows labelled balance", dsHead?.usage === "余额 ¥33.12" && !/\bcrit\b/.test(dsHead.cls ?? ""), JSON.stringify(dsHead));
   check("provider without usage (mock) has no summary button", mockHead?.usage === null, JSON.stringify(mockHead));
   check("the model list is still grouped by provider", heads.length >= 3, heads.map((h) => h.provider).join(", "));
   const exhausted = await ev(`(() => [...document.querySelectorAll('.tb-list .tb-opt[data-quota-out="1"]')].map(x => ({
@@ -370,7 +370,7 @@ try {
     && document.querySelector('.modal.start-page .tb-group-usage[data-usage-provider="deepseek"]')`, 20000);
   check("start-page picker shows the same group-header summaries", startUsage);
   const startHeads = await ev(`(() => [...document.querySelectorAll('.modal.start-page .tb-group-usage')].map(b => b.textContent.trim()))()`);
-  check("start-page Codex / DeepSeek summary text matches", startHeads.includes("¥33.12") && startHeads.some((t) => /^0% · \d+d \d+h$/.test(t)),
+  check("start-page Codex / DeepSeek summary text matches", startHeads.includes("余额 ¥33.12") && startHeads.some((t) => /^0% · \d+d \d+h$/.test(t)),
     JSON.stringify(startHeads));
   await clickSel('.modal.start-page .tb-group-usage[data-usage-provider="deepseek"]');
   const startDetail = await until(`document.querySelector('.modal.start-page .tb-usage-detail[data-usage-detail="deepseek"]')`);

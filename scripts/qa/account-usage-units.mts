@@ -54,6 +54,26 @@ const deepseekRaw = {
     entries: [{ currency: "CNY", total_balance: "33.12", granted_balance: "0.00", topped_up_balance: "33.12" }],
   },
 };
+const spendRaw = {
+  provider: "openai-api",
+  kind: "spend",
+  source: "spend_api",
+  title: "OpenAI API spend",
+  plan: null,
+  fetched_at: "2027-01-02T09:00:00+00:00",
+  windows: [],
+  details: ["Spend: $0.50 (cycle 2026-12-15..2027-01-14)"],
+  unavailable_reason: null,
+  reset_credits: null,
+  balance: null,
+  spend: {
+    amount: 0.5,
+    currency: "usd",
+    cycle_start: "2026-12-15",
+    cycle_end: "2027-01-14",
+    today_amount: 0.12,
+  },
+};
 
 // ---- normalization ------------------------------------------------------------------------
 const codex = normalizeAccountUsage(codexRaw);
@@ -82,7 +102,32 @@ check("invalid JSON shapes return null",
 check("malformed balance entries are dropped",
   normalizeAccountUsage({ ...deepseekRaw, balance: { available: true, entries: ["bad", { currency: "" }, { currency: "USD", total_balance: 2 }] } })
     ?.balance?.entries.length === 1);
-check("supported provider list is Codex + DeepSeek", ACCOUNT_USAGE_PROVIDERS.join(",") === "openai-codex,deepseek");
+check("supported provider list is Codex + DeepSeek + OpenAI API",
+  ACCOUNT_USAGE_PROVIDERS.join(",") === "openai-codex,deepseek,openai-api");
+
+// ---- OpenAI API spend normalization -------------------------------------------------------
+const spend = normalizeAccountUsage(spendRaw);
+check("OpenAI API spend document normalizes spend + kind",
+  spend?.provider === "openai-api" && spend.kind === "spend"
+  && spend.source === "spend_api" && spend.windows.length === 0 && spend.balance === null
+  && spend.spend?.amount === 0.5 && spend.spend.currency === "usd"
+  && spend.spend.cycle_start === "2026-12-15" && spend.spend.cycle_end === "2027-01-14"
+  && spend.spend.today_amount === 0.12);
+check("spend today_amount may be null",
+  normalizeAccountUsage({ ...spendRaw, spend: { ...spendRaw.spend, today_amount: null } })?.spend?.today_amount === null);
+check("spend-only document is meaningful even without windows/balance/details",
+  normalizeAccountUsage({ ...spendRaw, details: [], windows: [], balance: null })?.spend?.amount === 0.5);
+check("malformed spend degrades to null (document still carries kind/details)",
+  normalizeAccountUsage({ ...spendRaw, spend: { amount: "0.5", currency: "usd", cycle_start: "x", cycle_end: "y", today_amount: 1 } })?.spend === null
+  && normalizeAccountUsage({ ...spendRaw, spend: { amount: 0.5, currency: "", cycle_start: "a", cycle_end: "b", today_amount: null } })?.spend === null
+  && normalizeAccountUsage({ ...spendRaw, spend: { amount: Number.NaN, currency: "usd", cycle_start: "a", cycle_end: "b", today_amount: null } })?.spend === null);
+check("malformed kind degrades to null, valid kinds survive",
+  normalizeAccountUsage({ ...spendRaw, kind: "weird" })?.kind === null
+  && normalizeAccountUsage({ ...spendRaw, kind: "windows" })?.kind === "windows"
+  && normalizeAccountUsage({ ...spendRaw, kind: "balance" })?.kind === "balance");
+check("old documents normalize spend/kind to null (additive fields, old shape unaffected)",
+  codex !== null && codex.spend === null && codex.kind === null
+  && ds !== null && ds.spend === null && ds.kind === null);
 
 // ---- service: candidate skip + CLI cache + success cache ---------------------------------
 const target: AccountUsageTarget = {
@@ -95,7 +140,7 @@ const runner: UsageRunner = async (cmd, args, opts) => {
   calls.push({ cmd, args, env: opts.env, timeoutMs: opts.timeoutMs });
   if (cmd === "broken") return { ok: false, stdout: "", stderr: "hermes: error: invalid choice: 'usage'", spawnCode: null };
   const provider = args[args.indexOf("--provider") + 1];
-  const raw = provider === "openai-codex" ? codexRaw : provider === "deepseek" ? deepseekRaw : null;
+  const raw = provider === "openai-codex" ? codexRaw : provider === "deepseek" ? deepseekRaw : provider === "openai-api" ? spendRaw : null;
   return raw
     ? { ok: true, stdout: JSON.stringify(raw), stderr: "" }
     : { ok: false, stdout: "", stderr: "No account usage available for provider 'x': no credential is configured for it.", spawnCode: null };
@@ -118,6 +163,52 @@ check("args include provider, --json and the profile flag",
 check("child env gets row env and HERMES_HOME (home wins)", calls[1].env.HERMES_HOME === target.home
   && calls[1].env.PYTHONPATH === "/tmp/fork-tree");
 check("CLI timeout is bounded", calls[1].timeoutMs > 0 && calls[1].timeoutMs <= 30_000, String(calls[1].timeoutMs));
+
+// ---- service: --cycle-start-day is passed for openai-api ONLY, clamped 1..28 ---------------
+const spendCalls: { args: string[] }[] = [];
+const spendRunner: UsageRunner = async (_cmd, args) => {
+  spendCalls.push({ args });
+  const provider = args[args.indexOf("--provider") + 1];
+  const raw = provider === "openai-api" ? spendRaw : provider === "deepseek" ? deepseekRaw : codexRaw;
+  return { ok: true, stdout: JSON.stringify(raw), stderr: "" };
+};
+const spendService = createAccountUsageService({ runner: spendRunner, candidates: () => ["hermes"] });
+const spendTarget: AccountUsageTarget = { ...target, openaiCycleStartDay: 15 };
+const spendFirst = await spendService.get(spendTarget, ["openai-api", "deepseek", "openai-codex"]);
+check("openai-api gets --cycle-start-day 15 (and keeps provider/json/profile args)",
+  spendCalls[0]?.args.join(" ") === "usage --provider openai-api --json --cycle-start-day 15 -p work",
+  spendCalls[0]?.args.join(" "));
+check("existing providers keep their exact previous args (no --cycle-start-day)",
+  spendCalls[1]?.args.join(" ") === "usage --provider deepseek --json -p work"
+  && spendCalls[2]?.args.join(" ") === "usage --provider openai-codex --json -p work",
+  spendCalls.map((c) => c.args.join(" ")).join(" | "));
+check("openai-api spend document comes back normalized",
+  spendFirst.providers["openai-api"]?.spend?.amount === 0.5 && spendFirst.providers["openai-api"]?.kind === "spend");
+
+// default day = 1 when preference absent, and out-of-range values clamp to 1..28
+spendService.clear();
+await spendService.get({ ...target }, ["openai-api"]);
+check("missing preference defaults to --cycle-start-day 1",
+  spendCalls.at(-1)?.args.join(" ") === "usage --provider openai-api --json --cycle-start-day 1 -p work",
+  spendCalls.at(-1)?.args.join(" "));
+spendService.clear();
+await spendService.get({ ...target, openaiCycleStartDay: 0 }, ["openai-api"]);
+check("preference below range clamps to 1",
+  spendCalls.at(-1)?.args.join(" ").includes("--cycle-start-day 1 ") === true, spendCalls.at(-1)?.args.join(" "));
+spendService.clear();
+await spendService.get({ ...target, openaiCycleStartDay: 99 }, ["openai-api"]);
+check("preference above range clamps to 28",
+  spendCalls.at(-1)?.args.join(" ").includes("--cycle-start-day 28 ") === true, spendCalls.at(-1)?.args.join(" "));
+
+// Changing the preference changes the cache key, so the next read uses the new CLI arg at once.
+spendService.clear();
+await spendService.get({ ...target, openaiCycleStartDay: 1 }, ["openai-api"]);
+const beforeDayChange = spendCalls.length;
+await spendService.get({ ...target, openaiCycleStartDay: 20 }, ["openai-api"]);
+check("changing the cycle preference triggers a fresh CLI call with the new day",
+  spendCalls.length === beforeDayChange + 1
+  && spendCalls.at(-1)?.args.join(" ").includes("--cycle-start-day 20 ") === true,
+  spendCalls.at(-1)?.args.join(" "));
 
 const beforeCache = calls.length;
 const second = await service.get(target, ["openai-codex", "deepseek"]);

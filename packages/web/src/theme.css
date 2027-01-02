@@ -2819,6 +2819,13 @@ body.pane-dragging-row * { cursor: row-resize !important; }
 .tb-usage-balance-row { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; margin-top: 2px; }
 .tb-usage-balance-row b { color: var(--text); font-size: 14px; }
 .tb-usage-balance-row span { font-size: 10px; color: var(--text-dim); }
+.tb-usage-spend { margin-top: 6px; }
+.tb-usage-spend-head { font-size: 10px; letter-spacing: 0.04em; color: var(--text-dim); }
+.tb-usage-spend-row { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; margin-top: 2px; }
+.tb-usage-spend-row b { color: var(--text); font-size: 14px; }
+.tb-usage-spend-row span { font-size: 10px; color: var(--text-dim); }
+.tb-usage-spend-today { margin-top: 2px; font-size: 10px; color: var(--text-dim); }
+.tb-usage-spend-today b { color: var(--text); font-weight: 600; }
 .tb-usage-notes { margin-top: 4px; font-size: 10px; color: var(--text-dim); overflow-wrap: anywhere; }
 .tb-usage-crit { color: var(--err); margin-left: 4px; }
 .tb-opt.quota-out { opacity: 0.55; }

@@ -9,12 +9,13 @@
 //   · fail SILENTLY: a missing credential, unsupported provider, old runtime or timeout simply
 //     omits that provider from `providers` — it never breaks the model picker.
 import { execFile } from "node:child_process";
-import type { AccountUsageBalance, AccountUsageBalanceEntry, AccountUsageResponse, AccountUsageView, AccountUsageWindow } from "../../shared/src/index.js";
+import type { AccountUsageBalance, AccountUsageBalanceEntry, AccountUsageKind, AccountUsageResponse, AccountUsageSpend, AccountUsageView, AccountUsageWindow } from "../../shared/src/index.js";
 import { cliCandidates } from "./gateway.js";
+import { clampOpenaiCycleStartDay } from "./settings.js";
 import type { CronTarget } from "./cron/jobs.js";
 
 /** Providers Studio knows how to display. Extend both this list and the UI renderers together. */
-export const ACCOUNT_USAGE_PROVIDERS = ["openai-codex", "deepseek"] as const;
+export const ACCOUNT_USAGE_PROVIDERS = ["openai-codex", "deepseek", "openai-api"] as const;
 
 export const ACCOUNT_USAGE_SUCCESS_TTL_MS = 60_000;
 export const ACCOUNT_USAGE_FAILURE_TTL_MS = 20_000;
@@ -24,6 +25,10 @@ export interface AccountUsageTarget extends CronTarget {
   backend: string;
   /** Backend-row env (e.g. PYTHONPATH to a fork tree); HERMES_HOME always wins over it. */
   env?: Record<string, string>;
+  /** Studio preference `prefs.openaiCycleStartDay` (1..28, 1 = natural month). Only forwarded to
+   *  the CLI for provider `openai-api`; clamped again here so a hand-written target cannot pass
+   *  a nonsense day. */
+  openaiCycleStartDay?: number;
 }
 
 export interface CLIResult {
@@ -97,6 +102,29 @@ function normalizeBalance(raw: unknown): AccountUsageBalance | null {
   return { available: Boolean(o.available), entries };
 }
 
+function normalizeSpend(raw: unknown): AccountUsageSpend | null {
+  const o = asRecord(raw);
+  if (!o) return null;
+  const amount = asFinite(o.amount);
+  const currency = asText(o.currency);
+  const cycleStart = asText(o.cycle_start);
+  const cycleEnd = asText(o.cycle_end);
+  if (amount === null || !currency || !cycleStart || !cycleEnd) return null;
+  const today = asFinite(o.today_amount);
+  return {
+    amount,
+    currency,
+    cycle_start: cycleStart,
+    cycle_end: cycleEnd,
+    today_amount: today,
+  };
+}
+
+const USAGE_KINDS = new Set<string>(["windows", "balance", "spend"]);
+function normalizeKind(raw: unknown): AccountUsageKind | null {
+  return typeof raw === "string" && USAGE_KINDS.has(raw) ? (raw as AccountUsageKind) : null;
+}
+
 /** Shape one CLI JSON document into the web contract, or null when it is not usable at all.
  *  Unknown/newer extra fields are ignored; missing additive fields fall back to null. */
 export function normalizeAccountUsage(raw: unknown): AccountUsageView | null {
@@ -110,6 +138,7 @@ export function normalizeAccountUsage(raw: unknown): AccountUsageView | null {
     .map((d) => (typeof d === "string" ? d.trim() : ""))
     .filter(Boolean);
   const balance = normalizeBalance(o.balance);
+  const spend = normalizeSpend(o.spend);
   const doc: AccountUsageView = {
     provider,
     source: asText(o.source) ?? "",
@@ -121,9 +150,11 @@ export function normalizeAccountUsage(raw: unknown): AccountUsageView | null {
     unavailable_reason: asText(o.unavailable_reason),
     reset_credits: asNonNegInt(o.reset_credits),
     balance,
+    spend,
+    kind: normalizeKind(o.kind),
   };
   const hasMeaning = Boolean(
-    doc.windows.length || doc.balance?.entries.length || doc.details.length || doc.balance,
+    doc.windows.length || doc.balance?.entries.length || doc.details.length || doc.balance || doc.spend,
   );
   return hasMeaning ? doc : null;
 }
@@ -173,7 +204,10 @@ export function createAccountUsageService(opts: AccountUsageServiceOptions = {})
 
   const targetKey = (t: AccountUsageTarget): string =>
     `${t.backend}|${t.home}|${t.profile ?? ""}|${t.cmd}|`
-    + JSON.stringify(Object.entries(t.env ?? {}).sort(([a], [b]) => a.localeCompare(b)));
+    + JSON.stringify(Object.entries(t.env ?? {}).sort(([a], [b]) => a.localeCompare(b)))
+    // The OpenAI API spend window depends on the preference, so a changed cycle day must be a
+    // different cache entry and a fresh CLI read (existing providers ignore it).
+    + `|openaiCycleStartDay=${clampOpenaiCycleStartDay(t.openaiCycleStartDay)}`;
   const cacheKey = (t: AccountUsageTarget, provider: string): string => `${targetKey(t)}|${provider}`;
 
   const childEnv = (t: AccountUsageTarget): NodeJS.ProcessEnv => ({
@@ -187,7 +221,13 @@ export function createAccountUsageService(opts: AccountUsageServiceOptions = {})
     const known = cliCache.get(tKey);
     const all = candidatesFor(t);
     const ordered = known ? [known, ...all.filter((c) => c !== known)] : all;
-    const args = ["usage", "--provider", provider, "--json", ...(t.profile ? ["-p", t.profile] : [])];
+    const args = ["usage", "--provider", provider, "--json"];
+    // OpenAI API spend is the only provider with a billing-cycle knob; every other provider's
+    // argument list stays byte-for-byte what it was.
+    if (provider === "openai-api") {
+      args.push("--cycle-start-day", String(clampOpenaiCycleStartDay(t.openaiCycleStartDay)));
+    }
+    if (t.profile) args.push("-p", t.profile);
     const env = childEnv(t);
 
     for (const cmd of ordered) {

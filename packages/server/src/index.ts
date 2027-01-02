@@ -4673,6 +4673,9 @@ function accountUsageTargetOf(url: URL): AccountUsageTarget | null {
     profile: (row.profile ?? "").trim() || null,
     cmd: (row.cmd ?? "").trim() || "hermes",
     env: { ...(row.env ?? {}) },
+    // Read on every request (cached per day key in the service) so saving the Settings select
+    // changes the `--cycle-start-day` argument on the next picker read, without a restart.
+    openaiCycleStartDay: getSettings().prefs.openaiCycleStartDay,
   };
 }
 

@@ -121,6 +121,7 @@
     "usage-row-sweep": "node scripts/qa/usage-row-sweep.mjs",
     "account-usage-units": "tsx scripts/qa/account-usage-units.mts",
     "account-usage-ui-units": "tsx scripts/qa/account-usage-ui-units.mts",
+    "openai-spend-settings-units": "tsx scripts/qa/openai-spend-settings-units.mts",
     "account-usage-sweep": "node scripts/qa/account-usage-sweep.mjs",
     "call-brief-sweep": "node scripts/qa/call-brief-sweep.mjs",
     "reply-on-done": "node scripts/qa/reply-on-done.mjs",

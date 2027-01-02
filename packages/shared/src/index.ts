@@ -863,8 +863,22 @@ export interface AccountUsageBalance {
   entries: AccountUsageBalanceEntry[];
 }
 
+/** Current-cycle API spend reported by a provider (OpenAI API "spend_api"). */
+export interface AccountUsageSpend {
+  amount: number;
+  currency: string;
+  cycle_start: string;
+  cycle_end: string;
+  today_amount: number | null;
+}
+
+/** Which reading the runtime produced. Additive: older runtimes omit it (normalized to null)
+ *  and the original windows/balance fields stay in place for every provider. */
+export type AccountUsageKind = "windows" | "balance" | "spend";
+
 /** Normalized account usage read from the runtime for one provider.
- *  `reset_credits` / `balance` are additive fields on top of the original CLI JSON. */
+ *  `reset_credits` / `balance` / `spend` / `kind` are additive fields on top of the original
+ *  CLI JSON; older runtimes that do not report them normalize to null. */
 export interface AccountUsageView {
   provider: string;
   source: string;
@@ -876,6 +890,8 @@ export interface AccountUsageView {
   unavailable_reason: string | null;
   reset_credits: number | null;
   balance: AccountUsageBalance | null;
+  spend?: AccountUsageSpend | null;
+  kind?: AccountUsageKind | null;
 }
 
 /** Read-only response of `/api/account-usage?backend=<id>&providers=a,b`. Only providers whose

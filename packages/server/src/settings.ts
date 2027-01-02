@@ -229,6 +229,23 @@ export interface PrefsSettings {
    *  so the session's plan card stays empty while the agent keeps a todo list nobody can see.
    *  A per-turn nudge in the prompt is what closes that last mile; this is its switch. */
   planHint: PlanHintSettings;
+  /** OpenAI API spend cycle start day, 1..28 (1 = natural month). Passed to
+   *  `hermes usage --provider openai-api --cycle-start-day N`; the runtime computes the window. */
+  openaiCycleStartDay: number;
+}
+
+/** The OpenAI API billing-cycle start day. 28 is the ceiling so every month has that day;
+ *  1 is the natural calendar month (1st through the last day). */
+export const OPENAI_CYCLE_START_RANGE: [number, number] = [1, 28];
+export const OPENAI_CYCLE_START_DEFAULT = 1;
+
+/** Clamp any stored/requested value into 1..28, falling back to the default when it is not a
+ *  finite number. Shared by settings validation and the account-usage CLI arguments. */
+export function clampOpenaiCycleStartDay(raw: unknown): number {
+  const n = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isFinite(n)) return OPENAI_CYCLE_START_DEFAULT;
+  const [lo, hi] = OPENAI_CYCLE_START_RANGE;
+  return Math.min(hi, Math.max(lo, Math.round(n)));
 }
 
 /** Longest operator-authored plan instruction we store and inject. Sized for a few sentences of
@@ -263,6 +280,7 @@ export const PREFS_DEFAULT: PrefsSettings = {
   // and 对齐 Studio means the block rides on every turn (see everyTurn's note). Both are visible
   // and switchable in 设置 — this is a default, not a lock.
   planHint: { on: true, everyTurn: true, instruction: "" },
+  openaiCycleStartDay: OPENAI_CYCLE_START_DEFAULT,
 };
 
 export const CALL_DEFAULT: CallSettings = {
@@ -909,6 +927,7 @@ function pickPrefs(raw: unknown): PrefsSettings {
     const rate = Number(r.rate);
     if (Number.isFinite(rate) && rate >= 0.5 && rate <= 2) out.rate = rate;
     if (r.stt === "auto" || r.stt === "browser" || r.stt === "stream" || r.stt === "server") out.stt = r.stt;
+    if (r.openaiCycleStartDay !== undefined) out.openaiCycleStartDay = clampOpenaiCycleStartDay(r.openaiCycleStartDay);
     const h = r.planHint;
     if (h && typeof h === "object") {
       const hr = h as Record<string, unknown>;
@@ -1001,6 +1020,7 @@ export function publicSettings(): Record<string, unknown> {
     hotwordLimit: v.hotwordLimit,
     prefs: cache.prefs,
     prefsDefaults: PREFS_DEFAULT,
+    openaiCycleStartRange: OPENAI_CYCLE_START_RANGE,
     agent: cache.agent,
     agentDefaults: AGENT_DEFAULT,
     agentIdleRange: AGENT_IDLE_RANGE,
@@ -1253,6 +1273,14 @@ export function savePrefs(patch: Record<string, unknown>): Settings {
     if (typeof patch.autoRead !== "boolean") throw new Error("invalid autoRead: expected true/false");
     next.speakMode = patch.autoRead ? "reply" : "off";
     next.autoRead = patch.autoRead;
+  }
+  if ("openaiCycleStartDay" in patch) {
+    const raw = patch.openaiCycleStartDay;
+    const n = typeof raw === "number" ? raw : Number(raw);
+    if (!Number.isFinite(n)) {
+      throw new Error(`invalid openaiCycleStartDay: ${JSON.stringify(raw)} (expected 1…28)`);
+    }
+    next.openaiCycleStartDay = clampOpenaiCycleStartDay(n);
   }
   if ("planHint" in patch) {
     const h = patch.planHint;

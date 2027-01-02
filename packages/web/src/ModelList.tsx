@@ -16,8 +16,8 @@ import { IconChevronRight } from "./Icons";
 import { modelProvider, rowModelName } from "./modelNames";
 import { usePopoverFit } from "./useDismiss";
 import {
-  formatMoney, isQuotaExhausted, remainingPercent, resetCountdown, summaryForUsage, usageForGroup, usageTone,
-  type AccountUsageMap,
+  formatMoney, formatSpend, isQuotaExhausted, remainingPercent, resetCountdown, spendCycleText,
+  summaryForUsage, usageForGroup, usageTone, type AccountUsageMap,
 } from "./accountUsage";
 import type { AccountUsageView, ModelSwitchScope } from "../../shared/src/index";
 
@@ -46,6 +46,8 @@ function UsageDetail({ doc, nowMs, innerRef }: {
   const notes = doc.details.filter((d) => {
     if (doc.reset_credits !== null && /reset(?:s)?\s+banked|reset\s+credits?\s+banked/i.test(d)) return false;
     if (doc.balance && /^\s*balance:/i.test(d)) return false;
+    // The structured spend block below already says all of this; drop the raw CLI echo.
+    if (doc.spend && /^\s*spend:/i.test(d)) return false;
     return true;
   });
   return (
@@ -71,6 +73,26 @@ function UsageDetail({ doc, nowMs, innerRef }: {
       })}
       {doc.reset_credits !== null ? (
         <div className="tb-usage-credit">Reset credits <b>{doc.reset_credits}</b></div>
+      ) : null}
+      {doc.spend ? (
+        <div
+          className="tb-usage-spend"
+          data-usage-spend={doc.provider}
+          data-spend-amount={doc.spend.amount.toFixed(2)}
+          data-spend-currency={doc.spend.currency.toLowerCase()}
+          data-spend-cycle={`${doc.spend.cycle_start}..${doc.spend.cycle_end}`}
+        >
+          <div className="tb-usage-spend-head">本周期消费</div>
+          <div className="tb-usage-spend-row">
+            <b>{formatSpend(doc.spend.currency, doc.spend.amount)}</b>
+            <span>{spendCycleText(doc.spend.cycle_start, doc.spend.cycle_end)}</span>
+          </div>
+          {doc.spend.today_amount !== null ? (
+            <div className="tb-usage-spend-today" data-spend-today={doc.spend.today_amount.toFixed(2)}>
+              今日已花费 <b>{formatSpend(doc.spend.currency, doc.spend.today_amount)}</b>
+            </div>
+          ) : null}
+        </div>
       ) : null}
       {doc.balance ? (
         <div className="tb-usage-balance">

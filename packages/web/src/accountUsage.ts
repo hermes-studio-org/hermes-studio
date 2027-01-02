@@ -5,7 +5,7 @@
 // intelligence about credentials or APIs: it shows whatever arrived in the provider's GROUP
 // header, hides providers with no data, and expands a small details panel on click.
 import { useEffect, useMemo, useSyncExternalStore } from "react";
-import type { AccountUsageView, AccountUsageWindow } from "../../shared/src/index";
+import type { AccountUsageSpend, AccountUsageView, AccountUsageWindow } from "../../shared/src/index";
 
 export type AccountUsageMap = Record<string, AccountUsageView>;
 export type UsageTone = "ok" | "warn" | "crit";
@@ -198,17 +198,48 @@ export function summaryForUsage(doc: AccountUsageView | null, nowMs = Date.now()
       .map((e) => `${e.currency} ${e.total_balance} (granted ${e.granted_balance}, topped up ${e.topped_up_balance})`)
       .join(" · ");
     return {
-      text: `${money}${extra}${balance.available ? "" : " · unavailable"}`,
+      // Balance is always labelled (never a bare amount): it is not the same thing as spend.
+      text: `余额 ${money}${extra}${balance.available ? "" : " · unavailable"}`,
       title: `${doc.title}: ${title}${balance.available ? "" : " · not available for API calls"}`,
       tone: balance.available ? "ok" : "crit",
+    };
+  }
+  if (doc.spend) {
+    const cycle = spendCycleText(doc.spend.cycle_start, doc.spend.cycle_end);
+    const today = doc.spend.today_amount !== null
+      ? ` · 今日 ${formatSpend(doc.spend.currency, doc.spend.today_amount)}`
+      : "";
+    return {
+      // Spend is ALWAYS "本周期消费" — never "余额" (it is money spent, not money left).
+      text: spendSummaryText(doc.spend),
+      title: `${doc.title}: 本周期消费 ${formatSpend(doc.spend.currency, doc.spend.amount)} · ${cycle}${today}`,
+      tone: "ok",
     };
   }
   return null;
 }
 
-/** Whether the provider's account looks quota-exhausted (any reported window at 100% used). */
+/** Whether the provider's account looks quota-exhausted (any reported window at 100% used).
+ *  A spend-only document is a bill, not a quota: it never marks models unavailable. */
 export function isQuotaExhausted(doc: AccountUsageView | null): boolean {
   if (!doc) return false;
+  if (doc.kind === "spend" || (doc.spend && !doc.windows.length && !doc.balance)) return false;
   if (doc.balance && !doc.balance.available) return true;
   return doc.windows.some((w) => w.used_percent !== null && w.used_percent >= 100);
+}
+
+/** Spend amount with exactly two decimals, currency-aware (`$0.50`, `¥0.50`, `EUR 0.50`). */
+export function formatSpend(currency: string, amount: number): string {
+  const n = Number.isFinite(amount) ? amount : 0;
+  return formatMoney(currency, n.toFixed(2));
+}
+
+/** Human-readable billing-cycle span for the spend detail block. */
+export function spendCycleText(cycleStart: string, cycleEnd: string): string {
+  return `${cycleStart} – ${cycleEnd}`;
+}
+
+/** Group-header label for OpenAI API spend. Never says "余额". */
+export function spendSummaryText(spend: AccountUsageSpend): string {
+  return `本周期消费 ${formatSpend(spend.currency, spend.amount)}`;
 }
