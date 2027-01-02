@@ -49,6 +49,8 @@ const readLine = () => ev(`(() => {
   return {
     found: true,
     text: el.textContent.trim(),
+    tip: el.querySelector('.stream-tip')?.textContent.trim() ?? "",
+    tipId: el.querySelector('.stream-tip')?.dataset.tipId ?? "",
     seconds: Number((el.textContent.match(/\\((\\d+) 秒\\)/) ?? [])[1] ?? NaN),
     anchor: Number(el.dataset.anchor ?? 0),
     spin: !!spin,
@@ -88,6 +90,7 @@ try {
   check("…and ONE row only (the operator's 「一行就行」)", first.rows === 1 && first.h <= 30, `rows=${first.rows} h=${first.h}px`);
   check("the clock is anchored on the SEND, not on the first token", Math.abs((first.anchor || 0) - t0) <= 2500, `anchor-t0=${(first.anchor || 0) - t0}ms`);
   check("…and the elapsed is rendered as a duration", /\(\d+ 秒\)|\(\d+ 分 \d+ 秒\)/.test(first.text ?? ""), first.text);
+  check("no tip flashes in the first seconds", first.tip === "" && first.tipId === "", first.tip);
 
   // The distinguishing reading: `[slow]` streams every ~900ms, so a "since last output" clock would
   // stay at 0–1 秒. Counting from the send, the number must climb.
@@ -97,6 +100,8 @@ try {
     Number.isFinite(later.seconds) && Number.isFinite(first.seconds) && later.seconds >= first.seconds + 2,
     `first=${first.seconds}s later=${later.seconds}s`);
   check("it is still exactly one line after a few seconds", later.rows === 1, `rows=${later.rows}`);
+  check("a studio tip appears once the turn has waited", /^Tip · /.test(later.tip) && later.tipId !== "", later.tip);
+  check("…and the tip keeps the line at one row", later.h <= 30, `h=${later.h}px`);
   {
     const shot = await send("Page.captureScreenshot", { format: "png" });
     const { writeFileSync, mkdirSync } = await import("node:fs");

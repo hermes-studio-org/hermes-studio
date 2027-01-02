@@ -12,6 +12,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BACKEND_MARK, markOf } from "../../packages/web/src/agents.ts";
 import { durationWords, FINISHING_AFTER_MS, SILENT_AFTER_MS, turnLineLabel, turnLinePhase, turnPulseState } from "../../packages/web/src/turn-state.ts";
+import { TIP_FIRST_AFTER_MS, TIP_ROTATE_MS, turnTipIndex, turnTips } from "../../packages/web/src/turnTips.ts";
 
 let ok = 0;
 let failed = 0;
@@ -95,6 +96,28 @@ const at = (msAgo: number) => turnPulseState(T - msAgo, T);
   check("a team session (no backend) yields an empty label — the call site falls back to 旧词 AGENT", markOf("").label === "");
   check("both marks resolve through the ONE table (rail and transcript cannot drift)",
     BACKEND_MARK.hermes === h && BACKEND_MARK.mock === m);
+}
+
+// ---- the status-line tips: delayed, slow, skills only where the star button exists -------------
+{
+  check("the first status tip waits 4s", TIP_FIRST_AFTER_MS === 4_000, String(TIP_FIRST_AFTER_MS));
+  check("tips rotate every 15s", TIP_ROTATE_MS === 15_000, String(TIP_ROTATE_MS));
+  check("no tip before the delay", turnTipIndex(3_999, 9) === null);
+  check("the first tip lands at the boundary", turnTipIndex(4_000, 9, 0) === 0);
+  check("the tip advances after one rotation", turnTipIndex(19_000, 9, 0) === 1);
+  check("the rotation wraps within the pool", turnTipIndex(4_000 + 9 * TIP_ROTATE_MS, 9, 0) === 0);
+  check("an offset changes the starting tip", turnTipIndex(4_000, 9, 3) === 3);
+  check("an empty pool never yields an index", turnTipIndex(20_000, 0) === null);
+  const plain = turnTips({ hasSkills: false, narrow: false, modKey: "⌘" });
+  const on = turnTips({ hasSkills: true, narrow: false, modKey: "⌘" });
+  const ids = on.map((t) => t.id);
+  check("skills tips only appear when skills are available",
+    !plain.some((t) => t.id === "star" || t.id === "chips") && on.some((t) => t.id === "star") && on.some((t) => t.id === "chips"));
+  check("every tip has an id and text", on.every((t) => t.id.trim() && t.text.trim()));
+  check("tip ids are unique", new Set(ids).size === ids.length);
+  check("desktop steer tip names the modifier", on.find((t) => t.id === "steer")?.text.includes("⌘Enter") === true);
+  check("narrow steer tip points at the queued row",
+    turnTips({ hasSkills: false, narrow: true, modKey: "⌘" }).find((t) => t.id === "steer")?.text.includes("↑") === true);
 }
 
 console.log(`\n${ok} ok, ${failed} failed`);

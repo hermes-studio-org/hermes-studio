@@ -20,6 +20,7 @@ import { MemoryPanel } from "./MemoryPanel";
 import { WorkflowPanel } from "./WorkflowPanel";
 import { clockHM, messageTime, relTime, stamp } from "./time";
 import { durationWords, turnLineLabel, turnLinePhase, turnPulseState } from "./turn-state";
+import { turnTipIndex, turnTips } from "./turnTips";
 import { compactionStatusLine } from "./compaction";
 import { backendChoices, markOf } from "./agents";
 import { slashPaletteMatches, slashQueryOf, slashSubcommandMatches } from "./slashPalette";
@@ -2621,7 +2622,7 @@ const TurnPulse = memo(function TurnPulse({ busy, lastAt }: { busy: boolean; las
  *
  *  The clock lives in HERE, for the reason the deleted `Busy` also owned its own: a ticking second
  *  must not drag the transcript's rows into a re-render. */
-const TurnLine = memo(function TurnLine({ busy, since, tps, lastAgentTextAt }: { busy: boolean; since: number | null; tps?: { tps: number; at: number } | null; lastAgentTextAt?: number | null }): JSX.Element | null {
+const TurnLine = memo(function TurnLine({ busy, since, tps, lastAgentTextAt, hasSkills }: { busy: boolean; since: number | null; tps?: { tps: number; at: number } | null; lastAgentTextAt?: number | null; hasSkills?: boolean }): JSX.Element | null {
   // Re-stamped on every (busy, since) change, so a SECOND message sent into a running turn restarts
   // the clock — the operator asked for the count from the send. A page that loaded MID-turn has no
   // `turn-start` for this turn: it anchors on first sight, which undercounts instead of inventing a
@@ -2640,6 +2641,13 @@ const TurnLine = memo(function TurnLine({ busy, since, tps, lastAgentTextAt }: {
   // Text stopped but the turn has not closed yet: say 「收尾中」 instead of an endless 「处理中」
   // (a slow settling write after the answer is not a hung agent). Pure boundary in turn-state.ts.
   const phase = turnLinePhase(lastAgentTextAt, now);
+  const narrow = window.innerWidth <= 720;
+  const modKey = /Mac|iPhone|iPad/.test(navigator.platform ?? "") ? "⌘" : "Ctrl+";
+  const tips = turnTips({ hasSkills: Boolean(hasSkills), narrow, modKey });
+  const elapsedMs = startedAt != null ? Math.max(0, now - startedAt) : 0;
+  const tipOffset = startedAt != null ? Math.floor(startedAt / 60_000) % tips.length : 0;
+  const tipIdx = startedAt != null ? turnTipIndex(elapsedMs, tips.length, tipOffset) : null;
+  const tip = tipIdx == null ? null : tips[tipIdx];
   return (
     <div className={`stream-hint${phase === "finishing" ? " finishing" : ""}`} role="status" data-anchor={startedAt ?? undefined} data-phase={phase}>
       <span className="stream-spin" aria-hidden="true" />
@@ -2654,6 +2662,11 @@ const TurnLine = memo(function TurnLine({ busy, since, tps, lastAgentTextAt }: {
       {tps && busy && now - tps.at < 2500 && tps.tps > 0 ? (
         <span className="tps-chip" title="最近 3 秒的输出速度，按字符估算成 token（中文约 0.6 token/字、英文约 4 字符/token）。协议流里没有 token 计数，精确值见这一轮回复下面的用量行。">
           ≈{tps.tps >= 100 ? Math.round(tps.tps) : tps.tps.toFixed(1)} t/s
+        </span>
+      ) : null}
+      {tip ? (
+        <span className="stream-tip" title={tip.text} data-tip-id={tip.id}>
+          <span className="tip-label">Tip</span> · {tip.text}
         </span>
       ) : null}
       {/* The agent's status lines are NOT here any more (operator, 2026-10-18): 「它不只是这一个状态，
@@ -3298,7 +3311,7 @@ function Stream({ v }: { v: SessionView }): JSX.Element {
             <div className="load-earlier"><span className="load-earlier-end">已到开头</span></div>
           ) : null}
           <TranscriptRows msgs={v.msgs} notes={v.notes} sid={v.info.id} backend={v.info.backend} busy={busyNow(v)} base={v.info.workspace || v.info.cwd} skillNames={new Set(skillCommands(v.info.commands ?? []).map((s) => s.name))} />
-          <TurnLine busy={busyNow(v)} since={v.busySince} tps={v.tps ?? null} lastAgentTextAt={v.lastAgentTextAt ?? null} />
+          <TurnLine busy={busyNow(v)} since={v.busySince} tps={v.tps ?? null} lastAgentTextAt={v.lastAgentTextAt ?? null} hasSkills={skillCommands(v.info.commands ?? []).length > 0} />
           {/* A request belongs NEXT TO the turn that is waiting on it — at the tail, where the
               eye already is. Rendering it above the whole transcript (the old place) put it
               thousands of pixels out of sight in any conversation longer than a screen: the
@@ -6209,8 +6222,8 @@ function Composer({ v, call, onCloseCall, onBtw }: {
   const [learnedNote, setLearnedNote] = useState("");
   // #62-1 冷却排序：server 记的是"这个 agent 上每个模型被成功切过几次"，这里只读。
   const modelHeat = useModelUsage(v.info.backend);
-  // Keep the cue short so it fits the composer at every width; keyboard shortcuts live in the tooltip.
-  const placeholder = "message… (/ commands & skills)";
+  // Keep the idle cue to the product voice alone; every shortcut lives in the tooltip.
+  const placeholder = "Ask anything…";
   // 插话 (issue #14) is only discoverable where the operator is actually typing. While a turn runs,
   // Enter FILES into the queue — the modifier is what puts those words on the floor — so the busy
   // placeholder is the one place that can teach it. Same sentence shape as the idle placeholder with
@@ -6219,6 +6232,9 @@ function Composer({ v, call, onCloseCall, onBtw }: {
   // Never say 「queued」 as a state: an empty box is not queued, and announcing a status the operator
   // never asked for reads as a stuck message. The queue row below carries the real state.
   const modKey = /Mac|iPhone|iPad/.test(navigator.platform ?? "") ? "⌘" : "Ctrl+";
+  const placeholderTitle = busyNow(v)
+    ? (window.innerWidth <= 720 ? "Enter queues · ↑ in queue steers now" : `Enter queues · ${modKey}Enter steers · ↑ take floor`)
+    : "Enter send · Shift+Enter newline · / commands & skills · @ hand off";
   // `<= 720`, matching the CSS drawer breakpoint (`max-width: 720px`): `< 720` made 720px itself
   // advertise the desktop shortcut while the layout had already switched to the drawer.
   const busyHint = window.innerWidth <= 720 ? "message… (Enter queues)" : `message… (${modKey}Enter steers · Enter queues)`;
@@ -7347,7 +7363,7 @@ function Composer({ v, call, onCloseCall, onBtw }: {
               m.scrollLeft = e.currentTarget.scrollLeft;
             }}
             placeholder={v.resuming ? "waking the agent…" : v.info.cold ? "no ACP process — Enter wakes it" : busyNow(v) ? busyHint : v.info.status === "ready" ? placeholder : v.info.status}
-            title="Enter send · Shift+Enter newline · / commands & skills"
+            title={placeholderTitle}
             onChange={(e) => {
               const next = e.target.value;
               setText(next);

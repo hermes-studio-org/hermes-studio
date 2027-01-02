@@ -89,7 +89,10 @@ try {
   await sleep(500);
 
   const composerPlaceholder = await ev(`document.querySelector('.composer textarea')?.placeholder || ''`);
-  check("the composer placeholder names commands and skills", /\/ commands & skills/.test(composerPlaceholder), composerPlaceholder);
+  check("the composer placeholder is the minimal invitation", composerPlaceholder === "Ask anything…", composerPlaceholder);
+  const composerTitle = await ev(`document.querySelector('.composer textarea')?.getAttribute('title') || ''`);
+  check("the composer tooltip names commands, skills and @ hand off",
+    /\/ commands & skills/.test(composerTitle) && /@ hand off/.test(composerTitle), composerTitle);
 
   // ---- `/` palette: Commands group stays first, Skills group below it ----
   await typeInto("/");

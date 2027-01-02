@@ -573,6 +573,16 @@ button { font: inherit; }
 .stream-hint.finishing { color: var(--text-dim); }
 .stream-hint.finishing .stream-spin { animation: none; opacity: 0.55; }
 .stream-hint .elapsed { opacity: 0.75; font-variant-numeric: tabular-nums; }
+/* One muted tip at the end of the status line; it appears only after a few seconds and rotates
+   slowly. Ellipsis (with title) keeps it from widening the line on narrow screens. */
+.stream-hint > .stream-tip {
+  flex: 1 1 auto; min-width: 0;
+  margin-left: 4px; padding-left: 8px;
+  border-left: 1px solid var(--line);
+  color: var(--text-dim); opacity: 0.82;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.stream-tip .tip-label { color: var(--accent-text); opacity: 0.9; }
 
 /* ---------- 状态记录：会话记录里的一行，不是一条消息 ---------------------------------------
    `13:24:07  🗜️ Compacting context — summarizing…`
