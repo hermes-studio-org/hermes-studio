@@ -20,7 +20,7 @@ import { MemoryPanel } from "./MemoryPanel";
 import { WorkflowPanel } from "./WorkflowPanel";
 import { clockHM, messageTime, relTime, stamp } from "./time";
 import { durationWords, turnLineLabel, turnLinePhase, turnPulseState } from "./turn-state";
-import { turnTipIndex, turnTips } from "./turnTips";
+import { studioTipIndex, studioTips } from "./studioTips";
 import { compactionStatusLine } from "./compaction";
 import { backendChoices, markOf } from "./agents";
 import { slashPaletteMatches, slashQueryOf, slashSubcommandMatches } from "./slashPalette";
@@ -2622,7 +2622,7 @@ const TurnPulse = memo(function TurnPulse({ busy, lastAt }: { busy: boolean; las
  *
  *  The clock lives in HERE, for the reason the deleted `Busy` also owned its own: a ticking second
  *  must not drag the transcript's rows into a re-render. */
-const TurnLine = memo(function TurnLine({ busy, since, tps, lastAgentTextAt, hasSkills }: { busy: boolean; since: number | null; tps?: { tps: number; at: number } | null; lastAgentTextAt?: number | null; hasSkills?: boolean }): JSX.Element | null {
+const TurnLine = memo(function TurnLine({ busy, since, tps, lastAgentTextAt, hasSkills, hasBtw }: { busy: boolean; since: number | null; tps?: { tps: number; at: number } | null; lastAgentTextAt?: number | null; hasSkills?: boolean; hasBtw?: boolean }): JSX.Element | null {
   // Re-stamped on every (busy, since) change, so a SECOND message sent into a running turn restarts
   // the clock — the operator asked for the count from the send. A page that loaded MID-turn has no
   // `turn-start` for this turn: it anchors on first sight, which undercounts instead of inventing a
@@ -2643,10 +2643,10 @@ const TurnLine = memo(function TurnLine({ busy, since, tps, lastAgentTextAt, has
   const phase = turnLinePhase(lastAgentTextAt, now);
   const narrow = window.innerWidth <= 720;
   const modKey = /Mac|iPhone|iPad/.test(navigator.platform ?? "") ? "⌘" : "Ctrl+";
-  const tips = turnTips({ hasSkills: Boolean(hasSkills), narrow, modKey });
+  const tips = studioTips({ hasSkills: Boolean(hasSkills), hasBtw: Boolean(hasBtw), narrow, modKey });
   const elapsedMs = startedAt != null ? Math.max(0, now - startedAt) : 0;
   const tipOffset = startedAt != null ? Math.floor(startedAt / 60_000) % tips.length : 0;
-  const tipIdx = startedAt != null ? turnTipIndex(elapsedMs, tips.length, tipOffset) : null;
+  const tipIdx = startedAt != null ? studioTipIndex(elapsedMs, tips.length, tipOffset) : null;
   const tip = tipIdx == null ? null : tips[tipIdx];
   return (
     <div className={`stream-hint${phase === "finishing" ? " finishing" : ""}`} role="status" data-anchor={startedAt ?? undefined} data-phase={phase}>
@@ -2665,7 +2665,7 @@ const TurnLine = memo(function TurnLine({ busy, since, tps, lastAgentTextAt, has
         </span>
       ) : null}
       {tip ? (
-        <span className="stream-tip" title={tip.text} data-tip-id={tip.id}>
+        <span className="stream-tip" title={tip.text} data-tip-id={tip.id} data-tip-area={tip.area}>
           <span className="tip-label">Tip</span> · {tip.text}
         </span>
       ) : null}
@@ -3311,7 +3311,7 @@ function Stream({ v }: { v: SessionView }): JSX.Element {
             <div className="load-earlier"><span className="load-earlier-end">已到开头</span></div>
           ) : null}
           <TranscriptRows msgs={v.msgs} notes={v.notes} sid={v.info.id} backend={v.info.backend} busy={busyNow(v)} base={v.info.workspace || v.info.cwd} skillNames={new Set(skillCommands(v.info.commands ?? []).map((s) => s.name))} />
-          <TurnLine busy={busyNow(v)} since={v.busySince} tps={v.tps ?? null} lastAgentTextAt={v.lastAgentTextAt ?? null} hasSkills={skillCommands(v.info.commands ?? []).length > 0} />
+          <TurnLine busy={busyNow(v)} since={v.busySince} tps={v.tps ?? null} lastAgentTextAt={v.lastAgentTextAt ?? null} hasSkills={skillCommands(v.info.commands ?? []).length > 0} hasBtw={v.info.commands.length ? v.info.commands.some((c) => c.name === "btw") : v.info.backend === "hermes"} />
           {/* A request belongs NEXT TO the turn that is waiting on it — at the tail, where the
               eye already is. Rendering it above the whole transcript (the old place) put it
               thousands of pixels out of sight in any conversation longer than a screen: the

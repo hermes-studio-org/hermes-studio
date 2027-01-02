@@ -12,7 +12,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BACKEND_MARK, markOf } from "../../packages/web/src/agents.ts";
 import { durationWords, FINISHING_AFTER_MS, SILENT_AFTER_MS, turnLineLabel, turnLinePhase, turnPulseState } from "../../packages/web/src/turn-state.ts";
-import { TIP_FIRST_AFTER_MS, TIP_ROTATE_MS, turnTipIndex, turnTips } from "../../packages/web/src/turnTips.ts";
+import { STUDIO_TIP_FIRST_AFTER_MS, STUDIO_TIP_ROTATE_MS, studioTipIndex, studioTips } from "../../packages/web/src/studioTips.ts";
 
 let ok = 0;
 let failed = 0;
@@ -98,26 +98,30 @@ const at = (msAgo: number) => turnPulseState(T - msAgo, T);
     BACKEND_MARK.hermes === h && BACKEND_MARK.mock === m);
 }
 
-// ---- the status-line tips: delayed, slow, skills only where the star button exists -------------
+// ---- the status-line tips: delayed, slow, and scoped to what this session really offers --------
 {
-  check("the first status tip waits 4s", TIP_FIRST_AFTER_MS === 4_000, String(TIP_FIRST_AFTER_MS));
-  check("tips rotate every 15s", TIP_ROTATE_MS === 15_000, String(TIP_ROTATE_MS));
-  check("no tip before the delay", turnTipIndex(3_999, 9) === null);
-  check("the first tip lands at the boundary", turnTipIndex(4_000, 9, 0) === 0);
-  check("the tip advances after one rotation", turnTipIndex(19_000, 9, 0) === 1);
-  check("the rotation wraps within the pool", turnTipIndex(4_000 + 9 * TIP_ROTATE_MS, 9, 0) === 0);
-  check("an offset changes the starting tip", turnTipIndex(4_000, 9, 3) === 3);
-  check("an empty pool never yields an index", turnTipIndex(20_000, 0) === null);
-  const plain = turnTips({ hasSkills: false, narrow: false, modKey: "⌘" });
-  const on = turnTips({ hasSkills: true, narrow: false, modKey: "⌘" });
-  const ids = on.map((t) => t.id);
+  check("the first status tip waits 4s", STUDIO_TIP_FIRST_AFTER_MS === 4_000, String(STUDIO_TIP_FIRST_AFTER_MS));
+  check("tips rotate every 15s", STUDIO_TIP_ROTATE_MS === 15_000, String(STUDIO_TIP_ROTATE_MS));
+  check("no tip before the delay", studioTipIndex(3_999, 9) === null);
+  check("the first tip lands at the boundary", studioTipIndex(4_000, 9, 0) === 0);
+  check("the tip advances after one rotation", studioTipIndex(19_000, 9, 0) === 1);
+  check("the rotation wraps within the pool", studioTipIndex(4_000 + 9 * STUDIO_TIP_ROTATE_MS, 9, 0) === 0);
+  check("an offset changes the starting tip", studioTipIndex(4_000, 9, 3) === 3);
+  check("an empty pool never yields an index", studioTipIndex(20_000, 0) === null);
+  const plain = studioTips({ hasSkills: false, hasBtw: false, narrow: false, modKey: "⌘" });
+  const full = studioTips({ hasSkills: true, hasBtw: true, narrow: false, modKey: "⌘" });
+  const ids = full.map((t) => t.id);
   check("skills tips only appear when skills are available",
-    !plain.some((t) => t.id === "star" || t.id === "chips") && on.some((t) => t.id === "star") && on.some((t) => t.id === "chips"));
-  check("every tip has an id and text", on.every((t) => t.id.trim() && t.text.trim()));
+    !plain.some((t) => t.id === "star" || t.id === "chips") && full.some((t) => t.id === "star") && full.some((t) => t.id === "chips"));
+  check("the /btw tip only appears when the session advertises it",
+    !plain.some((t) => t.id === "btw") && full.some((t) => t.id === "btw"));
+  check("every area is represented in the registry",
+    ["composer", "voice", "session", "plan", "approval", "context"].every((area) => full.some((t) => t.area === area)));
+  check("every tip has an id and text", full.every((t) => t.id.trim() && t.text.trim()));
   check("tip ids are unique", new Set(ids).size === ids.length);
-  check("desktop steer tip names the modifier", on.find((t) => t.id === "steer")?.text.includes("⌘Enter") === true);
+  check("desktop steer tip names the modifier", full.find((t) => t.id === "steer")?.text.includes("⌘Enter") === true);
   check("narrow steer tip points at the queued row",
-    turnTips({ hasSkills: false, narrow: true, modKey: "⌘" }).find((t) => t.id === "steer")?.text.includes("↑") === true);
+    studioTips({ hasSkills: false, hasBtw: false, narrow: true, modKey: "⌘" }).find((t) => t.id === "steer")?.text.includes("↑") === true);
 }
 
 console.log(`\n${ok} ok, ${failed} failed`);
