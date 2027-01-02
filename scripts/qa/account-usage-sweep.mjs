@@ -7,7 +7,7 @@
 //   · the chat composer picker (real click on a Codex summary in a group header → details);
 //   · the new-session dialog picker (same grouped list over the backend's cached handshake);
 //   · Codex = remaining % + reset countdown + reset credits, exhausted rows greyed;
-//   · DeepSeek = balance only (`¥33.12`), with the raw `Balance:` detail line filtered out;
+//   · DeepSeek = 余额 ¥33.12 (raw `Balance:` detail line filtered out);
 //   · a provider with no usage (mock) gets no summary button and no layout change;
 //   · 390 / 360 / 320px: list, headers, summary buttons and details stay inside the viewport and do
 //     not overflow horizontally.

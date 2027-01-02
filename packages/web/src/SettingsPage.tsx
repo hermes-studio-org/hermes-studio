@@ -34,6 +34,7 @@ import { MicSettingsCard } from "./MicSettingsCard";
 import { BackendsPanel } from "./BackendsPanel";
 import { SkillsPage } from "./SkillsPage";
 import { isProfileDefaultRow } from "./ModelList";
+import { clearAccountUsageCache } from "./accountUsage";
 import { getBedLevel, loadSfx, playCut, previewBed, previewWork, setBedLevel, sfxStatus, unlockAudio as unlockSfxAudio } from "./sfx";
 import {
   dictation, forgetVoiceCorrection, getVoicePrefs, loadVoiceCaps, NO_CAPS, playBlob, unlockAudio, useDictation,
@@ -737,6 +738,9 @@ export function SettingsPage({ onClose, onLogout, sessionId }: { onClose: () => 
       });
       const data = (await res.json().catch(() => ({}))) as SettingsView & { error?: string };
       if (!res.ok) throw new Error(data.error ?? `save failed (${res.status})`);
+      // The server cache key already includes the cycle day; drop the web-side 30s cache too so
+      // reopening the model picker immediately reflects the new billing cycle (review N1).
+      clearAccountUsageCache();
       setView(data);
       const saved = data.prefs?.openaiCycleStartDay ?? day;
       setOpenaiCycleDay(saved);
