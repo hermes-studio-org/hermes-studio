@@ -46,8 +46,9 @@ function UsageDetail({ doc, nowMs, innerRef }: {
   const notes = doc.details.filter((d) => {
     if (doc.reset_credits !== null && /reset(?:s)?\s+banked|reset\s+credits?\s+banked/i.test(d)) return false;
     if (doc.balance && /^\s*balance:/i.test(d)) return false;
-    // The structured spend block below already says all of this; drop the raw CLI echo.
-    if (doc.spend && /^\s*spend:/i.test(d)) return false;
+    // The structured spend block below already says all of this; drop the raw CLI echo
+    // (the fork prints "OpenAI API spend: 0.50 USD (…)").
+    if (doc.spend && /^\s*(?:openai api\s+)?spend:/i.test(d)) return false;
     return true;
   });
   return (
