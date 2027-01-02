@@ -940,6 +940,9 @@ const agent = () => ({
       const baseC = {
         id: cid, phase: "started", method: "native_inline", fallbackReason: null,
         elapsedMs: 0, adopted: false, retained: null, retryable: null,
+        // build11 boundary fields (G6–G9): stable identifiers/enums; old producers omit them.
+        turnId: `turn-${entry}-${sessionId}`, outcome: "pending", resultKind: "none",
+        fallbackExplanation: null,
         // P4 attempt ledger (#192): old producers may omit these; mock sends the full contract.
         commitStatus: null, failureClass: null, auxProvider: null, auxModel: null,
         tokensBefore: null, tokensAfter: null, effectiveThreshold: null, contextLimit: null,
@@ -1101,12 +1104,14 @@ const agent = () => ({
       } else if (scenario === "m_fallback") {
         emitC({
           phase: "fallback", method: "local_summary", fallbackReason: "timeout", elapsedMs: 2500,
-          commitStatus: "aborted", failureClass: "timeout",
+          commitStatus: "aborted", failureClass: "timeout", outcome: "aborted", resultKind: "none",
+          fallbackExplanation: "Context compaction did not finish before its timeout.",
           auxProvider: "openai-api", auxModel: "gpt-6-luna",
         }, 100, "↪ Falling back to local summary");
       } else if (scenario === "m_adopted") {
         emitC({
           phase: "completed", method: "native_inline", elapsedMs: 3200, adopted: true,
+          outcome: "adopted", resultKind: "native_inline",
           commitStatus: "committed", failureClass: "none",
           auxProvider: "openai-api", auxModel: "gpt-6-luna",
           tokensBefore: 12400, tokensAfter: 9100, effectiveThreshold: 23120, contextLimit: 272000,
@@ -1115,6 +1120,7 @@ const agent = () => ({
       } else if (scenario === "m_unadopted") {
         emitC({
           phase: "completed", method: "local_summary", elapsedMs: 2000, adopted: false,
+          outcome: "skipped", resultKind: "none",
           commitStatus: "skipped", failureClass: "no_progress",
           tokensBefore: 4200, tokensAfter: 4200, effectiveThreshold: 23120, contextLimit: 272000,
           summaryGenerationMs: 800, auxCallDurationMs: 700, commitMs: 0, queueWaitMs: 50,
@@ -1122,24 +1128,44 @@ const agent = () => ({
       } else if (scenario === "m_resumed") {
         emitC({
           phase: "completed", method: "native_checkpoint", elapsedMs: 1400, adopted: true,
+          outcome: "adopted", resultKind: "native_checkpoint",
           commitStatus: "committed", failureClass: "none",
           auxProvider: "openai-api", auxModel: "gpt-6-luna",
           tokensBefore: 26400, tokensAfter: 18100, effectiveThreshold: 23120, contextLimit: 272000,
         }, 100, "✓ Context compaction complete");
+        // Deliberately omit every P4/build11 field on the resumed frame: the client must keep them.
         emitC({ phase: "resumed", method: "native_checkpoint", elapsedMs: 1500, adopted: false }, 450,
           "▶ Resumed after compaction");
       } else if (scenario === "m_cancelled") {
         emitC({
           phase: "cancelled", method: "local_summary", retained: "turn", retryable: false, elapsedMs: 1800,
+          outcome: "cancelled", resultKind: "none",
           commitStatus: "aborted", failureClass: "commit_fence_cancelled",
         }, 100, "✗ Compaction cancelled");
       } else if (scenario === "m_failed") {
         emitC({
           phase: "failed", method: "native_checkpoint", retained: "new_input", retryable: true, elapsedMs: 1500,
+          outcome: "failed", resultKind: "none",
           commitStatus: "failed", failureClass: "timeout",
+          fallbackExplanation: "Context compaction did not finish before its timeout.",
           auxProvider: "openai-api", auxModel: "gpt-6-luna",
           tokensBefore: 22100, effectiveThreshold: 23120, contextLimit: 272000,
         }, 100, "✗ Compaction failed");
+      } else if (scenario === "m_wait_timeout") {
+        emitC({
+          phase: "cancelled", method: "native_checkpoint", fallbackReason: "wait_timeout",
+          retained: "new_input", retryable: true, elapsedMs: 120000,
+          outcome: "cancelled", resultKind: "none",
+          fallbackExplanation: "The running compaction did not finish in time. Your new message was saved and can be retried manually later.",
+        }, 100, "✗ Compression wait timed out");
+      } else if (scenario === "m_stale") {
+        emitC({
+          phase: "cancelled", method: "prepared_summary", fallbackReason: "stale",
+          retained: "new_input", retryable: true, elapsedMs: 900,
+          outcome: "cancelled", resultKind: "stale",
+          commitStatus: "aborted", failureClass: "snapshot_stale",
+          fallbackExplanation: "The prepared compaction result was stale and was not adopted.",
+        }, 100, "✗ Prepared compaction result stale");
       } else if (scenario === "invalid") {
         // Malformed object → the server must NOT emit structured detail; old text path applies.
         setTimeout(() => {

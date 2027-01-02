@@ -2868,6 +2868,10 @@ function StatusNoteRow({ n }: {
       data-method={c?.method}
       data-adopted={c ? (c.adopted ? "true" : "false") : undefined}
       data-fallback-reason={c?.fallbackReason ?? undefined}
+      data-fallback-explanation={c?.fallbackExplanation ?? undefined}
+      data-turn-id={c?.turnId ?? undefined}
+      data-outcome={c?.outcome ?? undefined}
+      data-result-kind={c?.resultKind ?? undefined}
       data-reason-code={c ? compactionReasonCode(c) : undefined}
       data-commit-status={c?.commitStatus ?? undefined}
       data-failure-class={c?.failureClass ?? undefined}

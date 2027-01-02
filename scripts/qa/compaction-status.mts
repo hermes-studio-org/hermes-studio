@@ -35,6 +35,7 @@ const frame = (compaction: unknown, text = "🗜️ Compacting context", statusK
 const base = (over: Partial<CompactionStatus> = {}): CompactionStatus => ({
   id: "cmp-1", phase: "started", method: "native_inline", fallbackReason: null,
   elapsedMs: 0, adopted: false, retained: null, retryable: null,
+  turnId: null, outcome: null, resultKind: null, fallbackExplanation: null,
   commitStatus: null, failureClass: null, auxProvider: null, auxModel: null,
   tokensBefore: null, tokensAfter: null, effectiveThreshold: null, contextLimit: null,
   summaryGenerationMs: null, auxCallDurationMs: null, commitMs: null, queueWaitMs: null,
@@ -81,6 +82,20 @@ console.log("\n[1] server parser: strict contract, malformed → null (old path)
     const c = compactionOf(frame(base({ phase: "failed", retained: "new_input", retryable: true })) as never);
     return c?.retained === "new_input" && c?.retryable === true;
   })());
+  const boundary = compactionOf(frame(base({
+    turnId: "turn-1", outcome: "skipped", resultKind: "stale",
+    fallbackExplanation: "The prepared compaction result was stale and was not adopted.",
+  })) as never);
+  check("G6–G9 boundary fields: turnId/outcome/resultKind/fallbackExplanation parse and round-trip",
+    boundary?.turnId === "turn-1" && boundary.outcome === "skipped"
+    && boundary.resultKind === "stale" && boundary.fallbackExplanation?.startsWith("The prepared"),
+    JSON.stringify(boundary));
+  const badBoundary = compactionOf(frame({
+    ...base(), turnId: "  ", outcome: "bogus", resultKind: "magic", fallbackExplanation: 42,
+  }) as never);
+  check("malformed G6–G9 optional values degrade individually without dropping the row",
+    badBoundary != null && badBoundary.turnId === null && badBoundary.outcome === null
+    && badBoundary.resultKind === null && badBoundary.fallbackExplanation === null, JSON.stringify(badBoundary));
   check("adopted=true only survives on completed (sanitised elsewhere)",
     compactionOf(frame(base({ phase: "completed", adopted: true })) as never)?.adopted === true
     && compactionOf(frame(base({ phase: "started", adopted: true })) as never)?.adopted === false
@@ -454,6 +469,36 @@ console.log("\n[3] rendered copy: phase copy, labels, durations, no percentages,
     mergedP4?.tokensBefore === 12400 && mergedP4.tokensAfter === 9100 && mergedP4.commitStatus === "committed"
     && mergedP4.auxModel === "gpt-6-luna" && mergedP4.commitMs === 120 && mergedP4.adopted === true,
     JSON.stringify(mergedP4));
+  const mergedBoundary = mergeCompactionStatus(
+    base({ phase: "completed", adopted: true, turnId: "turn-9", outcome: "adopted", resultKind: "native_checkpoint" }),
+    base({ phase: "resumed", adopted: false }),
+  );
+  check("merge carries G6–G9 boundary fields onto a later frame that omits them",
+    mergedBoundary?.turnId === "turn-9" && mergedBoundary.outcome === "adopted" && mergedBoundary.resultKind === "native_checkpoint",
+    JSON.stringify(mergedBoundary));
+  check("G8 wait_timeout copy says the message was saved and can be retried later (never a raw code)",
+    (() => {
+      const line = compactionStatusLine(base({
+        phase: "cancelled", method: "native_checkpoint", fallbackReason: "wait_timeout",
+        retained: "new_input", retryable: true, elapsedMs: 120000,
+      }));
+      return line.includes("新消息已保存") && line.includes("可稍后手动重试") && !line.includes("wait_timeout")
+        && !line.includes("不可重试");
+    })());
+  check("G7 source metadata renders adopted source and stale/expired results in Chinese",
+    (() => {
+      const adoptedMeta = compactionMetaLine(base({
+        phase: "completed", adopted: true, outcome: "adopted", resultKind: "native_checkpoint",
+        commitStatus: "committed", tokensBefore: 26400, tokensAfter: 18100,
+      })) ?? "";
+      const staleMeta = compactionMetaLine(base({
+        phase: "cancelled", outcome: "cancelled", resultKind: "stale",
+        commitStatus: "aborted", failureClass: "snapshot_stale",
+      })) ?? "";
+      return adoptedMeta.startsWith("来源：原生检查点") && !adoptedMeta.includes("native_checkpoint")
+        && staleMeta.includes("来源：过期结果") && staleMeta.includes("结局：已取消")
+        && !staleMeta.includes("stale");
+    })());
   check("merge lets a later non-null attempt value update the earlier one",
     mergeCompactionStatus(
       base({ phase: "completed", adopted: true, ...p4 }),
@@ -586,9 +631,10 @@ try {
     && firstCmp.sessionId === sid && firstCmp.compaction.phase === "started"
     && firstCmp.compaction.method === "native_inline", JSON.stringify(firstCmp?.compaction ?? null));
   const keys = ["id", "phase", "method", "fallbackReason", "elapsedMs", "adopted", "retained", "retryable",
+    "turnId", "outcome", "resultKind", "fallbackExplanation",
     "commitStatus", "failureClass", "auxProvider", "auxModel", "tokensBefore", "tokensAfter",
     "effectiveThreshold", "contextLimit", "summaryGenerationMs", "auxCallDurationMs", "commitMs", "queueWaitMs"];
-  check("contract fields are all present on the wire (8 base + 12 P4)", Boolean(firstCmp) && keys.every((k) => k in firstCmp.compaction)
+  check("contract fields are all present on the wire (8 base + 12 P4 + 4 G6–G9)", Boolean(firstCmp) && keys.every((k) => k in firstCmp.compaction)
     && Object.keys(firstCmp.compaction).length === keys.length, JSON.stringify(Object.keys(firstCmp?.compaction ?? {})));
   const inlineId = firstCmp?.compaction?.id;
   await waitFor(a.frames, (f) => f.t === "status" && f.compaction?.id === inlineId && f.compaction.phase === "completed");

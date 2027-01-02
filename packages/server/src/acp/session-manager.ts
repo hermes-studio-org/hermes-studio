@@ -60,7 +60,9 @@ import type {
   BackendId,
   CompactionCommitStatus,
   CompactionMethod,
+  CompactionOutcome,
   CompactionPhase,
+  CompactionResultKind,
   CompactionRetained,
   CompactionStatus,
   CompactionStatusEntry,
@@ -88,7 +90,8 @@ import type {
 } from "../../../shared/src/index.js";
 export type { TurnOutcome } from "../../../shared/src/index.js";
 import {
-  COMPACTION_COMMIT_STATUSES, estimateStreamTokens, mergeCompactionStatus, GOAL_CONTROL_ACTIONS,
+  COMPACTION_COMMIT_STATUSES, COMPACTION_OUTCOMES, COMPACTION_RESULT_KINDS,
+  estimateStreamTokens, mergeCompactionStatus, GOAL_CONTROL_ACTIONS,
 } from "../../../shared/src/index.js";
 import { wireSessions } from "../session-wire.js";
 import { acceptsToolWrite, acceptsWriteFrom, clampExplanation, clampTitle, demoteInProgress, foldPlanUpdate, hasUnfinished, normalizeItems, v2PlanEnabled } from "../plan/plan.js";
@@ -7565,6 +7568,16 @@ export function compactionOf(u: Record<string, unknown>): CompactionStatus | nul
   const commitStatus: CompactionCommitStatus | null = typeof rawCommit === "string"
     && (COMPACTION_COMMIT_STATUSES as readonly string[]).includes(rawCommit)
     ? (rawCommit as CompactionCommitStatus) : null;
+  // build11 G6–G9 boundary fields: stable identifiers/enums only; optional for older producers,
+  // a malformed value degrades to null without dropping the whole structured row.
+  const rawOutcome = r.outcome;
+  const outcome: CompactionOutcome | null = typeof rawOutcome === "string"
+    && (COMPACTION_OUTCOMES as readonly string[]).includes(rawOutcome)
+    ? (rawOutcome as CompactionOutcome) : null;
+  const rawResultKind = r.resultKind;
+  const resultKind: CompactionResultKind | null = typeof rawResultKind === "string"
+    && (COMPACTION_RESULT_KINDS as readonly string[]).includes(rawResultKind)
+    ? (rawResultKind as CompactionResultKind) : null;
   return {
     id,
     phase,
@@ -7574,6 +7587,10 @@ export function compactionOf(u: Record<string, unknown>): CompactionStatus | nul
     adopted: phase === "completed" && r.adopted === true,
     retained,
     retryable,
+    turnId: text("turnId", 128),
+    outcome,
+    resultKind,
+    fallbackExplanation: text("fallbackExplanation", 512),
     commitStatus,
     failureClass: text("failureClass", 64),
     auxProvider: text("auxProvider", 64),

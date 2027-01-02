@@ -113,33 +113,47 @@ const STATES = [
   {
     key: "adopted", row: "completed_adopted", scenario: "m_adopted", phase: "completed", method: "native_inline",
     adopted: "true", palette: "adopted", text: [/完成并已采纳/, /总耗时/],
-    meta: [/已提交/, /上下文 12,400 → 9,100/, /阈值 23,120/, /窗口 272,000/, /摘要 1.2 秒/, /排队 300 毫秒/],
-    attrs: { commitStatus: "committed", reasonCode: "committed", tokensBefore: "12400", tokensAfter: "9100" },
+    meta: [/来源：原生内联/, /已提交/, /上下文 12,400 → 9,100/, /阈值 23,120/, /窗口 272,000/, /摘要 1.2 秒/, /排队 300 毫秒/],
+    attrs: { outcome: "adopted", resultKind: "native_inline", commitStatus: "committed", reasonCode: "committed", tokensBefore: "12400", tokensAfter: "9100" },
   },
   {
     key: "unadopted", row: "completed_unadopted", scenario: "m_unadopted", phase: "completed", method: "local_summary",
     adopted: "false", palette: "unadopted", text: [/未被采纳/, /上下文未变化/], forbidText: [/已采纳/, /成功/],
     meta: [/已跳过/, /压缩没有进展/, /4,200 → 4,200/],
-    attrs: { commitStatus: "skipped", reasonCode: "no_progress", tokensBefore: "4200", tokensAfter: "4200" },
+    attrs: { outcome: "skipped", commitStatus: "skipped", reasonCode: "no_progress", tokensBefore: "4200", tokensAfter: "4200" },
   },
   {
     key: "resumed", row: "resumed", scenario: "m_resumed", phase: "resumed", method: "native_checkpoint",
     adopted: "true", palette: "resumed", text: [/恢复执行/, /已采纳/],
-    meta: [/已提交/, /上下文 26,400 → 18,100/],
-    attrs: { commitStatus: "committed", tokensBefore: "26400", tokensAfter: "18100" },
+    meta: [/来源：原生检查点/, /已提交/, /上下文 26,400 → 18,100/],
+    attrs: { outcome: "adopted", resultKind: "native_checkpoint", commitStatus: "committed", tokensBefore: "26400", tokensAfter: "18100" },
   },
   {
     key: "failed", row: "cancelled_failed", scenario: "m_failed", phase: "failed", method: "native_checkpoint",
     adopted: "false", palette: "failed", text: [/压缩失败/, /任务已停止/, /新输入已保留/, /需要你重试/],
-    meta: [/提交失败/, /压缩超时/],
-    attrs: { commitStatus: "failed", failureClass: "timeout", reasonCode: "timeout" },
+    meta: [/结局：已失败/, /提交失败/, /压缩超时/],
+    attrs: { commitStatus: "failed", failureClass: "timeout", reasonCode: "timeout", outcome: "failed", resultKind: "none" },
   },
   {
     key: "cancelled", row: "cancelled_failed", scenario: "m_cancelled", phase: "cancelled", method: "local_summary",
     adopted: "false", palette: "failed", text: [/压缩已取消/, /任务已停止/, /当前回合已保留/, /不可重试/],
     forbidText: [/失败/, /完成/, /请.*重试|手动重试|请重新发送/],
-    meta: [/已中止/, /提交被取消/],
-    attrs: { commitStatus: "aborted", failureClass: "commit_fence_cancelled" },
+    meta: [/结局：已取消/, /已中止/, /提交被取消/],
+    attrs: { commitStatus: "aborted", failureClass: "commit_fence_cancelled", outcome: "cancelled", resultKind: "none" },
+  },
+  {
+    key: "wait_timeout", row: "cancelled_failed", scenario: "m_wait_timeout", phase: "cancelled", method: "native_checkpoint",
+    adopted: "false", palette: "failed", text: [/等待压缩超时/, /新消息已保存/, /可稍后手动重试/],
+    forbidText: [/不可重试/, /wait_timeout/, /Compression wait/],
+    meta: [/结局：已取消/],
+    attrs: { fallbackReason: "wait_timeout", outcome: "cancelled", resultKind: "none" },
+  },
+  {
+    key: "stale", row: "cancelled_failed", scenario: "m_stale", phase: "cancelled", method: "prepared_summary",
+    adopted: "false", palette: "failed", text: [/压缩已取消/, /新输入已保留/],
+    forbidText: [/\bstale\b/],
+    meta: [/来源：过期结果/, /结局：已取消/, /已中止/, /压缩结果已过期/],
+    attrs: { fallbackReason: "stale", outcome: "cancelled", resultKind: "stale", commitStatus: "aborted", failureClass: "snapshot_stale" },
   },
   {
     key: "legacy", row: "free_text", legacy: true, palette: "legacy",
@@ -200,6 +214,10 @@ const notes = () => ev(`JSON.stringify([...document.querySelectorAll('.stream-in
     phase: e.dataset.phase || null,
     method: e.dataset.method || null,
     adopted: e.dataset.adopted || null,
+    turnId: e.dataset.turnId || null,
+    outcome: e.dataset.outcome || null,
+    resultKind: e.dataset.resultKind || null,
+    fallbackExplanation: e.dataset.fallbackExplanation || null,
     reasonCode: e.dataset.reasonCode || null,
     fallbackReason: e.dataset.fallbackReason || null,
     commitStatus: e.dataset.commitStatus || null,
@@ -329,6 +347,7 @@ for (const entry of ENTRIES) {
         if (current.phase !== state.phase) fail.push(`phase=${current.phase} wanted ${state.phase}`);
         if (current.method !== state.method) fail.push(`method=${current.method} wanted ${state.method}`);
         if (current.adopted !== state.adopted) fail.push(`adopted=${current.adopted} wanted ${state.adopted}`);
+        if (!current.turnId || !current.turnId.startsWith(`turn-${entry.key}-`)) fail.push(`turnId=${current.turnId} (G6 turn binding missing)`);
         if (state.fallbackReason && current.fallbackReason !== state.fallbackReason) fail.push(`fallbackReason=${current.fallbackReason}`);
         for (const [k, v] of Object.entries(state.attrs ?? {})) {
           if (current[k] !== v) fail.push(`${k}=${current[k]} wanted ${v}`);

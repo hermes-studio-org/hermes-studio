@@ -1538,6 +1538,20 @@ export type CompactionRetained = "new_input" | "turn" | "tool_results";
 /** Closed commit-status enum carried by the P4 attempt ledger (issue #192). */
 export type CompactionCommitStatus = "committed" | "aborted" | "failed" | "blocked" | "skipped" | "unknown" | "other";
 
+/** Closed attempt outcome (build11 G7): what happened to this attempt, distinct from phase timeline. */
+export type CompactionOutcome = "pending" | "adopted" | "failed" | "skipped" | "aborted" | "cancelled";
+
+/** Closed result classification (build11 G7): what result was adopted or seen (incl. stale/expired). */
+export type CompactionResultKind = "native_inline" | "native_checkpoint" | "local_summary" | "prepared_summary" | "stale" | "none";
+
+export const COMPACTION_OUTCOMES: readonly CompactionOutcome[] = [
+  "pending", "adopted", "failed", "skipped", "aborted", "cancelled",
+];
+
+export const COMPACTION_RESULT_KINDS: readonly CompactionResultKind[] = [
+  "native_inline", "native_checkpoint", "local_summary", "prepared_summary", "stale", "none",
+];
+
 /** Every attempt-ledger field added by issue #192 P4; null when an older producer omits it. */
 export const COMPACTION_ATTEMPT_FIELDS = [
   "commitStatus", "failureClass", "auxProvider", "auxModel",
@@ -1545,11 +1559,21 @@ export const COMPACTION_ATTEMPT_FIELDS = [
   "summaryGenerationMs", "auxCallDurationMs", "commitMs", "queueWaitMs",
 ] as const;
 
+/** Boundary-state fields added by build11 G6–G9; null when an older producer omits them. */
+export const COMPACTION_BOUNDARY_FIELDS = [
+  "turnId", "outcome", "resultKind", "fallbackExplanation",
+] as const;
+
+/** Every optional ledger/boundary field that a later frame merges forward instead of erasing. */
+export const COMPACTION_STATUS_EXTRA_FIELDS = [
+  ...COMPACTION_ATTEMPT_FIELDS, ...COMPACTION_BOUNDARY_FIELDS,
+] as const;
+
 export const COMPACTION_COMMIT_STATUSES: readonly CompactionCommitStatus[] = [
   "committed", "aborted", "failed", "blocked", "skipped", "unknown", "other",
 ];
 
-/** The exact contract of `_meta.hermes.compaction` (issue #179 + P4 #192). No percentages, ever. */
+/** The exact contract of `_meta.hermes.compaction` (issue #179 + P4 #192 + G6–G9 build11). No percentages, ever. */
 export interface CompactionStatus {
   /** same run across every phase of one compaction */
   id: string;
@@ -1563,6 +1587,14 @@ export interface CompactionStatus {
   retained: CompactionRetained | null;
   /** whether the operator needs to retry (failed / cancelled); null when unknown */
   retryable: boolean | null;
+  /** G6: the turn this compaction belongs to; prevents cross-turn status reuse */
+  turnId?: string | null;
+  /** G7: closed outcome (pending/adopted/failed/skipped/aborted/cancelled) */
+  outcome?: CompactionOutcome | null;
+  /** G7: closed adopted/result classification, including stale/expired results */
+  resultKind?: CompactionResultKind | null;
+  /** G9: fixed, content-free English explanation for fallbackReason; hosts may localize */
+  fallbackExplanation?: string | null;
   /** P4 attempt ledger — stable enums / identifiers / non-negative ints only, never content */
   commitStatus: CompactionCommitStatus | null;
   failureClass: string | null;
@@ -1634,13 +1666,21 @@ export function mergeCompactionStatus(
   prev: CompactionStatus | null | undefined,
   next: CompactionStatus,
 ): CompactionStatus | null {
-  const carryAttemptFields = (): Pick<CompactionStatus, typeof COMPACTION_ATTEMPT_FIELDS[number]> => {
+  const carryAttemptFields = (): Pick<CompactionStatus, typeof COMPACTION_STATUS_EXTRA_FIELDS[number]> => {
     const out = {} as Record<string, unknown>;
-    for (const key of COMPACTION_ATTEMPT_FIELDS) {
+    for (const key of COMPACTION_STATUS_EXTRA_FIELDS) {
       const nv = next[key];
-      out[key] = nv === undefined || nv === null ? (prev?.[key] ?? null) : nv;
+      let carried: unknown = nv === undefined || nv === null ? (prev?.[key] ?? null) : nv;
+      // G7: a later resumed/waiting frame may legitimately carry the producer's "pending/none"
+      // defaults. Never let those erase an already-known outcome/result (e.g. adopted native
+      // checkpoint); a concrete later value (failed/cancelled/stale) still wins.
+      if (key === "outcome" && (nv === undefined || nv === null || nv === "pending")
+        && prev?.outcome && prev.outcome !== "pending") carried = prev.outcome;
+      if (key === "resultKind" && (nv === undefined || nv === null || nv === "none")
+        && prev?.resultKind && prev.resultKind !== "none") carried = prev.resultKind;
+      out[key] = carried;
     }
-    return out as Pick<CompactionStatus, typeof COMPACTION_ATTEMPT_FIELDS[number]>;
+    return out as Pick<CompactionStatus, typeof COMPACTION_STATUS_EXTRA_FIELDS[number]>;
   };
   // The server normalizes live wire frames to `adopted=true` only on `completed`, but a snapshot
   // re-sends its already-merged entry, so a `resumed` row may legitimately arrive adopted=true.

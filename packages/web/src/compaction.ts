@@ -38,6 +38,7 @@ export const COMPACTION_FALLBACK_REASON_LABEL: Record<string, string> = {
   empty_checkpoint: "原生压缩未返回检查点",
   too_large: "请求超出模型窗口",
   unknown_reserve: "无法确定输出预留",
+  unknown_window: "无法确定模型上下文窗口",
   route_changed: "模型或路由已切换",
   stale: "压缩结果已过期",
   error: "原生压缩失败",
@@ -103,6 +104,33 @@ const COMMIT_STATUS_LABEL: Record<CompactionCommitStatus, string> = {
   unknown: "提交状态未说明",
   other: "其他结局",
 };
+
+const OUTCOME_LABEL: Record<NonNullable<CompactionStatus["outcome"]>, string> = {
+  pending: "进行中",
+  adopted: "已采纳",
+  failed: "已失败",
+  skipped: "已跳过",
+  aborted: "已中止",
+  cancelled: "已取消",
+};
+
+const RESULT_KIND_LABEL: Record<NonNullable<CompactionStatus["resultKind"]>, string> = {
+  native_inline: "原生内联",
+  native_checkpoint: "原生检查点",
+  local_summary: "本地摘要",
+  prepared_summary: "后台准备摘要",
+  stale: "过期结果",
+  none: "无",
+};
+
+/** G7: what this attempt actually adopted / yielded (distinguishes stale prepared results). */
+export function compactionResultKindLabel(kind: CompactionStatus["resultKind"]): string {
+  return kind ? (RESULT_KIND_LABEL[kind] ?? "未说明") : "";
+}
+
+export function compactionOutcomeLabel(outcome: CompactionStatus["outcome"]): string {
+  return outcome ? (OUTCOME_LABEL[outcome] ?? "未说明") : "";
+}
 
 export function compactionCommitStatusLabel(status: CompactionCommitStatus | null | undefined): string {
   return status ? (COMMIT_STATUS_LABEL[status] ?? "提交状态未说明") : "";
@@ -174,7 +202,16 @@ export function aggregateCompactionReasons(statuses: Array<Pick<CompactionStatus
  */
 export function compactionMetaLine(c: CompactionStatus): string | null {
   const parts: string[] = [];
+  const source = c.resultKind && c.resultKind !== "none" ? compactionResultKindLabel(c.resultKind) : "";
+  if (source) parts.push(`来源：${source}`);
   const commit = compactionCommitStatusLabel(c.commitStatus);
+  const outcome = c.outcome;
+  if (outcome && outcome !== "pending" && outcome !== "adopted") {
+    const outcomeLabel = compactionOutcomeLabel(outcome);
+    // Do not repeat the same word twice (outcome=aborted + commitStatus=aborted); outcome still
+    // adds information when it differs (e.g. stale prepared result: 已取消 vs 已中止).
+    if (outcomeLabel && outcomeLabel !== commit) parts.push(`结局：${outcomeLabel}`);
+  }
   const failure = compactionFailureClassLabel(c.failureClass);
   if (commit) parts.push(failure ? `${commit} · 原因：${failure}` : commit);
   else if (failure) parts.push(`原因：${failure}`);
@@ -227,8 +264,14 @@ export function compactionStatusLine(c: CompactionStatus, elapsedNowMs?: number)
         ? `已恢复执行（${label} 已采纳）`
         : `已恢复执行（${label}）`;
     case "failed":
+      if (c.fallbackReason === "wait_timeout") {
+        return `等待压缩超时，新消息已保存（${label}）· 可稍后手动重试`;
+      }
       return `压缩失败，任务已停止（${label}）· ${RETAINED[c.retained ?? "unknown"]} · ${retryText(c.retryable, "failed")}`;
     case "cancelled":
+      if (c.fallbackReason === "wait_timeout") {
+        return `等待压缩超时，新消息已保存（${label}）· 可稍后手动重试`;
+      }
       return `压缩已取消，任务已停止（${label}）· ${RETAINED[c.retained ?? "unknown"]} · ${retryText(c.retryable, "cancelled")}`;
     default:
       return label;
