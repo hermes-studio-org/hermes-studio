@@ -256,6 +256,12 @@ export interface SessionInfo {
 export interface AvailableCommandView {
   name: string;
   description?: string;
+  /** Hermes marks installed skills in `_meta.hermes.kind`; absent means a transport command. */
+  kind?: "command" | "skill";
+  /** Skill provenance from the agent catalog (`local` / `bundled` / `hub`). */
+  origin?: string;
+  /** Observed skill activity, used only to order the picker when no query is typed. */
+  usage?: number;
 }
 
 /** 会话之间的关系种类（会话拓扑面板，2026-11-03）。
