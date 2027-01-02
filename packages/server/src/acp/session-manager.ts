@@ -6126,10 +6126,24 @@ export class SessionManager {
         return;
       }
       case "available_commands_update": {
-        const c = u as { availableCommands?: { name: string; description?: string }[] };
-        live.info.commands = (c.availableCommands ?? []).map((x) => ({
-          name: x.name, description: x.description,
-        }));
+        type RawAvailableCommand = {
+          name?: unknown; description?: unknown;
+          _meta?: { hermes?: { kind?: unknown; origin?: unknown; usage?: unknown } } | null;
+          meta?: { hermes?: { kind?: unknown; origin?: unknown; usage?: unknown } } | null;
+        };
+        const c = u as { availableCommands?: RawAvailableCommand[] };
+        live.info.commands = (c.availableCommands ?? []).map((x) => {
+          const hermes = x._meta?.hermes ?? x.meta?.hermes;
+          const command: SessionInfo["commands"][number] = {
+            name: String(x.name), description: x.description === undefined ? undefined : String(x.description),
+          };
+          if (hermes?.kind === "skill") {
+            command.kind = "skill";
+            if (typeof hermes.origin === "string") command.origin = hermes.origin;
+            if (typeof hermes.usage === "number" && Number.isFinite(hermes.usage)) command.usage = hermes.usage;
+          }
+          return command;
+        });
         this.#updateSession(live);
         return;
       }
@@ -7646,8 +7660,21 @@ function readModels(res: unknown): SessionInfo["models"] {
 function normCommands(raw: unknown): SessionInfo["commands"] {
   if (!Array.isArray(raw)) return [];
   return raw
-    .map((c) => (typeof c === "string" ? { name: c } : (c as { name?: unknown })))
-    .filter((c): c is { name: string; description?: string } => Boolean(c && typeof c.name === "string"));
+    .map((c) => (typeof c === "string" ? { name: c } : (c as {
+      name?: unknown; description?: unknown; kind?: unknown; origin?: unknown; usage?: unknown;
+    })))
+    .filter((c): c is { name: string; description?: string; kind?: unknown; origin?: unknown; usage?: unknown } =>
+      Boolean(c && typeof c.name === "string"))
+    .map((c) => {
+      const out: SessionInfo["commands"][number] = { name: c.name };
+      if (typeof c.description === "string") out.description = c.description;
+      if (c.kind === "skill") {
+        out.kind = "skill";
+        if (typeof c.origin === "string") out.origin = c.origin;
+        if (typeof c.usage === "number" && Number.isFinite(c.usage)) out.usage = c.usage;
+      }
+      return out;
+    });
 }
 
 /** ACP options arrive with `_meta`; the view exposes it as `meta` and keeps `category`.

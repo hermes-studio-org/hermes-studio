@@ -94,6 +94,8 @@
     "composer-input": "node scripts/qa/composer-input-sweep.mjs",
     "composer-busy": "tsx scripts/qa/composer-busy.mts",
     "composer-busy-dom": "node scripts/qa/composer-busy-dom.mjs",
+    "skill-slash-units": "tsx scripts/qa/skill-slash-units.mts",
+    "skill-slash": "node scripts/qa/skill-slash-sweep.mjs",
     "web-notify-sweep": "node scripts/qa/web-notify-sweep.mjs",
     "apk": "bash scripts/build-apk.sh",
     "transcript-fold": "tsx scripts/qa/transcript-fold.mts",

@@ -373,6 +373,12 @@ const agent = () => ({
           { name: "slow", description: "Stream slowly for reconnect drills" },
           // 0.55.0 忙时插话（Hermes steer）：真网关的 gateway_session_meta 里也有这一条
           { name: "steer", description: "Inject guidance into the currently running agent turn" },
+          // 0.78.0 输入框技能选择：Hermes ACP 用 `_meta.hermes.kind = "skill"` 标记目录里的技能；
+          // mock 给两条，让 `/` 分组、搜索、排序和 skill chip 的页面路径不依赖真实后端也能跑。
+          { name: "research", description: "Research a topic deeply and cite sources",
+            _meta: { hermes: { kind: "skill", origin: "local", usage: 7 } } },
+          { name: "review", description: "Review the current change for defects",
+            _meta: { hermes: { kind: "skill", origin: "bundled", usage: 2 } } },
         ],
       }).catch(() => {});
     }, 30);

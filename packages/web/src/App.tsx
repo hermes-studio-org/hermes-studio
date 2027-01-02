@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { memo, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { useDismiss, useEscape, usePopoverFit } from "./useDismiss";
 import { UsageToolsPanel } from "./UsageToolsPanel";
@@ -23,6 +23,7 @@ import { durationWords, turnLineLabel, turnLinePhase, turnPulseState } from "./t
 import { compactionStatusLine } from "./compaction";
 import { backendChoices, markOf } from "./agents";
 import { slashPaletteMatches, slashQueryOf, slashSubcommandMatches } from "./slashPalette";
+import { composeSkillPrompt, skillCommands, skillOriginLabel, skillPaletteMatches, splitLeadingSkills, type SkillCommand } from "./composerSkills";
 import { CallMode } from "./CallMode";
 import { LiveCall } from "./LiveCall";
 import { loadServerTheme } from "./theme";
@@ -2910,12 +2911,14 @@ function StatusNoteRow({ n }: {
  *
  *  `App` passes this function down to `CallMode` as a prop instead of `CallMode` importing it, so
  *  the two modules do not import each other. */
-function TranscriptRows({ msgs, sid, backend, busy, base, notes = [], speaking = false, groupByTurn = false }: {
+function TranscriptRows({ msgs, sid, backend, busy, base, notes = [], speaking = false, groupByTurn = false, skillNames }: {
   msgs: MsgView[]; sid: string; backend: string; busy: boolean; base: string; notes?: StatusNote[];
   /** 通话里已经开口了：思考块照常留着，但不再标成“还在写”的思考中。 */
   speaking?: boolean;
   /** 实时通话视图：按轮次把字幕归组（#148）。普通会话的 transcript 不分组、行序与行为不变。 */
   groupByTurn?: boolean;
+  /** Installed skill names: leading `/skill` tokens in operator bubbles render as chips. */
+  skillNames?: ReadonlySet<string>;
 }): JSX.Element {
   const ordered = orderTranscriptMessages(msgs);
   // 实时通话：🎙 原话紧跟着委托行时合成一张卡片（同一次说话，不画两份，见 liveTranscript.ts）。
@@ -2976,7 +2979,7 @@ function TranscriptRows({ msgs, sid, backend, busy, base, notes = [], speaking =
         turn,
       );
     } else {
-      emit(<Bubble key={row.m.key} m={row.m} sid={sid} backend={backend} busy={busy} last={row.tail} live={row.live} base={base} />, turn);
+      emit(<Bubble key={row.m.key} m={row.m} sid={sid} backend={backend} busy={busy} last={row.tail} live={row.live} base={base} skillNames={skillNames} />, turn);
       // 不折叠的单条工具消息（夹在气泡之间、够不上一段）也把它的文件变更挂在自己下面。
       if (row.m.kind === "tool") emit(<FileChangesPanel key={`fc-${row.m.key}`} msgs={[row.m]} sid={sid} />, turn);
     }
@@ -3294,7 +3297,7 @@ function Stream({ v }: { v: SessionView }): JSX.Element {
           ) : pagedOnce && v.msgs.length ? (
             <div className="load-earlier"><span className="load-earlier-end">已到开头</span></div>
           ) : null}
-          <TranscriptRows msgs={v.msgs} notes={v.notes} sid={v.info.id} backend={v.info.backend} busy={busyNow(v)} base={v.info.workspace || v.info.cwd} />
+          <TranscriptRows msgs={v.msgs} notes={v.notes} sid={v.info.id} backend={v.info.backend} busy={busyNow(v)} base={v.info.workspace || v.info.cwd} skillNames={new Set(skillCommands(v.info.commands ?? []).map((s) => s.name))} />
           <TurnLine busy={busyNow(v)} since={v.busySince} tps={v.tps ?? null} lastAgentTextAt={v.lastAgentTextAt ?? null} />
           {/* A request belongs NEXT TO the turn that is waiting on it — at the tail, where the
               eye already is. Rendering it above the whole transcript (the old place) put it
@@ -3683,7 +3686,7 @@ function DelegationCard({ m, busy }: { m: Extract<MsgView, { kind: "user" }>; bu
   );
 }
 
-function Bubble({ m, sid, backend, last, busy, live, base }: { m: MsgView; sid: string; backend: string; last: boolean; busy: boolean; live?: boolean; base?: string }): JSX.Element | null {
+function Bubble({ m, sid, backend, last, busy, live, base, skillNames }: { m: MsgView; sid: string; backend: string; last: boolean; busy: boolean; live?: boolean; base?: string; skillNames?: ReadonlySet<string> }): JSX.Element | null {
   const streaming = Boolean(busy && last);
   switch (m.kind) {
     case "user":
@@ -3723,7 +3726,26 @@ function Bubble({ m, sid, backend, last, busy, live, base }: { m: MsgView; sid: 
                 ))}
               </div>
             ) : null}
-            <NoticeBlock text={m.text} base={base} />
+            {(() => {
+              const lead = !m.from && skillNames?.size
+                ? splitLeadingSkills(m.text, skillNames)
+                : { skills: [], rest: m.text };
+              return (
+                <>
+                  {lead.skills.length ? (
+                    <div className="bubble-skills" aria-label="skills used for this message">
+                      {lead.skills.map((name, i) => (
+                        <span className="skill-chip" key={`${name}-${i}`} title={`skill /${name}`}>
+                          <IconStar size={11} />
+                          /{name}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+                  {lead.rest ? <NoticeBlock text={lead.rest} base={base} /> : null}
+                </>
+              );
+            })()}
             <div className="bubble-actions">
               {m.at ? <span className="msg-at" title={stamp(m.at)}>{messageTime(m.at)}</span> : null}
               <CopyButton text={m.text} what="这条消息" />
@@ -6201,6 +6223,12 @@ function Composer({ v, call, onCloseCall, onBtw }: {
   // advertise the desktop shortcut while the layout had already switched to the drawer.
   const busyHint = window.innerWidth <= 720 ? "message… (Enter queues)" : `message… (${modKey}Enter steers · Enter queues)`;
   const [pick, setPick] = useState(0); // highlighted row in the slash palette
+  /** Skills chosen for the next message. They are sent as leading `/skill` tokens; the box keeps
+   *  only the task text so the chips stay readable and removable. */
+  const [selectedSkills, setSelectedSkills] = useState<string[]>([]);
+  /** The toolbar's Skills button opens the same picker with its own search (the box text is the
+   *  task, not the query). Null = closed; slash-typed `/` uses the composer text instead. */
+  const [skillPicker, setSkillPicker] = useState<{ query: string } | null>(null);
   // @ 跨工作空间转交：两段式选择器的**打开态**（纯 UI；排序与过滤的规则在 mention.ts 里）。
   // `start` 是那个 `@` 在文本里的下标 —— 取消时要把这个字符删掉，恢复成操作员打字前的样子。
   const [mention, setMention] = useState<{ stage: "workspace" | "target"; start: number; query: string; workspace: string } | null>(null);
@@ -6405,16 +6433,18 @@ function Composer({ v, call, onCloseCall, onBtw }: {
    *  · 失败时把整句话（含胶囊与目标）还回输入框 —— 让人补一句或重按一次，而不是重打一遍。
    */
   const bridgeSend = async (choice: MentionChoice): Promise<void> => {
-    const body = stripToken(text, token);
+    const raw = stripToken(text, token);
+    const body = composeSkillPrompt(selectedSkills, raw ?? "");
     if (!body || bridgeInflight.current) return;
     bridgeInflight.current = true;
-    const snapshot = { text, token, target: mTarget };
+    const snapshot = { text, token, target: mTarget, skills: selectedSkills };
     const where = `${choice.hint} › ${choice.label}`;
     hushSpeech();
     setBridgeErr("");
     setBridgeNote(null);
     setBridgeBusy(where);      // ← 这一行必须在 await 之前：它是"已出发"的唯一证据
     setText("");               // 这句话已经离手，输入框立刻空出来
+    setSelectedSkills([]);
     dropToken();
     setDrafts([]);
     setAttachErr("");
@@ -6427,6 +6457,7 @@ function Composer({ v, call, onCloseCall, onBtw }: {
     } catch (e) {
       // 原话还回去，错误说清楚：这条路失败时最怕的是"话没了、也没送到"。
       setText(snapshot.text);
+      setSelectedSkills(snapshot.skills);
       setToken(snapshot.token);
       setMTarget(snapshot.target);
       setBridgeErr(`${String((e as Error)?.message ?? e)} —— 这句话已退回输入框`);
@@ -6455,14 +6486,17 @@ function Composer({ v, call, onCloseCall, onBtw }: {
   };
 
   const send = () => {
-    const t = text.trim();
-    maybeLearnFromAsr(t);
+    const body = text.trim();
+    const t = composeSkillPrompt(selectedSkills, body);
+    maybeLearnFromAsr(body);
     // `/btw` is a Studio-local side thread, never a main-turn prompt. Bare `/btw` opens the panel;
     // `/btw <question>` asks it immediately. The question is not sent through the agent's slash
     // path (the answer would have nowhere to land), and the main transcript stays untouched.
     const btw = /^\/btw(?:\s+([\s\S]*))?$/i.exec(t);
     if (btw) {
       setText("");
+      setSelectedSkills([]);
+      setSkillPicker(null);
       setDrafts([]);
       setAttachErr("");
       setPick(0);
@@ -6503,6 +6537,8 @@ function Composer({ v, call, onCloseCall, onBtw }: {
     if (v.info.cold) {
       cockpit.sendToCold(v.info.id, t, attachments);
       setText("");
+      setSelectedSkills([]);
+      setSkillPicker(null);
       setDrafts([]);
       setAttachErr("");
       setPick(0);
@@ -6517,6 +6553,8 @@ function Composer({ v, call, onCloseCall, onBtw }: {
       cockpit.sendPrompt(v.info.id, t, attachments);
     }
     setText("");
+    setSelectedSkills([]);
+    setSkillPicker(null);
     setDrafts([]);
     setAttachErr("");
     setPick(0);
@@ -6537,8 +6575,8 @@ function Composer({ v, call, onCloseCall, onBtw }: {
    *  a plain prompt. A COLD slot has nothing to steer — it goes through `sendToCold` like Enter does
    *  (one wake, deduped, and its drain is a plain prompt as well). */
   const sendNow = () => {
-    const t = text.trim();
-    maybeLearnFromAsr(t);
+    const t = composeSkillPrompt(selectedSkills, text.trim());
+    maybeLearnFromAsr(text.trim());
     if (!t && !drafts.length) return;
     hushSpeech();     // 插话 = 发起新回合，旧播报同样没有资格念下去 (#66)
     const attachments = attachmentsOf();
@@ -6548,6 +6586,8 @@ function Composer({ v, call, onCloseCall, onBtw }: {
       cockpit.sendNow(v.info.id, t, attachments);
     }
     setText("");
+    setSelectedSkills([]);
+    setSkillPicker(null);
     setDrafts([]);
     setAttachErr("");
     setPick(0);
@@ -6655,16 +6695,36 @@ function Composer({ v, call, onCloseCall, onBtw }: {
 
   // Slash palette (AionUi F-DISPLAY-10): the commands are the AGENT's own
   // (available_commands_update over ACP) — we never invent a command list here.
-  const slash = slashQueryOf(text);
-  const commandMatches = slash?.kind === "command" ? slashPaletteMatches(v.info.commands, slash.query) : [];
+  const skillOptions = skillCommands(v.info.commands ?? []);
+  const skillNames = new Set(skillOptions.map((s) => s.name));
+  const slash = skillPicker ? null : slashQueryOf(text);
+  const transportCommands = (v.info.commands ?? []).filter((c) => c.kind !== "skill");
+  const commandMatches = slash?.kind === "command" ? slashPaletteMatches(transportCommands, slash.query) : [];
+  const skillMatches = slash?.kind === "command" ? skillPaletteMatches(skillOptions, slash.query) : [];
+  const pickerSkillMatches = skillPicker ? skillPaletteMatches(skillOptions, skillPicker.query) : [];
   const subcommandMatches = slash?.kind === "subcommand" ? slashSubcommandMatches(slash.command, slash.query) : [];
   const slashQuery = slash?.kind === "command" ? slash.query : "";
+  const skillQuery = skillPicker?.query ?? "";
   const subcommandCommand = slash?.kind === "subcommand" ? slash.command : "";
-  const paletteRows = slash?.kind === "subcommand"
-    ? subcommandMatches.map((s) => ({ kind: "subcommand" as const, command: slash.command, name: s.name, args: s.args, description: s.description }))
-    : commandMatches.map((c) => ({ kind: "command" as const, name: c.name, description: c.description }));
-  const paletteOpen = slash !== null && v.info.status === "ready" && !paletteHidden
-    && (slash.kind === "command" || subcommandMatches.length > 0);
+  type PaletteRow =
+    | { kind: "command"; name: string; description?: string }
+    | { kind: "skill"; name: string; description?: string; origin?: string; usage?: number }
+    | { kind: "subcommand"; command: string; name: string; args?: string; description: string };
+  const paletteRows: PaletteRow[] = skillPicker
+    ? pickerSkillMatches.map((s) => ({
+      kind: "skill" as const, name: s.name, description: s.description, origin: s.origin, usage: s.usage,
+    }))
+    : slash?.kind === "subcommand"
+      ? subcommandMatches.map((s) => ({ kind: "subcommand" as const, command: slash.command, name: s.name, args: s.args, description: s.description }))
+      : [
+        ...commandMatches.map((c) => ({ kind: "command" as const, name: c.name, description: c.description })),
+        ...skillMatches.map((s) => ({
+          kind: "skill" as const, name: s.name, description: s.description, origin: s.origin, usage: s.usage,
+        })),
+      ];
+  const paletteOpen = v.info.status === "ready" && !paletteHidden
+    && (skillPicker !== null || (slash !== null && (slash.kind === "command" || subcommandMatches.length > 0)));
+  const skillPickerOpen = paletteOpen && skillPicker !== null;
 
   // ---- @ 跨工作空间转交 ------------------------------------------------------
   // 排序与过滤的规则全在 mention.ts（单测在那儿）；这里只做三件事：把列表算出来、接键盘、
@@ -6744,7 +6804,7 @@ function Composer({ v, call, onCloseCall, onBtw }: {
   const tokenLive = tokenIntact(text, token) && mTarget !== null;
 
   // every popover in here goes away when the pointer leaves it or Escape is pressed
-  useDismiss(paletteOpen, [composerRef], () => setPaletteHidden(true));
+  useDismiss(paletteOpen, [composerRef], () => { setPaletteHidden(true); setSkillPicker(null); });
   // 点别处 = 放弃这次 @（连同那个 @ 字符一起收回），与 Esc 同一个结局。
   useDismiss(mentionOpen, [composerRef], () => cancelMention());
   // the toolbar counts as "inside" (its triggers own their own lists); the settings
@@ -6752,16 +6812,12 @@ function Composer({ v, call, onCloseCall, onBtw }: {
   // session — dismisses whatever is open.
   useDismiss(settingsOpen || pop !== null, [popRef, barRef], () => { setPop(null); setSettingsOpen(false); });
   // switching sessions must not carry an open menu across
-  useEffect(() => { setPop(null); setSettingsOpen(false); setPaletteHidden(false); }, [v.info.id]);
+  useEffect(() => {
+    setPop(null); setSettingsOpen(false); setPaletteHidden(false);
+    setSelectedSkills([]); setSkillPicker(null);
+  }, [v.info.id]);
 
-  const accept = (name: string) => {
-    setText(`/${name} `);
-    setPick(0);
-    ta.current?.focus();
-  };
-  const acceptSubcommand = (command: string, name: string) => {
-    setText(`/${command} ${name} `);
-    setPick(0);
+  const focusComposer = (): void => {
     requestAnimationFrame(() => {
       const el = ta.current;
       if (!el) return;
@@ -6769,8 +6825,33 @@ function Composer({ v, call, onCloseCall, onBtw }: {
       el.setSelectionRange(el.value.length, el.value.length);
     });
   };
-  const acceptPaletteRow = (row: { kind: "command"; name: string } | { kind: "subcommand"; command: string; name: string }) => {
+  const accept = (name: string) => {
+    setSelectedSkills([]);
+    setSkillPicker(null);
+    setText(`/${name} `);
+    setPick(0);
+    focusComposer();
+  };
+  const acceptSubcommand = (command: string, name: string) => {
+    setSelectedSkills([]);
+    setSkillPicker(null);
+    setText(`/${command} ${name} `);
+    setPick(0);
+    focusComposer();
+  };
+  const acceptSkill = (name: string, fromSlash: boolean) => {
+    setSelectedSkills((cur) => (cur.includes(name) ? cur : [...cur, name]));
+    // A slash query is the selection token itself; the toolbar picker leaves the task text alone.
+    if (fromSlash) setText("");
+    setSkillPicker(null);
+    setPick(0);
+    setPaletteHidden(false);
+    focusComposer();
+  };
+  const removeSkill = (name: string) => setSelectedSkills((cur) => cur.filter((s) => s !== name));
+  const acceptPaletteRow = (row: PaletteRow) => {
     if (row.kind === "subcommand") acceptSubcommand(row.command, row.name);
+    else if (row.kind === "skill") acceptSkill(row.name, skillPicker === null);
     else accept(row.name);
   };
 
@@ -6860,7 +6941,7 @@ function Composer({ v, call, onCloseCall, onBtw }: {
     ? effortOptionsWithInherit(effortCfg.options, chatReasoningMeta?.inherited) : [];
   const effortName = chatEffortOptions.find((o) => String(o.value) === String(effortCfg?.currentValue ?? ""))?.name ?? "";
   const effort = effortCfg ? effortStyle(String(effortCfg.currentValue ?? ""), chatEffortOptions) : null;
-  const sendBtn = composerButtonState(v, Boolean(text.trim() || drafts.length));
+  const sendBtn = composerButtonState(v, Boolean(text.trim() || drafts.length || selectedSkills.length));
 
   return (
     <div
@@ -6893,37 +6974,76 @@ function Composer({ v, call, onCloseCall, onBtw }: {
       <Toast toast={modelToast} />
       <div className="composer-inner" ref={composerRef}>
         {paletteOpen && (
-          <div className="slash-palette" role="listbox" aria-label={subcommandCommand ? `${subcommandCommand} subcommands` : "slash commands"}>
+          <div className="slash-palette" role="listbox" aria-label={skillPicker ? "skills" : subcommandCommand ? `${subcommandCommand} subcommands` : "slash commands"}>
+            {skillPicker ? (
+              <input
+                className="slash-search"
+                autoFocus
+                value={skillPicker.query}
+                placeholder="Search skills…"
+                aria-label="Search skills"
+                onChange={(e) => { setSkillPicker({ query: e.target.value }); setPick(0); }}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") { e.preventDefault(); setSkillPicker(null); ta.current?.focus(); return; }
+                  if (e.key === "ArrowDown" && pickerSkillMatches.length) {
+                    e.preventDefault(); setPick((i) => (i + 1) % pickerSkillMatches.length); return;
+                  }
+                  if (e.key === "ArrowUp" && pickerSkillMatches.length) {
+                    e.preventDefault(); setPick((i) => (i - 1 + pickerSkillMatches.length) % pickerSkillMatches.length); return;
+                  }
+                  if ((e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) && pickerSkillMatches.length) {
+                    e.preventDefault();
+                    acceptSkill(pickerSkillMatches[Math.min(pick, pickerSkillMatches.length - 1)].name, false);
+                  }
+                }}
+              />
+            ) : null}
             {paletteRows.length ? (
               paletteRows.map((row, i) => (
-                <div
-                  key={`${row.kind}:${row.name}`}
-                  role="option"
-                  aria-selected={i === pick}
-                  className={`slash-item ${i === pick ? "sel" : ""}`}
-                  onMouseEnter={() => setPick(i)}
-                  onClick={() => acceptPaletteRow(row)}
-                >
-                  {row.kind === "subcommand" ? (
-                    <>
-                      <span className="cmd">{row.name}{row.args ? ` ${row.args}` : ""}</span>
-                      <span className="desc">{row.description}</span>
-                      <span className="src" title={`/${row.command} subcommand`}>/{row.command}</span>
-                    </>
-                  ) : (
-                    <>
-                      <span className="cmd">/{row.name}</span>
-                      {row.description ? <span className="desc">{row.description}</span> : null}
-                      <span className="src" title="advertised by the agent over ACP">agent</span>
-                    </>
-                  )}
-                </div>
+                <Fragment key={row.kind === "subcommand" ? `${row.kind}:${row.command}:${row.name}` : `${row.kind}:${row.name}`}>
+                  {row.kind !== "subcommand" && (i === 0 || paletteRows[i - 1].kind !== row.kind) ? (
+                    <div className="slash-group" role="presentation">{row.kind === "skill" ? "Skills" : "Commands"}</div>
+                  ) : null}
+                  <div
+                    role="option"
+                    aria-selected={i === pick}
+                    className={`slash-item ${i === pick ? "sel" : ""}`}
+                    onMouseEnter={() => setPick(i)}
+                    onClick={() => acceptPaletteRow(row)}
+                  >
+                    {row.kind === "subcommand" ? (
+                      <>
+                        <span className="cmd">{row.name}{row.args ? ` ${row.args}` : ""}</span>
+                        <span className="desc">{row.description}</span>
+                        <span className="src" title={`/${row.command} subcommand`}>/{row.command}</span>
+                      </>
+                    ) : row.kind === "skill" ? (
+                      <>
+                        <span className="cmd">/{row.name}</span>
+                        {row.description ? <span className="desc">{row.description}</span> : null}
+                        <span className="src skill-src" title={`skill · ${row.origin ?? "local"}`}>
+                          {skillOriginLabel(row.origin) || "skill"}{row.usage ? ` · ${row.usage}×` : ""}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="cmd">/{row.name}</span>
+                        {row.description ? <span className="desc">{row.description}</span> : null}
+                        <span className="src" title="advertised by the agent over ACP">agent</span>
+                      </>
+                    )}
+                  </div>
+                </Fragment>
               ))
             ) : (
               <div className="slash-item empty">
-                {v.info.commands.length
-                  ? `no command matches “/${slashQuery}”`
-                  : "this agent advertises no slash commands"}
+                {skillPicker
+                  ? (skillOptions.length
+                    ? `no skill matches “${skillQuery}”`
+                    : "this agent advertises no skills")
+                  : (v.info.commands.length
+                    ? `no command matches “/${slashQuery}”`
+                    : "this agent advertises no slash commands")}
               </div>
             )}
           </div>
@@ -7152,6 +7272,27 @@ function Composer({ v, call, onCloseCall, onBtw }: {
             ) : null}
           </div>
         ) : null}
+        {selectedSkills.length ? (
+          <div className="skill-row" aria-label="selected skills">
+            {selectedSkills.map((name) => {
+              const meta = skillOptions.find((s) => s.name === name);
+              return (
+                <span className="skill-chip" key={name} title={meta?.description ? `skill · ${meta.description}` : "skill"}>
+                  <IconStar size={11} />
+                  /{name}
+                  <button
+                    type="button"
+                    className="skill-x"
+                    aria-label={`remove skill ${name}`}
+                    onClick={() => removeSkill(name)}
+                  >
+                    <IconClose size={10} />
+                  </button>
+                </span>
+              );
+            })}
+          </div>
+        ) : null}
         <div className="composer-box">
           {/* 胶囊的画法：文字在 textarea 里是透明的，这一层按同样的字体度量把它重新画一遍 ——
               目标那一段画成圆角块，其余照原样。这样 IME、手机键盘、粘贴、自动长高都不用重写，
@@ -7210,6 +7351,7 @@ function Composer({ v, call, onCloseCall, onBtw }: {
               const next = e.target.value;
               setText(next);
               setPaletteHidden(false);
+              if (skillPicker) setSkillPicker(null);
               setPick(0);
               // `@` 打开的选定器：查询词就是 `@` 之后打的那段字；打着打着改主意就重排（不重开）。
               if (mention) {
@@ -7278,10 +7420,10 @@ function Composer({ v, call, onCloseCall, onBtw }: {
                 if (e.key === "ArrowUp") { e.preventDefault(); setPick((i) => (i - 1 + paletteRows.length) % paletteRows.length); return; }
                 if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
                   e.preventDefault();
-                  acceptPaletteRow(paletteRows[pick]);
+                  acceptPaletteRow(paletteRows[Math.min(pick, paletteRows.length - 1)]);
                   return;
                 }
-                if (e.key === "Escape") { e.preventDefault(); setText(""); return; }
+                if (e.key === "Escape") { e.preventDefault(); if (skillPicker) setSkillPicker(null); else setText(""); return; }
               }
               // ↑/↓ recall (issue #25) — after the palette, so the menu keeps owning the arrows.
               if (historyKey(e)) return;
@@ -7319,6 +7461,22 @@ function Composer({ v, call, onCloseCall, onBtw }: {
             >
               <IconPlus size={16} />
             </button>
+            {skillOptions.length ? (
+              <button
+                type="button"
+                className={`icon-btn ${skillPickerOpen ? "on" : ""}`}
+                title="skills — pick one or more for this message"
+                aria-label="skills"
+                aria-expanded={skillPickerOpen}
+                data-testid="tb-skills"
+                onClick={() => {
+                  setPop(null); setSettingsOpen(false); setPaletteHidden(false); setPick(0);
+                  setSkillPicker((p) => (p ? null : { query: "" }));
+                }}
+              >
+                <IconStar size={16} />
+              </button>
+            ) : null}
             {effortCfg && effort ? (
               // No label: the colour and the pips say the level (the name lives in the
               // tooltip and in the list). It also gives the model button its room back.
