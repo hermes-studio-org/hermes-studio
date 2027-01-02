@@ -5479,13 +5479,15 @@ html:has(.call-mode)::-webkit-scrollbar { display: none; }
 .q-skip:hover:not(:disabled) { color: var(--text); border-color: var(--accent-dim); }
 .q-result { margin-top: 9px; font-size: 12.5px; color: var(--text-dim); overflow-wrap: anywhere; }
 .question-card.done:not(.lapsed) .q-result { color: var(--ok); }
-.question-card.done.q-review.clickable { cursor: pointer; transition: border-color 0.12s, background 0.12s, opacity 0.12s; }
-.question-card.done.q-review.clickable:hover,
-.question-card.done.q-review.clickable:focus-visible {
-  border-color: var(--accent-dim); opacity: 0.96; outline: none;
-  background: rgba(var(--accent-rgb), 0.045);
+.question-card.done.q-review .q-detail {
+  display: flex; align-items: center; gap: 2px; margin: 6px 0 0 auto;
+  border: 0; background: none; padding: 2px 0; cursor: pointer;
+  color: var(--accent-text); font: inherit; font-size: 12px;
 }
-.q-review-hint { margin-top: 7px; font-size: 11px; color: var(--text-dim); text-align: right; }
+.question-card.done.q-review .q-detail:hover { text-decoration: underline; }
+.question-card.done.q-review .q-detail:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.q-detail-chev { transition: transform 0.12s; }
+.question-card.done.q-review.open .q-detail-chev { transform: rotate(90deg); }
 .q-review-opts { margin-top: 9px; }
 .q-review-opt { cursor: default; background: transparent; opacity: 0.55; }
 .q-review-opt.on { opacity: 1; }
