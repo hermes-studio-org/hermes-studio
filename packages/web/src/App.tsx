@@ -1535,6 +1535,13 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
                     {cockpit.byId.get(s.id)?.perms.length ? (
                       <span className="badge perm" title="有审批在等你">⚿ {cockpit.byId.get(s.id)!.perms.length}</span>
                     ) : null}
+                    {cockpit.byId.get(s.id)?.qs.length ? (
+                      <span
+                        className="badge question"
+                        data-pending-question
+                        title={`${cockpit.byId.get(s.id)!.qs.length} 个问题在等你回答`}
+                      >? {cockpit.byId.get(s.id)!.qs.length}</span>
+                    ) : null}
                     {/* 「这个会话还没干完」 at the list level (issue #22): a turn can end while a build keeps
                         running, and the rail is where the operator scans for what still needs him. Counted,
                         not a bare dot — two processes and one are different amounts of waiting.
@@ -1564,11 +1571,12 @@ function Sidebar({ open, mode, onNew, onNewIn, onSettings, settingsOpen, railWid
                     {/* 「跑完了，还没看」 — AionUi's completion dot, at the row's right end (a flex item,
                         not an overlay: the ⋯ button keeps its slot, so nothing jumps on hover). Shown
                         only when this row is NOT already the thing to look at — a running turn has the
-                        live mark, a pending approval has the ⚿ badge, and a second dot there would
-                        answer a question nobody asked. */}
+                        live mark, a pending approval has the ⚿ badge, a pending question has the ?
+                        badge, and a second dot there would answer a question nobody asked. */}
                     {cockpit.isUnread(s.id)
                       && !busyNow(cockpit.byId.get(s.id))
                       && !cockpit.byId.get(s.id)?.perms.length
+                      && !cockpit.byId.get(s.id)?.qs.length
                       // 等唤醒 ≠ 跑完等你看 (#35)：蓝点说「停下来了，回来看」，而这个会话
                       // 马上会因为后台结果自己继续 —— 蓝点会把「还在干活」读成「干完了」。
                       && !(cockpit.byId.get(s.id)?.background ?? []).some((t) => t.status === "running") ? (
@@ -4445,11 +4453,13 @@ function QuestionRow({ m, sid }: { m: Extract<MsgView, { kind: "question" }>; si
   const [otherOn, setOtherOn] = useState(false);
   const [other, setOther] = useState("");
   const [sent, setSent] = useState<"accept" | "decline" | "">("");
+  const [review, setReview] = useState(false);
   useEffect(() => {
     setPicked([]);
     setOtherOn(false);
     setOther("");
     setSent("");
+    setReview(false);
   }, [m.requestId]);
 
   const choices = m.choices.map((raw) => ({
@@ -4487,18 +4497,22 @@ function QuestionRow({ m, sid }: { m: Extract<MsgView, { kind: "question" }>; si
 
   if (!stillLive && m.decision) {
     const d = m.decision;
+    const clean = (raw: string): string => raw.replace(/\s*\(Recommended\)\s*$/i, "").trim();
     let result = "已回答";
+    let chosen: string[] = [];
     if (d.action === "accept") {
       let label = d.answer;
       if (m.multiSelect) {
         try {
           const parsed = JSON.parse(d.answer) as unknown;
           if (Array.isArray(parsed)) {
-            label = parsed.map((x) => String(x).replace(/\s*\(Recommended\)\s*$/i, "").trim()).join("、");
+            chosen = parsed.map((x) => clean(String(x)));
+            label = chosen.join("、");
           }
         } catch { /* keep the raw answer */ }
       } else {
-        label = label.replace(/\s*\(Recommended\)\s*$/i, "").trim();
+        label = clean(label);
+        chosen = [label];
       }
       result = `已回答：${label || "（空）"}`;
     } else if (d.action === "decline") {
@@ -4506,12 +4520,55 @@ function QuestionRow({ m, sid }: { m: Extract<MsgView, { kind: "question" }>; si
     } else {
       result = "已取消";
     }
+    const pickedLabels = chosen.filter((x) => choices.some((c) => c.label === x));
+    const otherText = chosen.filter((x) => !choices.some((c) => c.label === x)).join("、");
+    const canReview = choices.length > 0;
+    const toggleReview = (): void => { if (canReview) setReview((x) => !x); };
     return (
       <div className="msg question-row">
-        <div className="question-card done">
-          <div className="q-head"><span className="q-mark">?</span><span className="q-kicker">需要你回答</span></div>
+        <div
+          className={`question-card done q-review${review ? " open" : ""}${canReview ? " clickable" : ""}`}
+          role={canReview ? "button" : undefined}
+          tabIndex={canReview ? 0 : undefined}
+          aria-expanded={canReview ? review : undefined}
+          aria-label={canReview ? `${m.question}；${result}；点击${review ? "收起" : "查看"}当时的选项` : undefined}
+          onClick={toggleReview}
+          onKeyDown={(e) => {
+            if (canReview && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); toggleReview(); }
+          }}
+        >
+          <div className="q-head">
+            <span className="q-mark">?</span>
+            <span className="q-kicker">需要你回答</span>
+            {m.multiSelect ? <span className="q-badge">可多选</span> : null}
+          </div>
           <div className="q-text">{m.question}</div>
           <div className="q-result">{result}</div>
+          {canReview ? (
+            <>
+              <div className="q-review-hint">{review ? "收起当时的选项" : "点击卡片查看当时的选项"}</div>
+              {review ? (
+                <div className="q-opts q-review-opts">
+                  {choices.map((c) => {
+                    const on = pickedLabels.includes(c.label);
+                    return (
+                      <div key={c.raw} className={`q-opt q-review-opt${on ? " on" : ""}`}>
+                        <span className={`q-box${m.multiSelect ? " check" : ""}`}>{on ? <IconCheck size={12} /> : null}</span>
+                        <span className="q-opt-label">{c.label}</span>
+                        {c.recommended ? <span className="q-rec"><IconStar size={11} /> 推荐</span> : null}
+                      </div>
+                    );
+                  })}
+                  {otherText ? (
+                    <div className="q-opt q-review-opt on">
+                      <span className={`q-box${m.multiSelect ? " check" : ""}`}><IconCheck size={12} /></span>
+                      <span className="q-opt-label">其他：{otherText}</span>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </>
+          ) : null}
         </div>
       </div>
     );

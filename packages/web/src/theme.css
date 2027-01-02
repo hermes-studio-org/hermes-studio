@@ -248,6 +248,7 @@ button { font: inherit; }
 @keyframes pulse { 50% { opacity: 0.35; } }
 .badge { font-size: 10.5px; border: 1px solid var(--line); border-radius: 5px; padding: 0 5px; color: var(--text-dim); }
 .badge.perm { border-color: var(--accent-dim); color: var(--accent-text); }
+.badge.question { border-color: var(--accent-dim); color: var(--accent-text); }
 /* 「还有后台任务在跑」 (issue #22): the same badge slot as ⚿, because both answer "what still needs me".
    Running processes are an ACTIVE state, so it takes the accent colour rather than the dim one. */
 /* Background-work badge: an activity pulse + a count. `inline-flex` on purpose — a bare <svg> is an
@@ -3280,7 +3281,7 @@ body.rail-stage-dragging, body.rail-stage-dragging * {
   padding: 4px 6px; min-height: 30px;
 }
 .session-item .title { flex: 1 1 auto; min-width: 0; }
-.session-item .badge.perm { flex: 0 0 auto; }
+.session-item .badge.perm, .session-item .badge.question { flex: 0 0 auto; }
 /* "when did I last talk to this" — the same number the rail sorts by, so it is not a decoration
    the eye has to hunt for: right-aligned, one step dimmer than the title, never wider than it
    needs to be. On a hover the ⋯ button fades in BESIDE it (the button keeps its space, so the
@@ -5478,6 +5479,17 @@ html:has(.call-mode)::-webkit-scrollbar { display: none; }
 .q-skip:hover:not(:disabled) { color: var(--text); border-color: var(--accent-dim); }
 .q-result { margin-top: 9px; font-size: 12.5px; color: var(--text-dim); overflow-wrap: anywhere; }
 .question-card.done:not(.lapsed) .q-result { color: var(--ok); }
+.question-card.done.q-review.clickable { cursor: pointer; transition: border-color 0.12s, background 0.12s, opacity 0.12s; }
+.question-card.done.q-review.clickable:hover,
+.question-card.done.q-review.clickable:focus-visible {
+  border-color: var(--accent-dim); opacity: 0.96; outline: none;
+  background: rgba(var(--accent-rgb), 0.045);
+}
+.q-review-hint { margin-top: 7px; font-size: 11px; color: var(--text-dim); text-align: right; }
+.q-review-opts { margin-top: 9px; }
+.q-review-opt { cursor: default; background: transparent; opacity: 0.55; }
+.q-review-opt.on { opacity: 1; }
+.q-review-opt.on .q-box { background: var(--accent); border-color: var(--accent); }
 @media (max-width: 720px) {
   .question-card { max-width: none; padding: 12px; }
   .q-opt { min-height: 44px; padding: 10px 11px; }
