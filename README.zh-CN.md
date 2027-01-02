@@ -55,10 +55,10 @@ web bundle、配套 APK —— 然后直接退出，不启动任何东西）。
 动作经 `hermes/session_control` 扩展转发，驾驶舱因此能渲染并操作目标栏，不必自建调度器），**已安装技能走 ACP 上报与分发**
 （会话的技能目录以 `_meta.hermes.kind="skill"` 命令上报，选中 `/skill` 走 Hermes 真正的 `command.dispatch`
 路径加载技能正文，而不是当普通文本发出），**按模型/路由保存的推理强度默认值与来源**（来源明确标出，Persistent 仅在模型、路由与账户都允许时出现，并带运行时状态与显式恢复继承），
-以及 **DeepSeek 的 web 后端**（搜索 + 正文抓取，共用模型 key）—— 来自 fork 的集成构建（tag）。
+以及 **OpenAI API 本周期消费**（模型选择器里 OpenAI API 分组显示「本周期消费」与周期范围、今日已花费，余额类 provider 仍显示「余额」；运行时以 kind=spend 从组织 costs API 取数），以及 **DeepSeek 的 web 后端**（搜索 + 正文抓取，共用模型 key）—— 来自 fork 的集成构建（tag）。
 装法就五行：
 [§ 该跑哪份 Hermes](docs/installation.zh-CN.md#该跑哪份-hermes) —— 当前是 tag
-`studio/hermes-1.1.2+build10/merge-20270102-2127`，基座 Hermes `v1.1.2`。
+`studio/hermes-1.1.2+build11/merge-20270103-0042`，基座 Hermes `v1.1.2`。
 
 这份构建把 fork 重新落到 Hermes `v1.1.2` 基座上，并在新的上游压缩架构上重做压缩修复：真实的中止与在途摘要
 采纳（#165），原生 checkpoint 优先与独立的原生 checkpoint 入口（#168/#182），统一的压缩决策点（#178），

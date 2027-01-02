@@ -55,7 +55,7 @@ tag。`studio/` 这个前缀也把它和上游自己的 tag（`v1.1.1`、`v1.1.1
 `+build<N>`，一眼能看出基座与第几个 fork 构建。旧的 `studio/vX.Y.Z/...` 把 fork 构建序号写成了像上游版本
 的样子，容易混淆，已停用。`N` 是这一上游基座下的第几个 fork 构建；上游发新版本后重新从 `build1` 起算。最后一段是时间戳，可排序，所以「最新」就是一次 `sort -V`。
 
-**当前集成构建：`studio/hermes-1.1.2+build10/merge-20270102-2127`** —— fork 上最新的那个 tag，基座 Hermes
+**当前集成构建：`studio/hermes-1.1.2+build11/merge-20270103-0042`** —— fork 上最新的那个 tag，基座 Hermes
 `v1.1.2`。构建 1 把 fork 的 ACP 补丁重新落到上游 v1.1.2 基座上（65 条携带提交加 1 条对齐修正），在新的
 `agent/compaction/` 结构上重做压缩修复；构建 2 补上原生 Hermes 目标栏的 ACP 侧（#186）：目标快照以
 `_meta.hermes.kind="goal"` 状态帧上报（按 revision 去重，`null` 表示清除），`hermes/session_control`
@@ -70,6 +70,7 @@ gateway `slash.exec`（#181），仍然携带 HTTP API steer 的客户端自报�
 构建 8 在 Hermes `v1.1.2` 上把会话已安装的技能目录通过 ACP 上报（命令带 `_meta.hermes.kind="skill"`、来源与使用次数），选中的 `/skill` 提示词走 `command.dispatch` 真实加载技能正文（支持 `/a /b task` 堆叠）；历史回放显示 `/skill task` 而不是展开后的技能正文。
 构建 9 在 Hermes `v1.1.2` 上修正原生压缩的预留语义、按任务进展/时限接线、瞬态失败的有界重试与独立连接池，以及 `_meta.hermes.compaction` 的尝试级状态字段（#192）；直连 OpenAI API 路由的原生压缩资格改为版本下限 5.6，放行整个 gpt-6 系列。
 构建 10 在 Hermes `v1.1.2` 上是构建 9 的 review 修复补丁：发送侧准入闸保留历史上「未设输出上限即视为 0 预留」的语义（非原生路由上按回合暂停压缩的守卫继续有效），有界原生重试会拆包 SDK 包装的连接/超时错误，独立重试连接池保留自定义 provider 的 TLS 设置，有意的非提交不再发出可重试的压缩失败状态帧。
+构建 11 在 Hermes `v1.1.2` 上补完 issue #192 的四类边界（G1–G10）：回合开始预检消费共享原生决策、检查点按真正重放的载荷计价、历史替换后重置一次性续跑闩、服务端确认的溢出保底一次强制恢复、延后等待由压缩超时推导并夹紧、状态绑定 `turnId`、`outcome`/`resultKind` 分类采纳结果、`wait_timeout` 保留新消息、降级原因带固定解释，结构化状态要求 ACP `initialize` 能力协商。它还让 `openai-api` 实时目录发现使用 credential pool 的 key，并给账户用量加入 OpenAI API 本周期消费（`kind=spend`、`source=spend_api`，CLI 支持 `--since` / `--cycle-start-day`）。
 这行只为一眼看个大概，不是权威：下面的 `TAG=$(…)` 每次都会自己解析出最新，觉得这行过期就
 以它为准。
 

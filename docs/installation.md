@@ -64,7 +64,7 @@ version and `+build<N>` say exactly which baseline and which fork build this is.
 `studio/vX.Y.Z/...` format used a fork-build counter that could be mistaken for an upstream
 version, so it is retired. `N` counts fork builds of that upstream baseline; a new upstream release starts again at `build1`. The timestamp in the last segment sorts, so "newest" is a `sort -V`.
 
-**Current integration build: `studio/hermes-1.1.2+build10/merge-20270102-2127`** — the newest tag on the fork,
+**Current integration build: `studio/hermes-1.1.2+build11/merge-20270103-0042`** — the newest tag on the fork,
 built on Hermes `v1.1.2`. Build 1 rebased the fork's ACP patches onto upstream v1.1.2 (65 carried commits plus
 one alignment fix) and re-implemented the compaction fixes on the new `agent/compaction/` architecture; build 2
 adds the ACP side of the native Hermes goal bar (#186): goal snapshots as `_meta.hermes.kind="goal"` state
@@ -101,6 +101,15 @@ the historical uncapped output-reserve behavior (so the per-turn compaction paus
 on non-native routes), SDK-wrapped connection/timeout errors are retried by the bounded native policy,
 the private retry pool preserves custom-provider TLS settings, and deliberate non-commits no longer
 emit a retryable compaction failure frame.
+Build 11 on Hermes `v1.1.2` closes the issue #192 follow-up boundaries G1–G10: turn-start preflight
+consumes the shared native decision, checkpoint feasibility prices the replayed payload, committed
+history replacement resets the one-shot continuation latches, a provider-confirmed overflow keeps a
+one-shot forced recovery, the deferred wait derives from compression timeouts and is clamped, status
+runs bind to `turnId`, outcome/resultKind classify adoption, `wait_timeout` retains the saved message,
+fallback reasons carry fixed explanations, and structured status requires ACP `initialize` capability
+negotiation. It also uses the credential-pool key for `openai-api` live catalog discovery and adds
+OpenAI API current-cycle spend to account usage (`kind=spend`, `source=spend_api`, CLI `--since` /
+`--cycle-start-day`).
 This line is for orientation only, not the source of truth: the
 `TAG=$(…)` step below resolves the newest one on every run, so read it there if this sentence
 never looks stale.
