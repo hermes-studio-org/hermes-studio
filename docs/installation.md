@@ -64,7 +64,7 @@ version and `+build<N>` say exactly which baseline and which fork build this is.
 `studio/vX.Y.Z/...` format used a fork-build counter that could be mistaken for an upstream
 version, so it is retired. `N` counts fork builds of that upstream baseline; a new upstream release starts again at `build1`. The timestamp in the last segment sorts, so "newest" is a `sort -V`.
 
-**Current integration build: `studio/hermes-1.1.2+build8/merge-20270102-1720`** — the newest tag on the fork,
+**Current integration build: `studio/hermes-1.1.2+build9/merge-20270102-2042`** — the newest tag on the fork,
 built on Hermes `v1.1.2`. Build 1 rebased the fork's ACP patches onto upstream v1.1.2 (65 carried commits plus
 one alignment fix) and re-implemented the compaction fixes on the new `agent/compaction/` architecture; build 2
 adds the ACP side of the native Hermes goal bar (#186): goal snapshots as `_meta.hermes.kind="goal"` state
@@ -92,6 +92,10 @@ Build 8 on Hermes `v1.1.2` advertises the session's installed skills in `availab
 (metadata `_meta.hermes.kind="skill"` with origin and usage) and routes a selected skill prompt
 through `command.dispatch`, including stacked `/a /b task`; ACP history replay shows `/skill task`
 rather than the expanded skill body.
+Build 9 on Hermes `v1.1.2` fixes native compaction reserve semantics, per-task progress/timeout wiring,
+bounded transient-failure retry on a private transport pool, and attempt-level status fields carried by
+`_meta.hermes.compaction` (#192); on the direct OpenAI API route, native compaction eligibility is now a
+model-version floor of 5.6, admitting the gpt-6 family.
 This line is for orientation only, not the source of truth: the
 `TAG=$(…)` step below resolves the newest one on every run, so read it there if this sentence
 never looks stale.

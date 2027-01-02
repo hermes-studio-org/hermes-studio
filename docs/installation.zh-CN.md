@@ -55,7 +55,7 @@ tag。`studio/` 这个前缀也把它和上游自己的 tag（`v1.1.1`、`v1.1.1
 `+build<N>`，一眼能看出基座与第几个 fork 构建。旧的 `studio/vX.Y.Z/...` 把 fork 构建序号写成了像上游版本
 的样子，容易混淆，已停用。`N` 是这一上游基座下的第几个 fork 构建；上游发新版本后重新从 `build1` 起算。最后一段是时间戳，可排序，所以「最新」就是一次 `sort -V`。
 
-**当前集成构建：`studio/hermes-1.1.2+build8/merge-20270102-1720`** —— fork 上最新的那个 tag，基座 Hermes
+**当前集成构建：`studio/hermes-1.1.2+build9/merge-20270102-2042`** —— fork 上最新的那个 tag，基座 Hermes
 `v1.1.2`。构建 1 把 fork 的 ACP 补丁重新落到上游 v1.1.2 基座上（65 条携带提交加 1 条对齐修正），在新的
 `agent/compaction/` 结构上重做压缩修复；构建 2 补上原生 Hermes 目标栏的 ACP 侧（#186）：目标快照以
 `_meta.hermes.kind="goal"` 状态帧上报（按 revision 去重，`null` 表示清除），`hermes/session_control`
@@ -68,6 +68,7 @@ gateway `slash.exec`（#181），仍然携带 HTTP API steer 的客户端自报�
 模型能力，保存的默认值按规范模型家族、provider 与端点匹配（端点未知时失败关闭），ACP 投影继承默认值与
 来源、逐模型目录以及 Persistent 资格/运行时状态，账户或路由不允许时不会出现 Persistent 选项。构建 5 让会话内选定的推理档位立即生效并以会话来源上报，补齐网关快照契约的推理字段，并在网关配置事件刷新时保留推理元数据。构建 6 补上 `clarify` 的 ACP 侧：结构化问题以 `elicitation/create` 表单发出（选项、多选，以及 `_meta.hermes.timeoutS` 里的真实 clarify 截止时间）；`/btw` 经 `_hermes/btw` 扩展暴露，只读旁问不写入主对话。构建 7 让审批请求也携带 Hermes 真正执行的审批窗口（`_meta.hermes.timeoutS`，优先用 prompt 的绝对截止时间算剩余秒数）：驾驶舱据此显示真实倒计时、与 agent 同时到期，不再用客户端提前写死的短超时。
 构建 8 在 Hermes `v1.1.2` 上把会话已安装的技能目录通过 ACP 上报（命令带 `_meta.hermes.kind="skill"`、来源与使用次数），选中的 `/skill` 提示词走 `command.dispatch` 真实加载技能正文（支持 `/a /b task` 堆叠）；历史回放显示 `/skill task` 而不是展开后的技能正文。
+构建 9 在 Hermes `v1.1.2` 上修正原生压缩的预留语义、按任务进展/时限接线、瞬态失败的有界重试与独立连接池，以及 `_meta.hermes.compaction` 的尝试级状态字段（#192）；直连 OpenAI API 路由的原生压缩资格改为版本下限 5.6，放行整个 gpt-6 系列。
 这行只为一眼看个大概，不是权威：下面的 `TAG=$(…)` 每次都会自己解析出最新，觉得这行过期就
 以它为准。
 
