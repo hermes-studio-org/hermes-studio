@@ -72,7 +72,7 @@ import { createHoldToTalk, finePointer, holdHintText, HOLD_HINT_KEY, type HoldTo
 import { hotkeyAllowed, hotkeyOf, HOT_KEY_HOLD_MS, isHotkeyDown, isHotkeyUp } from "./voiceHotkey";
 import { orderTranscriptMessages } from "./voiceOrder";
 import { foldVoiceIntoDelegations } from "./liveTranscript";
-import { IconActivity, IconArrowDown, IconArrowLeft, IconArrowUp, IconArchive, IconCheck, IconChevronDown, IconChevronRight, IconClose, IconCopy, IconDot, IconDotsV, IconDownload, IconEye, IconFile, IconFolder, IconFolderOpen, IconGauge, IconChip, IconFork, IconHome, IconMenu, IconMic, IconPaperclip, IconPencil, IconPhone, IconPlus, IconPower, IconRefresh, IconResume, IconSearch, IconSend, IconSettings, IconShield, IconStop, IconVolume, IconVolumeOff, IconBrain, IconStar, IconClock, IconWorkflow, IconMemory } from "./Icons";
+import { IconActivity, IconArrowDown, IconArrowLeft, IconArrowUp, IconArchive, IconChat, IconCheck, IconChevronDown, IconChevronRight, IconClose, IconCopy, IconDot, IconDotsV, IconDownload, IconEye, IconFile, IconFolder, IconFolderOpen, IconGauge, IconChip, IconFork, IconHome, IconMenu, IconMic, IconPaperclip, IconPencil, IconPhone, IconPlus, IconPower, IconRefresh, IconResume, IconSearch, IconSend, IconSettings, IconShield, IconStop, IconVolume, IconVolumeOff, IconBrain, IconStar, IconClock, IconWorkflow, IconMemory } from "./Icons";
 import { PANES, headPanes, readPair, useIdeStatus, useWide, type ViewTab } from "./panes";
 import { stripEmoTags } from "./tusMood";
 import type { ClientCommand, PermissionDecision, PermissionDiff, PermissionRequestView, PromptAttachment, SessionInfo, SessionStage, StatusNoteItem, TurnTrace, UsageView } from "../../shared/src/index";
@@ -1994,21 +1994,13 @@ function Main({ onMenu, settingsOpen, onCloseSettings, onLogout, onPermClick, pa
   // like the other head controls) but lives in the composer, so the state sits here:
   // the head opens it, the composer renders it and can hand the keyboard back.
   const [call, setCall] = useState(false);
-  // /btw 旁问：一个独立的只读侧带。入口是输入框里的 /btw、消息上的「旁问」，不新增顶栏按钮。
+  // /btw 旁问：一个独立的只读侧带。入口是顶栏的旁问按钮（开关）和输入框里的 /btw。不再给每条消息挂按钮 —— 那是噪音。
   const [btwOpen, setBtwOpen] = useState(false);
   const [btwSeed, setBtwSeed] = useState<{ text: string; ask: boolean; nonce: number } | null>(null);
   const openBtw = useCallback((text = "", ask = false): void => {
     setBtwSeed(text.trim() ? { text, ask, nonce: Date.now() + Math.random() } : null);
     setBtwOpen(true);
   }, []);
-  useEffect(() => {
-    const open = (ev: Event): void => {
-      const d = (ev as CustomEvent<{ text?: string }>).detail;
-      openBtw(String(d?.text ?? ""), false);
-    };
-    window.addEventListener("hermes-studio:btw", open);
-    return () => window.removeEventListener("hermes-studio:btw", open);
-  }, [openBtw]);
   useEffect(() => {
     setBtwOpen(false);
     setBtwSeed(null);
@@ -2078,6 +2070,11 @@ function Main({ onMenu, settingsOpen, onCloseSettings, onLogout, onPermClick, pa
         onCall={() => { dictation.stop(); setCall(true); }}
         onPerm={onPermClick}
         speak={speak}
+        btwOpen={btwOpen}
+        onBtw={() => {
+          if (btwOpen) { setBtwOpen(false); setBtwSeed(null); }
+          else openBtw();
+        }}
       />
       <div className={`main-body ${panelMax ? "panel-maximized" : ""}`}>
         <div className="chat-col">
@@ -2166,7 +2163,7 @@ function WorkspaceModal({ v, onClose }: { v: SessionView; onClose: () => void })
   );
 }
 
-function ChatHead({ v, onMenu, panelOpen, panelTab, onOpenPane, panes, wide, call, onCall, onPerm, speak }: {
+function ChatHead({ v, onMenu, panelOpen, panelTab, onOpenPane, panes, wide, call, onCall, onPerm, speak, btwOpen, onBtw }: {
   v: SessionView;
   onMenu: () => void;
   panelOpen: boolean;
@@ -2184,6 +2181,8 @@ function ChatHead({ v, onMenu, panelOpen, panelTab, onOpenPane, panes, wide, cal
   onPerm: () => void;
   /** 这个会话自己的喇叭档位 (issue #68) — one horn per conversation, not one for the whole cockpit. */
   speak: SessionSpeakState;
+  btwOpen: boolean;
+  onBtw: () => void;
 }): JSX.Element {
   const info = v.info;
   const snapWatch = useSyncExternalStore(cockpit.subscribe, cockpit.getSnapshot);
@@ -2298,6 +2297,11 @@ function ChatHead({ v, onMenu, panelOpen, panelTab, onOpenPane, panes, wide, cal
         : intervalSec > 0
           ? `工作播报 · 每 ${intervalLabel(intervalSec)}`
           : "工作播报（念驾驶舱的一句话）";
+  // Cold sessions have no advertised command list yet; the Hermes backend is the one that can
+  // carry `/btw`. Once commands are known, require the advertised command (older forks omit it).
+  const hasBtw = info.commands.length
+    ? info.commands.some((c) => c.name === "btw")
+    : info.backend === "hermes";
   const autoReadTitle = !canSpeak
     ? "朗读：这台设备没有可用语音（浏览器无 speechSynthesis，服务端也没配）"
     : `朗读：${speakLabel} —— 点一下开/关，长按选档（右键同）`;
@@ -2353,6 +2357,18 @@ function ChatHead({ v, onMenu, panelOpen, panelTab, onOpenPane, panes, wide, cal
           tool row — icon buttons that belong together should read as one strip, not
           as separate stops. */}
       <span className="head-actions">
+        {hasBtw ? (
+          <button
+            type="button"
+            className={`icon-btn ${btwOpen ? "on" : ""}`}
+            title="旁问 —— 只读地顺便问一句（不写入主对话，不打断主任务）"
+            aria-label="旁问"
+            aria-expanded={btwOpen}
+            onClick={onBtw}
+          >
+            <IconChat />
+          </button>
+        ) : null}
         <button
           className={`icon-btn call-entry ${call ? "on" : ""}`}
           title="实时通话 —— 像打电话一样跟这个会话说话"
@@ -3729,15 +3745,6 @@ function Bubble({ m, sid, backend, last, busy, live, base }: { m: MsgView; sid: 
             <div className="bubble-actions">
               {m.at ? <span className="msg-at" title={stamp(m.at)}>{messageTime(m.at)}</span> : null}
               <CopyButton text={shown} what="这条回复" />
-              <button
-                type="button"
-                className="bubble-btn side-btn"
-                title="旁问这条（只读，不写入主对话）"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  window.dispatchEvent(new CustomEvent("hermes-studio:btw", { detail: { text: shown.trim() } }));
-                }}
-              >旁问</button>
               <SpeakButton id={m.key} text={shown} sid={sid} />
               {last && !busy ? <ForkHere sid={sid} busy={busy} /> : null}
             </div>

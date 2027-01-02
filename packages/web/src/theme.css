@@ -5486,8 +5486,7 @@ html:has(.call-mode)::-webkit-scrollbar { display: none; }
 
 /* ---- /btw side panel -------------------------------------------------------------------------
    A temporary read-only side thread. It overlays the right-hand workbench (does not unmount it)
-   and becomes a bottom sheet on phones. No new rail row, no new top-bar button, no transcript. */
-.bubble-btn.side-btn { width: auto; padding: 0 6px; font-size: 11px; line-height: 22px; }
+   and becomes a bottom sheet on phones. One head toggle and `/btw` open it; no rail row, no transcript. */
 .side-panel {
   position: absolute; top: 0; right: 0; bottom: 0; z-index: 45;
   width: min(410px, calc(100% - 32px));
