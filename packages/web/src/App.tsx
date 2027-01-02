@@ -6209,8 +6209,8 @@ function Composer({ v, call, onCloseCall, onBtw }: {
   const [learnedNote, setLearnedNote] = useState("");
   // #62-1 冷却排序：server 记的是"这个 agent 上每个模型被成功切过几次"，这里只读。
   const modelHeat = useModelUsage(v.info.backend);
-  // a phone-width placeholder that wraps to a second line just looks broken
-  const placeholder = window.innerWidth < 720 ? "message… (/ for commands)" : "message… (Enter send, Shift+Enter newline, / for commands)";
+  // Keep the cue short so it fits the composer at every width; keyboard shortcuts live in the tooltip.
+  const placeholder = "message… (/ commands & skills)";
   // 插话 (issue #14) is only discoverable where the operator is actually typing. While a turn runs,
   // Enter FILES into the queue — the modifier is what puts those words on the floor — so the busy
   // placeholder is the one place that can teach it. Same sentence shape as the idle placeholder with
@@ -6974,7 +6974,7 @@ function Composer({ v, call, onCloseCall, onBtw }: {
       <Toast toast={modelToast} />
       <div className="composer-inner" ref={composerRef}>
         {paletteOpen && (
-          <div className="slash-palette" role="listbox" aria-label={skillPicker ? "skills" : subcommandCommand ? `${subcommandCommand} subcommands` : "slash commands"}>
+          <div className="slash-palette" role="listbox" aria-label={skillPicker ? "skills" : subcommandCommand ? `${subcommandCommand} subcommands` : "slash commands and skills"}>
             {skillPicker ? (
               <input
                 className="slash-search"
@@ -7042,8 +7042,8 @@ function Composer({ v, call, onCloseCall, onBtw }: {
                     ? `no skill matches “${skillQuery}”`
                     : "this agent advertises no skills")
                   : (v.info.commands.length
-                    ? `no command matches “/${slashQuery}”`
-                    : "this agent advertises no slash commands")}
+                    ? `no command or skill matches “/${slashQuery}”`
+                    : "this agent advertises no slash commands or skills")}
               </div>
             )}
           </div>
@@ -7347,6 +7347,7 @@ function Composer({ v, call, onCloseCall, onBtw }: {
               m.scrollLeft = e.currentTarget.scrollLeft;
             }}
             placeholder={v.resuming ? "waking the agent…" : v.info.cold ? "no ACP process — Enter wakes it" : busyNow(v) ? busyHint : v.info.status === "ready" ? placeholder : v.info.status}
+            title="Enter send · Shift+Enter newline · / commands & skills"
             onChange={(e) => {
               const next = e.target.value;
               setText(next);

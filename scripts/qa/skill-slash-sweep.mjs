@@ -88,6 +88,9 @@ try {
   }
   await sleep(500);
 
+  const composerPlaceholder = await ev(`document.querySelector('.composer textarea')?.placeholder || ''`);
+  check("the composer placeholder names commands and skills", /\/ commands & skills/.test(composerPlaceholder), composerPlaceholder);
+
   // ---- `/` palette: Commands group stays first, Skills group below it ----
   await typeInto("/");
   check("typing `/` opens the palette", await waitFor(`document.querySelector('.slash-palette') ? 1 : 0`, 4000));
